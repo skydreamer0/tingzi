@@ -279,3 +279,39 @@ fn a_tcp_split_control_alone_does_not_end_an_idle_recording() {
     }
     peer.join().unwrap();
 }
+
+#[test]
+fn coalesced_ready_then_incomplete_text_does_not_inherit_the_recording_lifetime() {
+    let (l, p) = listen();
+    let (done_tx, done_rx) = mpsc::channel();
+    let peer = thread::spawn(move || {
+        let mut ws = host(l);
+        let first = json!({"kind":"ready","round":ID}).to_string();
+        assert!(first.len() < 126);
+        // A completed Ready, then part of a normal upcoming interim, in one TCP write.
+        let mut coalesced = vec![0x81, first.len() as u8];
+        coalesced.extend_from_slice(first.as_bytes());
+        coalesced.extend_from_slice(&[0x01, 1, b'{', 0x89, 0]);
+        ws.get_mut().write_all(&coalesced).unwrap();
+        let _ = done_rx.recv_timeout(Duration::from_secs(4));
+    });
+    let mut r = setup(p);
+    assert_eq!(r.receive().unwrap().unwrap().output, Output::Ready);
+    let start = Instant::now();
+    loop {
+        match r.poll() {
+            Ok(Poll::Ready(Some(n))) => panic!("unexpected {n:?}"),
+            Ok(_) => thread::sleep(Duration::from_millis(4)),
+            Err(Failure::Transport) => break,
+            Err(other) => panic!("{other:?}"),
+        }
+        assert!(
+            start.elapsed() < Duration::from_millis(3000),
+            "unfinished interim did not time out"
+        );
+    }
+    assert!(start.elapsed() >= Duration::from_millis(1750));
+    let _ = done_tx.send(());
+    r.cancel();
+    peer.join().unwrap();
+}
