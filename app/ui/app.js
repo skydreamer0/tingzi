@@ -9,24 +9,47 @@ const micLabels = { recording: '停止錄音', working: '取消辨識', retry: '
 const streamingPreview = byId('streaming-preview');
 let previewVersion = -1;
 
+let previewRecording = null, shownSentences = [];
+const pendingLine = document.createElement('p');
+pendingLine.className = 'pending';
+
 function receiveStreamingPreview(preview) {
   if (preview.version <= previewVersion) return;
   previewVersion = preview.version;
-  capsule.toggleAttribute('data-streaming', preview.recording_id != null);
-  const lines = preview.sentences.map(sentence => {
-    const line = document.createElement('p');
-    line.textContent = sentence;
-    return line;
-  });
-  if (preview.fallback || preview.pending > 0) {
-    const line = document.createElement('p');
-    line.className = 'pending';
-    line.textContent = preview.fallback ? '停止錄音後會辨識還沒出字的部分' : '辨識中…';
-    lines.push(line);
+  const { recording_id, sentences } = preview;
+  const newRecording = recording_id !== previewRecording;
+  const followTail = newRecording || streamingPreview.hidden ||
+    streamingPreview.scrollHeight - streamingPreview.scrollTop - streamingPreview.clientHeight <= 2;
+  if (newRecording) {
+    streamingPreview.replaceChildren();
+    shownSentences = [];
+    previewRecording = recording_id;
   }
-  streamingPreview.replaceChildren(...lines);
-  streamingPreview.hidden = lines.length === 0;
-  streamingPreview.scrollTop = streamingPreview.scrollHeight;
+  capsule.toggleAttribute('data-streaming', recording_id != null);
+  // Preserve stable lines (including a screen reader's current line). A
+  // revision only replaces text in its own line; none of this types text.
+  for (let i = sentences.length; i < shownSentences.length; i++) {
+    streamingPreview.children[sentences.length].remove();
+  }
+  for (let i = 0; i < sentences.length; i++) {
+    if (sentences[i] === shownSentences[i]) continue;
+    let line = streamingPreview.children[i];
+    if (!line || line === pendingLine) {
+      line = document.createElement('p');
+      streamingPreview.insertBefore(line, pendingLine.parentNode ? pendingLine : null);
+    }
+    line.textContent = sentences[i];
+  }
+  shownSentences = sentences;
+  if (preview.fallback || preview.pending > 0) {
+    const message = preview.fallback ? '停止錄音後會辨識還沒出字的部分' : '辨識中…';
+    if (pendingLine.textContent !== message) pendingLine.textContent = message;
+    if (!pendingLine.parentNode) streamingPreview.appendChild(pendingLine);
+  } else {
+    pendingLine.remove();
+  }
+  streamingPreview.hidden = !streamingPreview.childElementCount;
+  if (followTail && !streamingPreview.hidden) streamingPreview.scrollTop = streamingPreview.scrollHeight;
 }
 
 let voice = { state: 'idle', message: '', text: '' };
@@ -242,7 +265,7 @@ function setLayout(shape) {
     timers.card = setTimeout(() => capsule.classList.remove('card-opening'), PILL_MS + 60);
   }
   capsule.dataset.layout = shape;
-  streamingPreview.scrollTop = streamingPreview.scrollHeight;
+  if (shape === 'bar' && was !== 'bar') streamingPreview.scrollTop = streamingPreview.scrollHeight;
   render();
   if (shape === 'editor') { loadRecent(); editor.focus(); }
 }
