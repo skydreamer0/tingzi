@@ -11,3 +11,11 @@ cargo test --locked --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml
 服務就緒前最多暫存一秒，超量則作廢該輪。停止前先送完音訊；只有相同輪次的正式稿再加上明確完成事件，才會交付文字。取消、斷線或逾時不將暫定稿提升為正式稿。
 
 測試啟動本機 WebSocket 對端，送出合成 PCM 和事先指定的文字事件，檢查資料順序、暫定稿、取消及定稿。這不是語音辨識，不開麥克風、不存音訊、不寫入使用者的應用程式，也未連到 Claude。通過不代表服務授權、中文字準確度、跨應用插字或安裝驗收通過。
+
+以另一個程序操作本機候選（不註冊全域快捷鍵、不讀取日用設定）：
+
+```sh
+cargo run --locked --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml --example controls -- LOOPBACK_PORT
+```
+
+先提供本機 QA WebSocket 對端，將連接埠數字換入命令。每行送一個指令：`down`／`up` 使用產品的按住／快按規則；`pulse` 送固定 20 ms 合成音訊；`next` 讀取一個回應；`cancel` 作廢該輪，`quit` 關閉。每行回傳包括狀態、與浮窗相同的 `voice-preview` 資料，以及僅一次的定稿 `delivery`。目標只限標準輸出，不會觸碰桌面及剪貼簿；這些文字是對端給的測試資料，不是 Claude 辨識。直接跑 `cargo test --locked --all-targets --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml` 可自行帶起對端驗證。Windows 應用程式測試 `confirmed_round_writes_only_the_disposable_process` 另外在背景建立專用隱藏文字欄、以實際 Win32 寫入後讀回，不影響使用中的應用程式。

@@ -893,3 +893,7 @@ mod tests {
         assert!(program(std::process::id()).unwrap().to_lowercase().ends_with(".exe"));
     }
 }
+
+#[cfg(test)]
+#[path = "win/b2_disposable_edit.rs"]
+mod b2_disposable_edit;
