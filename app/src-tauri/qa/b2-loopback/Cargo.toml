@@ -8,6 +8,8 @@ license = "MIT"
 description = "Exercise Tingzi's B2 session gate over loopback, outside the installed app"
 
 [dependencies]
+# Same OS readiness adapter as the desktop lock; only this isolated target is changed.
+mio = { version = "=1.2.5", default-features = false, features = ["net", "os-poll"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake"] }

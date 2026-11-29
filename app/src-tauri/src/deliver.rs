@@ -199,6 +199,8 @@ pub trait Desk {
     fn still_there(&mut self) -> bool;
     /// Writes straight into a standard text box, without the clipboard. False when the field is not one.
     fn write_directly(&mut self, text: &str) -> bool;
+    /// False when a known native field may silently truncate this B2 final. No field content is read.
+    fn may_accept_final(&mut self, _text: &str) -> bool { true }
     fn paste(&mut self) -> bool;
     /// Whether a modifier key is down, as the recording shortcut is while it is held to talk.
     fn held(&mut self) -> bool;
@@ -270,9 +272,20 @@ fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn
     let may_write = || !generation_bound || !cancelled();
     let initially_aimed = !generation_bound || mode != Mode::Insert || desk.still_there();
     if !may_write() { return Outcome::cancelled(); }
+    if generation_bound && mode == Mode::Insert && initially_aimed {
+        let allowed = desk.may_accept_final(text);
+        if cancelled() { return Outcome::cancelled(); }
+        if !allowed {
+            return Outcome { copied: false, inserted: false, cancelled: false, expand: true, message: "欄位可能截斷文字，全文已保留在預覽" };
+        }
+    }
     let copied = desk.copy(text);
     let mut inserted = false;
     if mode == Mode::Insert && initially_aimed && !cancelled() && desk.still_there() && may_write() {
+        // Focus/capacity could have changed while copying. Never follow a rejected check with paste.
+        if generation_bound && (!desk.may_accept_final(text) || cancelled()) {
+            return Outcome { copied, inserted: false, cancelled: cancelled(), expand: true, message: "未寫入欄位，全文已保留在預覽" };
+        }
         inserted = desk.write_directly(text)
             || (copied && desk.clipboard_holds(text) && !cancelled() && desk.still_there() && may_write() && desk.paste());
     }
@@ -351,6 +364,10 @@ impl Desk for Desktop {
             now = Spot::current();
         }
         now.window == self.target.window && now.process == self.target.process && (self.target.focus == 0 || now.focus == self.target.focus)
+    }
+
+    fn may_accept_final(&mut self, text: &str) -> bool {
+        crate::sys::may_accept_final(&self.target, text)
     }
 
     fn write_directly(&mut self, text: &str) -> bool {

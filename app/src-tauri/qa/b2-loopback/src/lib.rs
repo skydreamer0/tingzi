@@ -239,13 +239,12 @@ impl LoopbackRound {
         let socket = self.socket.as_mut().unwrap();
         let before = socket.get_ref().bytes;
         let start = Instant::now();
-        if socket.get_mut().polling(polling).is_err() {
-            return Err(self.fail(Failure::Transport));
-        }
+        socket.get_mut().polling(polling);
         let result = socket.read();
         let received_bytes = socket.get_ref().bytes - before;
         self.unaccounted_bytes = self.unaccounted_bytes.saturating_add(received_bytes);
-        if socket.get_mut().polling(false).is_err() || socket.get_ref().remaining().is_err() {
+        socket.get_mut().polling(false);
+        if socket.get_ref().remaining().is_err() {
             return Err(self.fail(Failure::Transport));
         }
         let msg = match result {
