@@ -260,14 +260,13 @@ fn exchange(deadline: Instant, cancelled: &dyn Fn() -> bool) -> Result<String, S
         }
         match listener.accept() {
             Ok((mut stream, peer)) if peer.ip().is_loopback() => {
-                if let Ok(text) = receive(&mut stream, &ticket, &|| {
-                    cancelled() || Instant::now() >= deadline
-                }) {
-                    if let Err(reason) = request_current(deadline, cancelled) {
-                        break Err(reason);
+                if let Ok(text) = receive(&mut stream, &ticket, deadline, cancelled) {
+                    if confirm_receipt(deadline, cancelled, |timeout| {
+                        stream.set_write_timeout(Some(timeout))?;
+                        stream.write_all(b"OK")
+                    }).is_ok() {
+                        break Ok(text);
                     }
-                    let _ = stream.write_all(b"OK");
-                    break Ok(text);
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -285,6 +284,27 @@ fn exchange(deadline: Instant, cancelled: &dyn Fn() -> bool) -> Result<String, S
     let _ = child.kill();
     let _ = child.wait();
     result
+}
+
+fn confirm_receipt(
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+    acknowledge: impl FnOnce(Duration) -> io::Result<()>,
+) -> io::Result<()> {
+    let timeout = receipt_time_left(deadline, cancelled)?.min(Duration::from_secs(2));
+    acknowledge(timeout)?;
+    // Do not show a draft if cancellation or expiry overtook the write.
+    receipt_time_left(deadline, cancelled)?;
+    Ok(())
+}
+
+fn receipt_time_left(deadline: Instant, cancelled: &dyn Fn() -> bool) -> io::Result<Duration> {
+    if cancelled() {
+        return Err(invalid());
+    }
+    deadline.checked_duration_since(Instant::now())
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or_else(invalid)
 }
 
 fn validate(bytes: Vec<u8>) -> io::Result<String> {
@@ -311,18 +331,15 @@ fn validate(bytes: Vec<u8>) -> io::Result<String> {
 fn receive(
     stream: &mut TcpStream,
     ticket: &str,
+    round_deadline: Instant,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<String> {
-    // Bound the *whole* frame, including slow clients, not just an individual read.
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // Neither a slow frame nor a connection just before expiry extends the round.
+    let deadline = round_deadline.min(Instant::now() + Duration::from_secs(2));
+    stream.set_nonblocking(false)?;
     let mut read = |mut dest: &mut [u8]| -> io::Result<()> {
         while !dest.is_empty() {
-            if cancelled() {
-                return Err(invalid());
-            }
-            let left = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or_else(invalid)?;
+            let left = receipt_time_left(deadline, cancelled)?;
             stream.set_read_timeout(Some(left))?;
             let n = stream.read(dest)?;
             if n == 0 {
@@ -343,9 +360,7 @@ fn receive(
     }
     let mut payload = vec![0u8; size];
     read(&mut payload)?;
-    if cancelled() {
-        return Err(invalid());
-    }
+    receipt_time_left(deadline, cancelled)?;
     validate(payload)
 }
 
@@ -413,6 +428,33 @@ mod tests {
         assert!(!auth_shape(b"<html/>"));
     }
     #[test]
+    fn receipt_rejects_cancelled_or_expired_round_without_acknowledgement() {
+        let called = std::cell::Cell::new(false);
+        let ack = |_| { called.set(true); Ok(()) };
+        assert!(confirm_receipt(Instant::now() + WINDOW, &|| true, ack).is_err());
+        assert!(confirm_receipt(Instant::now(), &|| false, ack).is_err());
+        assert!(!called.get());
+    }
+
+    #[test]
+    fn receipt_requires_a_successful_acknowledgement_and_a_live_round() {
+        assert!(confirm_receipt(Instant::now() + WINDOW, &|| false, |_| {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }).is_err());
+
+        let cancelled = std::cell::Cell::new(false);
+        assert!(confirm_receipt(Instant::now() + WINDOW, &|| cancelled.get(), |_| {
+            cancelled.set(true);
+            Ok(())
+        }).is_err());
+
+        assert!(confirm_receipt(Instant::now() + WINDOW, &|| false, |timeout| {
+            assert!(timeout <= Duration::from_secs(2) && !timeout.is_zero());
+            Ok(())
+        }).is_ok());
+    }
+
+    #[test]
     fn frame_text_is_bounded_and_preserves_chinese() {
         assert_eq!(
             validate("聽字測試。\n".as_bytes().to_vec()).unwrap(),
@@ -442,6 +484,18 @@ mod tests {
         assert_eq!(v["disableAllHooks"], true);
     }
     #[test]
+    fn ready_frame_is_rejected_after_the_round_deadline() {
+        let ticket = word32().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.write_all(ticket.as_bytes()).unwrap();
+        client.write_all(&1_u32.to_le_bytes()).unwrap();
+        client.write_all(b"x").unwrap();
+        let mut stream = listener.accept().unwrap().0;
+        assert!(receive(&mut stream, &ticket, Instant::now(), &|| false).is_err());
+    }
+
+    #[test]
     fn wrong_ticket_never_delivers_and_one_use_listener_receives_utf8() {
         let ticket = word32().unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -454,9 +508,19 @@ mod tests {
             bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
             bytes.extend_from_slice(data);
             s.write_all(&bytes).unwrap();
-            let got = receive(&mut listener.accept().unwrap().0, &ticket, &|| false);
+            let mut stream = listener.accept().unwrap().0;
+            let deadline = Instant::now() + WINDOW;
+            let got = receive(&mut stream, &ticket, deadline, &|| false);
             if valid {
-                assert_eq!(got.unwrap(), "臺南")
+                assert_eq!(got.unwrap().as_bytes(), data);
+                confirm_receipt(deadline, &|| false, |timeout| {
+                    stream.set_write_timeout(Some(timeout))?;
+                    stream.write_all(b"OK")
+                }).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut ack = [0; 2];
+                s.read_exact(&mut ack).unwrap();
+                assert_eq!(&ack, b"OK");
             } else {
                 assert!(got.is_err())
             }
