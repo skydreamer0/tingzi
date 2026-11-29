@@ -2,6 +2,7 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -74,11 +75,29 @@ pub struct SegmentAudio {
 }
 
 impl SegmentAudio {
-    pub fn encode(&self, range: std::ops::Range<usize>) -> Result<Vec<u8>, String> {
-        let samples = self.samples.lock().map_err(|_| DAMAGED.to_string())?
-            .get(range).ok_or_else(|| DAMAGED.to_string())?.to_vec();
-        let rms = sound(&samples, self.rate).map(|(start, end)| levels(&samples[start..end]).1);
-        Ok(encode(&samples, self.rate, rms, self.noise_suppression).0)
+    pub fn encode(&self, range: Range<usize>) -> Result<Vec<u8>, String> {
+        let (samples, origin, range) = self.snapshot(range.start, Some(range.end))?;
+        let body = &samples[range.start - origin..range.end - origin];
+        let rms = sound(body, self.rate).map(|(start, end)| levels(&body[start..end]).1);
+        Ok(encode_span(&samples, self.rate, origin, range, rms, self.noise_suppression).0)
+    }
+
+    fn snapshot(&self, start: usize, end: Option<usize>) -> Result<(Vec<f32>, usize, Range<usize>), String> {
+        let samples = self.samples.lock().map_err(|_| DAMAGED.to_string())?;
+        let range = start..end.unwrap_or(samples.len());
+        if samples.get(range.clone()).is_none() {
+            return Err(DAMAGED.into());
+        }
+        let margin = if self.rate == TARGET_RATE {
+            0
+        } else {
+            // A rounded output boundary can start just before the requested input;
+            // supply that sample and the FIR's neighbours, bounded by what was captured.
+            filter_radius(self.rate) + self.rate.div_ceil(TARGET_RATE) as usize + 1
+        };
+        let origin = range.start.saturating_sub(margin);
+        let end = range.end.saturating_add(margin).min(samples.len());
+        Ok((samples[origin..end].to_vec(), origin, range))
     }
 
     /// How long this many samples of the recording last.
@@ -89,15 +108,20 @@ impl SegmentAudio {
     /// The recording from sample `start` to its end, trimmed like a whole recording; None when too
     /// little sound is left there to be worth recognising. Call it after the recording has stopped.
     pub fn encode_from(&self, start: usize) -> Result<Option<Vec<u8>>, String> {
-        let samples = self.samples.lock().map_err(|_| DAMAGED.to_string())?
-            .get(start..).ok_or_else(|| DAMAGED.to_string())?.to_vec();
-        let Some((first, last)) = sound(&samples, self.rate) else { return Ok(None) };
+        let (samples, origin, range) = self.snapshot(start, None)?;
+        let body = &samples[range.start - origin..range.end - origin];
+        let Some((first, last)) = sound(body, self.rate) else { return Ok(None) };
         if shorter_than_word(last - first, self.rate) {
             return Ok(None);
         }
-        let rms = levels(&samples[first..last]).1;
-        let kept = trim_with_sound(&samples, self.rate, Some((first, last)));
-        Ok(Some(encode(kept, self.rate, Some(rms), self.noise_suppression).0))
+        let rms = levels(&body[first..last]).1;
+        let kept = trim_range(body.len(), self.rate, Some((first, last)));
+        if start == 0 {
+            // Nothing was committed: preserve the whole-recording trim/filter behaviour.
+            return Ok(Some(encode(&body[kept], self.rate, Some(rms), self.noise_suppression).0));
+        }
+        let range = start + kept.start..start + kept.end;
+        Ok(Some(encode_span(&samples, self.rate, origin, range, Some(rms), self.noise_suppression).0))
     }
 }
 
@@ -485,14 +509,15 @@ fn trim(samples: &[f32], rate: u32) -> &[f32] {
 }
 
 fn trim_with_sound(samples: &[f32], rate: u32, speech: Option<(usize, usize)>) -> &[f32] {
-    let Some((first, last)) = speech else { return samples };
+    &samples[trim_range(samples.len(), rate, speech)]
+}
+
+fn trim_range(len: usize, rate: u32, speech: Option<(usize, usize)>) -> Range<usize> {
+    let Some((first, last)) = speech else { return 0..len };
     let margin = rate as usize / 4;
     let start = first.saturating_sub(margin);
-    let end = (last + margin).min(samples.len());
-    if end - start < rate as usize * 3 / 10 {
-        return samples;
-    }
-    &samples[start..end]
+    let end = (last + margin).min(len);
+    if end - start < rate as usize * 3 / 10 { 0..len } else { start..end }
 }
 
 fn levels(samples: &[f32]) -> (f64, f64) {
@@ -504,26 +529,34 @@ fn levels(samples: &[f32]) -> (f64, f64) {
 }
 
 fn encode(samples: &[f32], rate: u32, speech_rms: Option<f64>, noise_suppression: bool) -> (Vec<u8>, i32) {
+    encode_span(samples, rate, 0, 0..samples.len(), speech_rms, noise_suppression)
+}
+
+fn encode_span(
+    samples: &[f32], rate: u32, origin: usize, range: Range<usize>,
+    speech_rms: Option<f64>, noise_suppression: bool,
+) -> (Vec<u8>, i32) {
     if noise_suppression {
-        let cleaned = denoise::suppress(&resample(samples, rate));
-        encode_with_gain(&cleaned, TARGET_RATE, speech_rms)
+        let cleaned = denoise::suppress(&resample_span(samples, rate, origin, range));
+        encode_with_gain(&cleaned, TARGET_RATE, 0, 0..cleaned.len(), speech_rms)
     } else {
-        encode_with_gain(samples, rate, speech_rms)
+        encode_with_gain(samples, rate, origin, range, speech_rms)
     }
 }
 
-fn encode_with_gain(samples: &[f32], rate: u32, speech_rms: Option<f64>) -> (Vec<u8>, i32) {
-    let Some(rms) = speech_rms else { return (wav(&resample(samples, rate)), 0) };
+fn encode_with_gain(samples: &[f32], rate: u32, origin: usize, range: Range<usize>, speech_rms: Option<f64>) -> (Vec<u8>, i32) {
+    let Some(rms) = speech_rms else { return (wav(&resample_span(samples, rate, origin, range)), 0) };
     let gain = (0.1 / rms).clamp(1.0, 10.0);
     let mut gained = if gain > 1.0 {
         Cow::Owned(samples.iter().map(|&sample| (f64::from(sample) * gain) as f32).collect())
     } else {
         Cow::Borrowed(samples)
     };
-    if exceeds_peak_limit(&gained) {
+    // FIR padding is not part of this segment's level decision.
+    if exceeds_peak_limit(&gained[range.start - origin..range.end - origin]) {
         limit_peaks(gained.to_mut());
     }
-    let mut output = resample(&gained, rate);
+    let mut output = resample_span(&gained, rate, origin, range);
     // The anti-aliasing filter can overshoot its input peaks.
     if rate > TARGET_RATE && exceeds_peak_limit(&output) {
         limit_peaks(&mut output);
@@ -548,34 +581,51 @@ fn limit_peaks(samples: &mut [f32]) {
     }
 }
 
+#[cfg(test)]
 fn resample(samples: &[f32], rate: u32) -> Vec<f32> {
-    if rate == TARGET_RATE || samples.is_empty() {
-        return samples.to_vec();
-    }
-    let step = f64::from(rate) / f64::from(TARGET_RATE);
-    let length = (samples.len() as u64 * u64::from(TARGET_RATE) / u64::from(rate)) as usize;
-    if rate > TARGET_RATE {
-        return downsample(samples, rate, step, length);
-    }
-    (0..length)
-        .map(|i| {
-            let at = i as f64 * step;
-            let left = at as usize;
-            let right = (left + 1).min(samples.len() - 1);
-            let mix = (at - left as f64) as f32;
-            samples[left] * (1.0 - mix) + samples[right] * mix
-        })
-        .collect()
+    resample_span(samples, rate, 0, 0..samples.len())
 }
 
-fn downsample(samples: &[f32], rate: u32, step: f64, length: usize) -> Vec<f32> {
-    use std::f64::consts::PI;
-
-    if length == 0 {
+/// Use the recording's output grid. Adjacent ranges share one output boundary;
+/// an encoding emits only that range, not the neighbouring filter context.
+fn resample_span(samples: &[f32], rate: u32, origin: usize, range: Range<usize>) -> Vec<f32> {
+    if range.is_empty() {
         return Vec::new();
     }
+    if rate == TARGET_RATE {
+        return samples[range.start - origin..range.end - origin].to_vec();
+    }
+    let boundary = |i: usize| (i as u64 * u64::from(TARGET_RATE) / u64::from(rate)) as usize;
+    let output = boundary(range.start)..boundary(range.end);
+    if output.is_empty() {
+        return Vec::new();
+    }
+    if rate > TARGET_RATE {
+        return downsample(samples, rate, origin, output);
+    }
+    let step = f64::from(rate) / f64::from(TARGET_RATE);
+    output.map(|i| {
+        let at = i as f64 * step;
+        let left = at as usize;
+        let mix = (at - left as f64) as f32;
+        let get = |index: usize| samples[index.saturating_sub(origin).min(samples.len() - 1)];
+        get(left) * (1.0 - mix) + get(left + 1) * mix
+    }).collect()
+}
+
+fn filter_radius(rate: u32) -> usize {
+    if rate > TARGET_RATE {
+        ((12.0 * (f64::from(rate) / f64::from(TARGET_RATE))).ceil() as usize).min(512)
+    } else {
+        0
+    }
+}
+
+fn downsample(samples: &[f32], rate: u32, origin: usize, output: Range<usize>) -> Vec<f32> {
+    use std::f64::consts::PI;
+
     let cutoff = 7_400.0 / f64::from(rate);
-    let radius = ((12.0 * step).ceil() as usize).min(512);
+    let radius = filter_radius(rate);
     let taps = 2 * radius + 1;
     let (mut a, mut b) = (rate, TARGET_RATE);
     while b != 0 {
@@ -607,18 +657,18 @@ fn downsample(samples: &[f32], rate: u32, step: f64, length: usize) -> Vec<f32> 
         }
     }
 
-    (0..length).map(|i| {
+    output.map(|i| {
         let at = i as u64 * u64::from(rate);
         let center = (at / u64::from(TARGET_RATE)) as usize;
         let remainder = (at % u64::from(TARGET_RATE)) as u32;
         let phase = (remainder * phases / TARGET_RATE) as usize;
         let kernel = &kernels[phase * taps..][..taps];
-        if center >= radius && center + radius < samples.len() {
-            let frame = &samples[center - radius..][..taps];
+        if center >= origin + radius && center + radius < origin + samples.len() {
+            let frame = &samples[center - origin - radius..][..taps];
             frame.iter().zip(kernel).map(|(sample, weight)| sample * weight).sum()
         } else {
             kernel.iter().enumerate().map(|(tap, weight)| {
-                let index = (center + tap).saturating_sub(radius).min(samples.len() - 1);
+                let index = (center + tap).saturating_sub(radius + origin).min(samples.len() - 1);
                 samples[index] * weight
             }).sum()
         }
@@ -807,6 +857,77 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_encoded_segments_preserve_sample_phase_and_duration() {
+        for rate in [44_100, 48_000] {
+            let input: Vec<f32> = (0..12_037)
+                .map(|i| 0.25 + 0.17 * (i as f32 * 0.19).sin())
+                .collect();
+            let audio = SegmentAudio { samples: Arc::new(Mutex::new(input.clone())), rate, noise_suppression: false };
+            let cuts = [0, 1600, 3201, 4037, 7771, input.len()];
+            let whole = wav(&resample(&input, rate));
+            let mut joined = Vec::new();
+            for pair in cuts.windows(2) {
+                let encoded = audio.encode(pair[0]..pair[1]).unwrap();
+                joined.extend_from_slice(&encoded[44..]);
+            }
+            assert_eq!(joined.len(), whole.len() - 44, "{rate} Hz: inaccurate split sample count");
+            assert!(joined == whole[44..], "{rate} Hz: changed phase or FIR context at a seam");
+        }
+    }
+
+    #[test]
+    fn mature_segment_output_does_not_change_as_capture_grows() {
+        for rate in [8_000, 16_000, 44_100, 48_000] {
+            let input: Vec<f32> = (0..17_271)
+                .map(|i| 0.25 + 0.17 * (i as f32 * 0.19).sin())
+                .collect();
+            let range = 1811..8477;
+            let prefix = range.end + 128;
+            let audio = SegmentAudio {
+                samples: Arc::new(Mutex::new(input[..prefix].to_vec())),
+                rate,
+                noise_suppression: false,
+            };
+            let (snapshot, origin, span) = audio.snapshot(range.start, Some(range.end)).unwrap();
+            assert!(origin > 0, "{rate} Hz: copied earlier recording");
+            assert_eq!(span, range);
+            assert!(snapshot.len() <= range.len() + 256);
+            let first = audio.encode(range.clone()).unwrap();
+            audio.samples.lock().unwrap().extend_from_slice(&input[prefix..]);
+            assert!(first == audio.encode(range).unwrap(), "{rate} Hz: mature output changed");
+        }
+    }
+
+    #[test]
+    fn a_peak_outside_filter_support_does_not_limit_the_segment() {
+        let rate = 48_000;
+        let range = 60..6060;
+        let samples = Arc::new(Mutex::new(vec![0.85; 6120]));
+        let audio = SegmentAudio { samples: samples.clone(), rate, noise_suppression: false };
+        let expected = audio.encode(range.clone()).unwrap();
+        // It is in the snapshot's padding, but earlier than the first output's
+        // FIR support (60 - 36). It must not alter any sample of the segment.
+        samples.lock().unwrap()[22] = 1.0;
+        assert!(audio.encode(range).unwrap() == expected);
+    }
+
+    #[test]
+    fn fallback_tail_keeps_its_absolute_sample_boundary() {
+        for rate in [44_100, 48_000] {
+            let input: Vec<f32> = (0..24_037)
+                .map(|i| 0.25 + 0.17 * (i as f32 * 0.19).sin())
+                .collect();
+            let start = 3201;
+            let audio = SegmentAudio { samples: Arc::new(Mutex::new(input.clone())), rate, noise_suppression: false };
+            let full = wav(&resample(&input, rate));
+            let expected = &full[44 + (start * TARGET_RATE as usize / rate as usize) * 2..];
+            let tail = audio.encode_from(start).unwrap().unwrap();
+            assert_eq!(tail.len() - 44, expected.len(), "{rate} Hz: wrong tail sample count");
+            assert!(tail[44..] == *expected, "{rate} Hz: shifted or replayed tail");
+        }
+    }
+
+    #[test]
     fn segments_and_wav_files_use_their_own_speech_level() {
         let quiet = vec![0.02; 16_000];
         let mut samples = vec![0.5; 16_000];
@@ -825,7 +946,7 @@ mod tests {
                 .map(|i| 0.06 * (i as f32 * 0.71).sin())
                 .collect();
             let rms = Some(levels(&samples).1);
-            assert_eq!(encode(&samples, rate, rms, false), encode_with_gain(&samples, rate, rms));
+            assert_eq!(encode(&samples, rate, rms, false), encode_with_gain(&samples, rate, 0, 0..samples.len(), rms));
         }
     }
 
