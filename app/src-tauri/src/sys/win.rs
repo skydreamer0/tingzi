@@ -166,6 +166,44 @@ fn text_box(spot: &Spot) -> Option<HWND> {
     }
 }
 
+/// Fixed-width Win32 edit controls may report EM_REPLACESEL success while silently truncating
+/// the tail. Inspect class/style and length/limit (never the contents); on uncertainty keep preview.
+/// Unknown application control types retain the normal focus-checked delivery policy.
+pub fn may_accept_final(spot: &Spot, text: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT, WM_GETTEXTLENGTH};
+    if spot.focus == 0 { return true; }
+    let control = handle(spot.focus);
+    let mut pid = 0;
+    let mut name = [0u16; 64];
+    unsafe {
+        if GetWindowThreadProcessId(control, Some(&mut pid)) == 0 || pid == 0 || pid != spot.process ||
+            GetAncestor(control, GA_ROOT) != handle(spot.window) { return false; }
+        let len = GetClassNameW(control, &mut name) as usize;
+        if len == 0 { return false; }
+        let class = String::from_utf16_lossy(&name[..len]).to_ascii_lowercase();
+        if class != "edit" && !class.starts_with("richedit") { return true; }
+        let style = GetWindowLongW(control, GWL_STYLE);
+        const MULTILINE: i32 = 0x0004;
+        const AUTO_HSCROLL: i32 = 0x0080;
+        const AUTO_VSCROLL: i32 = 0x0040;
+        let can_scroll = if style & MULTILINE == 0 { style & AUTO_HSCROLL != 0 } else { style & AUTO_VSCROLL != 0 };
+        if text_box(spot).is_none() || !can_scroll ||
+            (style & MULTILINE == 0 && text.contains(['\r', '\n'])) || text.contains('\0') { return false; }
+        let query = |msg| {
+            let mut result = 0usize;
+            (SendMessageTimeoutW(control, msg, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 100, Some(&mut result)).0 != 0)
+                .then_some(result)
+        };
+        // Conservatively assume no selection; do not read selected text or its range.
+        let Some(count) = query(WM_GETTEXTLENGTH) else { return false; };
+        const GET_LIMIT: u32 = 0x00D5;
+        let Some(limit) = query(GET_LIMIT) else { return false; };
+        // Some edit controls store LF as CRLF. Count the extra code unit conservatively.
+        let extra = text.encode_utf16().count().checked_add(text.as_bytes().iter().filter(|b| **b == b'\n').count());
+        extra.and_then(|units| count.checked_add(units)).is_some_and(|end| limit > 0 && end <= limit)
+    }
+}
+
 /// Writes straight into a standard text box, without the clipboard. False when the field is not one.
 pub fn write_to_text_box(spot: &Spot, text: &str) -> bool {
     let Some(control) = text_box(spot) else { return false };

@@ -21,12 +21,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[ignore = "child fixture launched by confirmed_round_writes_only_the_disposable_process"]
 fn disposable_process_fixture() {
     assert_eq!(std::env::var("TINGZI_B2_EDIT_FIXTURE").as_deref(), Ok("1"));
-    let make = || unsafe {
+    let make = |style| unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             windows::core::w!("Edit"),
             PCWSTR::null(),
-            WINDOW_STYLE(0),
+            WINDOW_STYLE(style),
             0,
             0,
             80,
@@ -39,8 +39,29 @@ fn disposable_process_fixture() {
         .unwrap()
     };
     // No WS_VISIBLE, no activation, no foreground probing.
-    let (target, decoy) = (make(), make());
-    println!("\nB2_EDIT {} {}", target.0 as isize, decoy.0 as isize);
+    let (target, decoy, limited) = (make(0x0080), make(0), make(0x0080));
+    // An explicit limit plus pre-existing text: even short dictated text may not fit.
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::SetWindowTextW;
+        SetWindowTextW(limited, windows::core::w!("ABC")).unwrap();
+        assert_ne!(
+            SendMessageTimeoutW(
+                limited,
+                0x00C5,
+                WPARAM(5),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                1000,
+                None
+            )
+            .0,
+            0
+        );
+    }
+    println!(
+        "\nB2_EDIT {} {} {}",
+        target.0 as isize, decoy.0 as isize, limited.0 as isize
+    );
     std::io::stdout().flush().unwrap();
     // Independent expiry if the parent disappears before Drop can reap this fixture.
     std::thread::spawn(|| {
@@ -66,6 +87,7 @@ impl Drop for OwnedChild {
 struct TestTarget {
     spot: Spot,
     allow: isize,
+    forbid_copy: bool,
 }
 impl TestTarget {
     fn valid(&self) -> bool {
@@ -105,6 +127,10 @@ impl TestTarget {
 impl Desk for TestTarget {
     fn wait_released(&mut self, _: &dyn Fn() -> bool) {}
     fn copy(&mut self, _: &str) -> bool {
+        assert!(
+            !self.forbid_copy,
+            "restricted field tried to change clipboard"
+        );
         false
     }
     fn clipboard_holds(&mut self, _: &str) -> bool {
@@ -112,6 +138,9 @@ impl Desk for TestTarget {
     }
     fn still_there(&mut self) -> bool {
         self.valid()
+    }
+    fn may_accept_final(&mut self, text: &str) -> bool {
+        self.valid() && may_accept_final(&self.spot, text)
     }
     fn write_directly(&mut self, text: &str) -> bool {
         self.valid() && write_to_text_box(&self.spot, text)
@@ -160,7 +189,7 @@ fn confirmed_round_writes_only_the_disposable_process() {
         .split_whitespace()
         .map(|s| s.parse().unwrap())
         .collect();
-    assert_eq!(handles.len(), 2);
+    assert_eq!(handles.len(), 3);
     assert_ne!(handles[0], handles[1]);
     let bound = |hwnd| TestTarget {
         spot: Spot {
@@ -169,6 +198,7 @@ fn confirmed_round_writes_only_the_disposable_process() {
             focus: hwnd,
         },
         allow: hwnd,
+        forbid_copy: hwnd != handles[0],
     };
     let mut ui = Controls::default();
     let id = ui.begin(handles[0], None).unwrap();
@@ -189,4 +219,18 @@ fn confirmed_round_writes_only_the_disposable_process() {
         .observe(notice(Output::Completed(Some("again".into()))))
         .is_none());
     assert!(bound(handles[1]).read().is_empty());
+    for (handle, original) in [(handles[1], ""), (handles[2], "ABC")] {
+        let id = ui.begin(handle, None).unwrap();
+        let notice = |output| Notice { run: id, output };
+        ui.observe(notice(Output::Ready));
+        ui.stop(id);
+        ui.observe(notice(Output::Final));
+        let (at, text) = ui
+            .observe(notice(Output::Completed(Some("合成 ECG，完成。".into()))))
+            .unwrap();
+        let outcome = text.deliver(Mode::Insert, &mut bound(at), || id.get());
+        assert!(!outcome.inserted && !outcome.copied && outcome.expand && !outcome.cancelled);
+        assert_eq!(bound(handle).read(), original);
+    }
+    assert_eq!(bound(handles[0]).read(), "合成 ECG，完成。");
 }
