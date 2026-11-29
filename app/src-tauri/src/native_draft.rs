@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
-pub const NO_FILE: &str = "Claude Code 只能在自己的視窗聽寫，不能匯入 WAV。";
+pub const NO_FILE: &str = "聽字目前無法用 Claude 辨識匯入的 WAV 音檔。";
 const LIMIT: usize = 64 * 1024;
 const WINDOW: Duration = Duration::from_secs(3 * 60);
 const TOKEN: &str = "TINGZI_DRAFT_TICKET";

@@ -729,7 +729,7 @@ fn rewrite_key(app: &AppHandle) {
     }
     let prefs = Settings::load();
     if prefs.engine() == Engine::Claude {
-        return show(app, "error", "Claude Code 手動聽寫不支援改寫選取內容。", "", false);
+        return show(app, "error", "目前無法用 Claude 語音改寫選取的文字。", "", false);
     }
     if !prefs.rewrite_selection || refine::problem(&prefs.refine_url, &prefs.refine_model, secret::refine_exists()).is_some() {
         return show(app, "error", "用語音改寫選取的文字，要先在設定的「語音」頁填好 AI 潤稿服務", "", false);

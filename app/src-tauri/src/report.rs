@@ -170,7 +170,7 @@ fn merged(records: &[String], count: usize) -> Vec<String> {
 
 fn engine_name(engine: Engine) -> &'static str {
     match engine {
-        Engine::Claude => "Claude Code 手動聽寫",
+        Engine::Claude => "Claude",
         Engine::Local => "本機 Whisper",
         Engine::Codex => "Codex 線上辨識",
         Engine::Api => "自選雲端服務",
@@ -190,7 +190,11 @@ fn choices(prefs: &Settings) -> Vec<String> {
     let usual = |url: &str| if url.trim_end_matches('/') == crate::settings::DEFAULT_API_URL { "OpenAI" } else { "自訂網址" };
     let mut lines = vec![format!("辨識方式：{}", engine_name(prefs.engine()))];
     match prefs.engine() {
-        Engine::Claude => lines.push("在 Claude Code 終端口述，不從聽字上傳錄音。".into()),
+        Engine::Claude => {
+            if let Some(reason) = crate::native_draft::problem() {
+                lines.push(reason);
+            }
+        }
         Engine::Local => {
             lines.push(format!("本機模型：{}・顯示卡加速：{}", prefs.local_model.as_deref().unwrap_or("預設"), on(prefs.gpu)))
         }
@@ -301,6 +305,17 @@ mod tests {
         assert_eq!(clean("Bearer AbCdEfGhIjKlMnOpQrStUvWxYz012345", home), "Bearer （已隱藏金鑰）");
         assert_eq!(clean("辨識完成 1234 ms・本機 Whisper", home), "辨識完成 1234 ms・本機 Whisper");
         assert_eq!(clean("ggml-large-v3-turbo-q5_0.bin", home), "ggml-large-v3-turbo-q5_0.bin");
+    }
+
+    #[test]
+    fn stored_claude_choice_reports_the_same_readiness_as_the_shortcut() {
+        let prefs = Settings { engine: Some(Engine::Claude), ..Settings::default() };
+        let lines = choices(&prefs);
+        assert_eq!(lines[0], "辨識方式：Claude");
+        if let Some(reason) = crate::native_draft::problem() {
+            assert!(lines.contains(&reason));
+        }
+        assert!(!lines.iter().any(|line| line.contains("終端口述") || line.contains("手動聽寫")));
     }
 
     #[test]

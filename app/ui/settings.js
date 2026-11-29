@@ -180,18 +180,24 @@ const engineNotes = {
   codex: () => '錄音會經第三方的 codex-asr 傳到 ChatGPT，需要這台電腦上有效的 Codex 登入。',
 };
 const engineButtons = [...document.querySelectorAll('.engine-grid [data-engine]')];
+// Only an explicit null from the native readiness check means this build can use Claude.
+function claudeReason() {
+  if (panel.claude_problem === null) return '';
+  return (typeof panel.claude_problem === 'string' && panel.claude_problem.trim()) || '無法確認 Claude 的辨識狀態。';
+}
 let voiceBusy = null;
 function renderEngineChoice() {
   if (!panel) return;
   const active = savedEngine();
   const busy = voiceBusy ?? panel.engine_busy;
+  const reason = claudeReason();
   for (const button of engineButtons) {
     button.setAttribute('aria-pressed', String(button.dataset.engine === active));
-    button.disabled = Boolean(busy || (button.dataset.engine === 'claude' && panel.claude_problem));
+    button.disabled = Boolean(busy || (button.dataset.engine === 'claude' && reason));
   }
-  byId('claude-reason').textContent = panel.claude_problem || '';
-  byId('claude-reason').hidden = !panel.claude_problem;
-  byId('engine-current').textContent = active === 'claude' && panel.claude_problem
+  byId('claude-reason').textContent = reason;
+  byId('claude-reason').hidden = !reason;
+  byId('engine-current').textContent = active === 'claude' && reason
     ? '已儲存：' + engineNames[active] + '（尚未可用）'
     : '使用中：' + engineNames[active] + (busy ? '（錄音或辨識中，暫停切換）' : '');
 }
@@ -368,7 +374,7 @@ byId('api-key-clear').addEventListener('click', async () => {
 
 // Every choice is stored as soon as it is made; there is no separate save step.
 const engineIds = ['engine', 'api-url', 'api-model', 'api-key'];
-const engineNames = { local: '本機 Whisper', api: '自選線上服務', codex: 'Codex 線上辨識', claude: 'Claude Code（手動交回草稿）' };
+const engineNames = { local: '本機 Whisper', api: '自選線上服務', codex: 'Codex 線上辨識', claude: 'Claude' };
 const valueOf = control => control.type === 'checkbox' ? control.checked : control.value;
 // What each control showed when the app last accepted it, to go back to when a change is refused.
 const accepted = new Map();
@@ -401,7 +407,11 @@ function store(control) {
     } catch (reason) {
       if (engineChange) {
         // The fields to complete only show while this engine is chosen, so the page keeps it.
-        engineWaiting = `${String(reason).replace(/。$/, '')}。補齊之前仍使用「${engineNames[savedEngine()]}」。`;
+        const previous = savedEngine();
+        const retained = previous === 'claude' && claudeReason()
+          ? '已儲存的 Claude 尚未可用，請選其他辨識方式。'
+          : `補齊之前仍使用「${engineNames[previous]}」。`;
+        engineWaiting = `${String(reason).replace(/。$/, '')}。${retained}`;
         say(engineWaiting);
       } else {
         if (control.type === 'checkbox') control.checked = accepted.get(control.id);
