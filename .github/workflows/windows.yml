@@ -92,6 +92,31 @@ jobs:
       - name: Probe extraction and CMD staging from Windows PowerShell 5.1
         shell: powershell
         run: windows/test_installer_staging.ps1
+      - name: Record read-only TSF prerequisites
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+          $build = [Environment]::OSVersion.Version.Build
+          $interactive = [Environment]::UserInteractive
+          $bits = [IntPtr]::Size * 8
+          Write-Host "TSF preflight: build=$build shellBits=$bits session=$session userInteractive=$interactive"
+          try {
+            $zhTw = @(Get-WinUserLanguageList -ErrorAction Stop | Where-Object LanguageTag -eq 'zh-TW')
+            $bopomofo = '0404:{B115690A-EA02-48D5-A231-E3578D2FDF80}{B2F9C502-1742-11D4-9790-0080C882687E}'
+            $listed = $zhTw.Count -gt 0
+            $hasBopomofo = @($zhTw | ForEach-Object { $_.InputMethodTips }) -contains $bopomofo
+            Write-Host "TSF preflight: userZhTw=$listed stockBopomofoInUserList=$hasBopomofo"
+          } catch {
+            Write-Host 'TSF preflight: user language and stock input method unknown'
+          }
+          $brokers = @(Get-Process -Name ctfmon -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
+          Write-Host "TSF preflight: sameSessionCtfmon=$($brokers.Count -gt 0)"
+          foreach ($name in 'TextInputManagementService', 'TabletInputService') {
+            $service = Get-Service -Name $name -ErrorAction SilentlyContinue
+            $status = if ($service) { $service.Status } else { 'Not reported' }
+            Write-Host "TSF preflight: service=$name status=$status"
+          }
       - name: Upgrade from and roll back to the immutable published installer
         shell: powershell
         run: |
