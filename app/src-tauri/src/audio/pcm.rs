@@ -4,6 +4,14 @@ use std::ops::Range;
 
 pub(super) const TARGET_RATE: u32 = 16_000;
 
+pub(super) fn normalized_i16(sample: i16) -> f32 {
+    f32::from(sample) / 32768.0
+}
+
+pub(super) fn normalized_u16(sample: u16) -> f32 {
+    (f32::from(sample) - 32768.0) / 32768.0
+}
+
 /// Matches CPAL capture: an incomplete interleaved frame has no mono sample.
 pub(super) fn mono_frames(
     frames: impl IntoIterator<Item = f32>,

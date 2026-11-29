@@ -3,6 +3,7 @@
 #[path = "../../../src/audio/b2.rs"]
 mod b2;
 #[path = "../../../src/audio/pcm.rs"]
+#[allow(dead_code)]
 mod pcm;
 
 use b2::{B2Audio, Error};
@@ -248,4 +249,25 @@ fn maximum_duration_overflow_discards_tail_and_closes() {
     assert_eq!(adapter.push_mono(&[0.0; 2], &mut emit), Err(Error::Limit));
     assert_eq!(adapter.finish(emit), Err(Error::Closed));
     assert_eq!(emitted, 16_000 * 600 * 2 - PACKET_BYTES);
+}
+
+#[test]
+fn same_round_rejects_a_changed_channel_layout_even_when_the_block_is_aligned() {
+    let mut adapter = B2Audio::new(16_000).unwrap();
+    let mut packets = Vec::new();
+    let mut submit = |pcm: &[u8]| {
+        packets.push(pcm.to_vec());
+        Ok::<(), Infallible>(())
+    };
+    adapter
+        .push_interleaved(&[0.25; 34], 2, &mut submit)
+        .unwrap();
+    // This next callback is perfectly aligned for six channels, but is not the stream
+    // that was opened for this round. It must not join the stereo PCM tail.
+    assert_eq!(
+        adapter.push_interleaved(&[0.5; 36], 6, &mut submit),
+        Err(Error::Format)
+    );
+    assert_eq!(adapter.finish(submit), Err(Error::Closed));
+    assert!(packets.is_empty());
 }

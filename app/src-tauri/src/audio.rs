@@ -428,13 +428,13 @@ fn open_device(device: &cpal::Device, level: impl Fn(f32) + Send + 'static) -> R
         ),
         cpal::SampleFormat::I16 => device.build_input_stream(
             &config.into(),
-            move |data: &[i16], _: &cpal::InputCallbackInfo| keep(&mut data.iter().map(|&s| f32::from(s) / 32768.0)),
+            move |data: &[i16], _: &cpal::InputCallbackInfo| keep(&mut data.iter().copied().map(pcm::normalized_i16)),
             mark_failed,
             None,
         ),
         cpal::SampleFormat::U16 => device.build_input_stream(
             &config.into(),
-            move |data: &[u16], _: &cpal::InputCallbackInfo| keep(&mut data.iter().map(|&s| (f32::from(s) - 32768.0) / 32768.0)),
+            move |data: &[u16], _: &cpal::InputCallbackInfo| keep(&mut data.iter().copied().map(pcm::normalized_u16)),
             mark_failed,
             None,
         ),

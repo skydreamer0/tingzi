@@ -6,6 +6,9 @@
 
 use super::pcm::{mono_frames, s16le, Grid, TARGET_RATE};
 
+#[path = "b2/source.rs"]
+pub(crate) mod source;
+
 const PACKET_BYTES: usize = 320 * 2; // 20 ms at 16 kHz, 16-bit, mono.
 const INPUT_BLOCK: usize = 512;
 // Same upper duration as ordinary capture. The adapter refuses excess instead of clipping silently.
@@ -24,6 +27,7 @@ pub(crate) enum Error<E> {
 /// or audio from a failed/cancelled round can spill into the next one.
 pub(crate) struct B2Audio {
     grid: Grid,
+    channels: Option<u16>,
     native: Vec<f32>,
     origin: usize,
     next: usize,
@@ -43,6 +47,7 @@ impl B2Audio {
             INPUT_BLOCK + 2 * grid.lookahead() + rate_hz.div_ceil(TARGET_RATE) as usize + 2;
         Some(Self {
             grid,
+            channels: None,
             native: Vec::with_capacity(capacity),
             origin: 0,
             next: 0,
@@ -57,6 +62,7 @@ impl B2Audio {
         samples: &[f32],
         emit: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<(), Error<E>> {
+        self.bind_channels(1, samples.is_empty())?;
         self.push(samples.iter().copied(), samples.len(), emit)
     }
 
@@ -70,16 +76,32 @@ impl B2Audio {
         if self.closed {
             return Err(Error::Closed);
         }
-        let channels = usize::from(channels);
-        if channels == 0 || frames.len() % channels != 0 {
+        if channels == 0 || frames.len() % usize::from(channels) != 0 {
             self.cancel();
             return Err(Error::Format);
         }
+        self.bind_channels(channels, frames.is_empty())?;
+        let channels = usize::from(channels);
         self.push(
             mono_frames(frames.iter().copied(), channels),
             frames.len() / channels,
             emit,
         )
+    }
+
+    /// A recording must not blend blocks from a differently configured input stream.
+    fn bind_channels<E>(&mut self, channels: u16, empty: bool) -> Result<(), Error<E>> {
+        if self.closed {
+            return Err(Error::Closed);
+        }
+        if !empty {
+            if self.channels.is_some_and(|bound| bound != channels) {
+                self.cancel();
+                return Err(Error::Format);
+            }
+            self.channels = Some(channels);
+        }
+        Ok(())
     }
 
     fn push<E>(
