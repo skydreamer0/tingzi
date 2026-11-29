@@ -245,6 +245,10 @@ pub fn type_now(text: &str, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool) -
 /// Copies and inserts `text` according to `mode`. Never pastes more than once, and never pastes
 /// when the user has moved away or the clipboard no longer holds this text.
 pub fn deliver(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool) -> Outcome {
+    deliver_inner(text, mode, desk, cancelled, false)
+}
+
+fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool, generation_bound: bool) -> Outcome {
     if cancelled() {
         return Outcome::cancelled();
     }
@@ -260,14 +264,22 @@ pub fn deliver(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn()
     if cancelled() {
         return Outcome::cancelled();
     }
+    // A B2 final can outlive its capture. Check focus before touching the clipboard, then
+    // check the generation after each potentially blocking focus probe. Other engines keep
+    // their existing copy-first behavior.
+    let may_write = || !generation_bound || !cancelled();
+    let initially_aimed = !generation_bound || mode != Mode::Insert || desk.still_there();
+    if !may_write() { return Outcome::cancelled(); }
     let copied = desk.copy(text);
     let mut inserted = false;
-    if mode == Mode::Insert && !cancelled() && desk.still_there() {
-        if cancelled() { return Outcome::cancelled(); }
+    if mode == Mode::Insert && initially_aimed && !cancelled() && desk.still_there() && may_write() {
         inserted = desk.write_directly(text)
-            || (copied && desk.clipboard_holds(text) && !cancelled() && desk.still_there() && !cancelled() && desk.paste());
+            || (copied && desk.clipboard_holds(text) && !cancelled() && desk.still_there() && may_write() && desk.paste());
     }
     let changed = copied && !desk.clipboard_holds(text);
+    if generation_bound && !inserted && cancelled() {
+        return Outcome { copied, ..Outcome::cancelled() };
+    }
     let message = match (changed, inserted, copied) {
         (true, true, _) => "已插入・剪貼簿已變更，結果保留預覽",
         (true, false, _) => "剪貼簿已變更・結果保留預覽",
@@ -283,7 +295,7 @@ impl crate::recognise::presentation::ConfirmedText {
     /// Consume one confirmed B2 result and recheck its generation during focus and keyboard waits.
     #[allow(dead_code, reason = "B2 remains unavailable in the installed app.")]
     pub fn deliver(self, mode: Mode, desk: &mut dyn Desk, active_round: impl Fn() -> u64) -> Outcome {
-        deliver(&self.text, mode, desk, &|| active_round() != self.round.get())
+        deliver_inner(&self.text, mode, desk, &|| active_round() != self.round.get(), true)
     }
 }
 
@@ -437,19 +449,25 @@ mod tests {
         let id = NonZeroU64::new(3).unwrap();
         let finished = || Notice { run: id, output: Output::Completed(Some("原欄位".into())) };
         let mut view = Preview::default();
-        for (active, focused, cancel_in_focus, inserted) in [
-            (3, true, false, true), (3, false, false, false),
-            (4, true, false, false), (3, true, true, false),
+        for (active, focused, text_box, cancel_on_probe, inserted, copied, cancelled) in [
+            (3, true, true, None, true, true, false),
+            (3, false, true, None, false, true, false),
+            (4, true, true, None, false, false, true),
+            // First focus query precedes the clipboard write. Later queries come after it.
+            (3, true, true, Some(1), false, false, true),
+            (3, true, true, Some(2), false, true, true),
+            (3, true, false, Some(3), false, true, true),
         ] {
             view.begin(3);
             let (_, final_text) = project(&mut view, finished());
             let lost = std::rc::Rc::new(Cell::new(false));
             let mut desk = Fake {
-                there_for: (!focused).then_some(0), text_box: true,
-                cancel_on_focus: cancel_in_focus.then(|| (1, lost.clone())), ..Fake::default()
+                there_for: (!focused).then_some(0), text_box,
+                cancel_on_focus: cancel_on_probe.map(|n| (n, lost.clone())), ..Fake::default()
             };
             let result = final_text.unwrap().deliver(Mode::Insert, &mut desk, || if lost.get() { 4 } else { active });
-            assert_eq!(result.inserted, inserted);
+            assert_eq!((result.inserted, result.copied, result.cancelled), (inserted, copied, cancelled));
+            assert_eq!(desk.copies.len(), usize::from(copied));
             assert_eq!(desk.written.as_deref(), inserted.then_some("原欄位"));
             assert_eq!(desk.pastes, 0);
             assert!(project(&mut view, finished()).1.is_none());
