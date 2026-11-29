@@ -18,7 +18,11 @@ Write-Host "Parent shell: $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersi
 function Quote-PS([string]$text) { "'" + $text.Replace("'", "''") + "'" }
 
 function Probe([string]$name, [string]$instruction, [string]$target) {
-    $ps = Start-Process -FilePath $native -ArgumentList ('-NoProfile -NonInteractive -Command "' + $instruction + '"') -Wait -PassThru -WindowStyle Hidden
+    $stdout = "$target.stdout.txt"
+    $stderr = "$target.stderr.txt"
+    $ps = Start-Process -FilePath $native -ArgumentList ('-NoProfile -NonInteractive -Command "' + $instruction + '"') -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+    Get-Content -LiteralPath $stdout | Where-Object { $_ -match '^Expand-Archive (not found|version [0-9.]+, from PS7=(True|False))$' } | ForEach-Object { Write-Host $_ }
+    $extractErrors = (Get-Item -LiteralPath $stderr).Length -gt 0
     $bat = Join-Path $target 'InstallTingzi.cmd'
     $same = (Test-Path -LiteralPath $bat) -and ((Get-FileHash -LiteralPath $bat).Hash -eq (Get-FileHash -LiteralPath $stub).Hash)
     $code = 'not run'
@@ -29,8 +33,8 @@ function Probe([string]$name, [string]$instruction, [string]$target) {
         $code = $cmd.ExitCode
         $receipt = (Test-Path -LiteralPath $output) -and ((Get-Content -LiteralPath $output -Raw).Trim() -eq 'TINGZI_FIXTURE_OK')
     }
-    Write-Host "$name; parent PS $($PSVersionTable.PSVersion); extract exit=$($ps.ExitCode); script matches=$same; CMD exit=$code; receipt=$receipt"
-    return $ps.ExitCode -eq 0 -and $same -and $receipt
+    Write-Host "$name; parent PS $($PSVersionTable.PSVersion); extract exit=$($ps.ExitCode); extractor stderr=$extractErrors; script matches=$same; CMD exit=$code; receipt=$receipt"
+    return ($ps.ExitCode -eq 0) -and $same -and ($code -eq 0) -and $receipt
 }
 
 $legacy = Join-Path $dir 'legacy payload'
