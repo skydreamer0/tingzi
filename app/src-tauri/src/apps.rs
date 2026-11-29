@@ -91,12 +91,16 @@ pub fn effective(prefs: &Settings, rule: Option<&AppRule>) -> Settings {
 
 /// The last step of a dictation: takes off a closing 「。」 when the rule asks for that.
 pub fn finish(text: &str, rule: Option<&AppRule>) -> String {
+    finished(text, rule).to_owned()
+}
+
+pub(crate) fn finished<'a>(text: &'a str, rule: Option<&AppRule>) -> &'a str {
     match rule {
         Some(rule) if rule.drop_final_stop => {
             let text = text.trim_end();
-            text.strip_suffix('。').unwrap_or(text).trim_end().to_string()
+            text.strip_suffix('。').unwrap_or(text).trim_end()
         }
-        _ => text.to_string(),
+        _ => text,
     }
 }
 

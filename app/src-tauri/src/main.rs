@@ -533,7 +533,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                         }
                     }
                 }
-                Ok(live.typing.lock().unwrap().text())
+                Ok(live.typing.lock().unwrap().text().to_owned())
             }
             (None, Err(reason), _) => Err(reason.clone()),
             (None, _, Some(streaming_asr::Transcript::Sentences(text))) => Ok(text),

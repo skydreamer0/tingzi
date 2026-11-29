@@ -131,20 +131,18 @@ impl Queue {
 pub fn join(sentences: &[String]) -> String {
     let mut text = String::new();
     for sentence in sentences {
-        if text
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_ascii_alphanumeric())
-            && sentence
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphanumeric())
-        {
-            text.push(' ');
-        }
-        text.push_str(sentence);
+        append_sentence(&mut text, sentence);
     }
     text
+}
+
+pub(crate) fn append_sentence(text: &mut String, sentence: &str) {
+    if text.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
+        && sentence.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+    {
+        text.push(' ');
+    }
+    text.push_str(sentence);
 }
 
 #[derive(Default)]

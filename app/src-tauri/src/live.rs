@@ -5,7 +5,7 @@
 //! recording. Nothing here touches the keyboard or the clipboard.
 
 use crate::apps::{self, AppRule};
-use crate::streaming_asr::join;
+use crate::streaming_asr::append_sentence;
 
 /// Final output may only append the suffix of text that was already entered.
 /// A known focus loss applies to the whole run, even if the user returns.
@@ -19,7 +19,8 @@ pub enum Final<'a> {
 #[derive(Default)]
 pub struct Typing {
     rule: Option<AppRule>,
-    pieces: Vec<String>,
+    joined: String,
+    started: bool,
     typed: String,
     /// The sample position up to which the recording has been recognised.
     heard_to: usize,
@@ -34,12 +35,13 @@ impl Typing {
 
     /// Adds the finished text of the next piece, which ends at sample `end` of the recording.
     pub fn add(&mut self, piece: &str, end: usize) {
-        self.pieces.push(piece.trim().to_owned());
+        append_sentence(&mut self.joined, piece.trim());
+        self.started = true;
         self.heard_to = end;
     }
 
     pub fn started(&self) -> bool {
-        !self.pieces.is_empty()
+        self.started
     }
 
     pub fn heard_to(&self) -> usize {
@@ -48,8 +50,8 @@ impl Typing {
 
     /// Everything recognised so far, as it is delivered. A closing 「。」 the program's rule drops is
     /// left out, and comes back in front of the next piece when there is one.
-    pub fn text(&self) -> String {
-        apps::finish(&join(&self.pieces), self.rule.as_ref())
+    pub fn text(&self) -> &str {
+        apps::finished(&self.joined, self.rule.as_ref())
     }
 
     pub fn typed(&self) -> &str {
@@ -99,6 +101,25 @@ impl Typing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_join_preserves_mixed_text_and_sample_boundaries() {
+        let rule = AppRule { drop_final_stop: true, ..AppRule::default() };
+        let mut t = Typing::new(Some(rule));
+        for (i, (piece, expected)) in [
+            ("", ""), (" 臺大醫院。 ", "臺大醫院"), ("", "臺大醫院"),
+            ("ASR", "臺大醫院。ASR"), ("1.25", "臺大醫院。ASR 1.25"),
+            ("，1,200。", "臺大醫院。ASR 1.25，1,200"),
+        ].into_iter().enumerate() {
+            t.add(piece, i);
+            assert!(t.started());
+            assert_eq!(t.heard_to(), i);
+            assert_eq!(t.text(), expected);
+            if let Some(suffix) = t.next() { t.note_typed(&suffix); }
+            assert_eq!(t.typed(), expected);
+            assert_eq!(t.final_output(expected, false), Final::AlreadyInserted);
+        }
+    }
 
     #[test]
     fn after_focus_loss_the_final_suffix_is_previewed_even_if_the_run_ends_normally() {
