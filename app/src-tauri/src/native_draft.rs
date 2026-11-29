@@ -266,6 +266,11 @@ fn validate(bytes: Vec<u8>) -> io::Result<String> {
     }
     let text = String::from_utf8(bytes).map_err(|_| invalid())?;
     let text = text.trim_end_matches(['\r', '\n']);
+    // Claude may prefix Ctrl+G buffers with a decorated comment containing its last reply.
+    // Reject that envelope; never guess which lines to remove or edit global Claude settings.
+    if text.starts_with("# \u{2500}\u{2500}\u{2500}") {
+        return Err(invalid());
+    }
     if text.trim().is_empty()
         || text
             .chars()
@@ -379,6 +384,12 @@ mod tests {
         ] {
             assert!(validate(invalid).is_err());
         }
+    }
+    #[test]
+    fn rejects_an_external_editors_reference_header_instead_of_returning_old_chat() {
+        let header = "# \u{2500}\u{2500}\u{2500} Context \u{2500}\u{2500}\u{2500}\r\n# Previous answer\r\n\r\nCurrent draft";
+        assert!(validate(header.as_bytes().to_vec()).is_err());
+        assert_eq!(validate(b"# Plain title\nActual draft".to_vec()).unwrap(), "# Plain title\nActual draft");
     }
     #[test]
     fn only_non_submitting_hold_mode_is_configured() {
