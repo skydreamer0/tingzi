@@ -10,12 +10,14 @@ use std::sync::{
 
 const CAPTURING: u8 = 0;
 const STOPPING: u8 = 1;
+const SEALED: u8 = 2;
+const FINISHED: u8 = 3;
 const FRAMES: usize = 512;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SourceFailure {
-    Format = 2,
+    Format = 4,
     Backpressure,
     DeviceLost,
     MissingStop,
@@ -42,7 +44,7 @@ impl Control {
 
     fn fail(&self, why: SourceFailure) {
         let mut state = self.0.load(SeqCst);
-        while state <= STOPPING {
+        while state <= SEALED {
             match self
                 .0
                 .compare_exchange_weak(state, why as u8, SeqCst, SeqCst)
@@ -56,13 +58,39 @@ impl Control {
     fn failure(&self) -> Option<SourceFailure> {
         use SourceFailure::*;
         match self.0.load(SeqCst) {
-            0 | 1 => None,
-            2 => Some(Format),
-            3 => Some(Backpressure),
-            4 => Some(DeviceLost),
-            5 => Some(MissingStop),
+            CAPTURING | STOPPING | SEALED | FINISHED => None,
+            4 => Some(Format),
+            5 => Some(Backpressure),
+            6 => Some(DeviceLost),
+            7 => Some(MissingStop),
             _ => Some(Cancelled),
         }
+    }
+
+    fn source_closed(&self) {
+        // Linearize before SyncSender::drop, so a late Stop cannot turn a lost source
+        // into an expected EOF even if the worker hasn't polled the queue yet.
+        let mut state = self.0.load(SeqCst);
+        loop {
+            let next = match state {
+                CAPTURING => SourceFailure::MissingStop as u8,
+                STOPPING => SEALED,
+                _ => return,
+            };
+            match self.0.compare_exchange_weak(state, next, SeqCst, SeqCst) {
+                Ok(_) => return,
+                Err(now) => state = now,
+            }
+        }
+    }
+
+    fn complete(&self) -> Result<(), SourceFailure> {
+        // Commit only after the tail sink returns. A cancellation winning this race
+        // must prevent a successful stop even if the sink has accepted those bytes.
+        self.0
+            .compare_exchange(SEALED, FINISHED, SeqCst, SeqCst)
+            .map(|_| ())
+            .map_err(|_| self.failure().unwrap_or(SourceFailure::MissingStop))
     }
 }
 
@@ -75,6 +103,12 @@ pub(crate) struct Feed {
     channels: usize,
     send: SyncSender<Block>,
     control: Control,
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.control.source_closed();
+    }
 }
 
 pub(crate) struct Drain {
@@ -193,11 +227,12 @@ impl Drain {
                 .map(|()| Step::Consumed(block.len))
                 .map_err(DrainError::from),
             Err(TryRecvError::Empty) => Ok(Step::Waiting),
-            Err(TryRecvError::Disconnected) if self.control.0.load(SeqCst) == STOPPING => self
+            Err(TryRecvError::Disconnected) if self.control.0.load(SeqCst) == SEALED => self
                 .audio
                 .finish(&mut guarded)
-                .map(|()| Step::Finished)
-                .map_err(DrainError::from),
+                .map_err(DrainError::from)
+                .and_then(|()| control.complete().map_err(DrainError::Source))
+                .map(|()| Step::Finished),
             Err(TryRecvError::Disconnected) => {
                 let failure = self.control.failure().unwrap_or(SourceFailure::MissingStop);
                 self.control.fail(failure);

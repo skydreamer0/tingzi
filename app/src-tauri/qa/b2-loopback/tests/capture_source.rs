@@ -104,3 +104,42 @@ fn failed_sink_closes_the_handoff_without_retrying_or_reporting_completion() {
     assert_eq!(drain.step(refuse), Ok(Step::Closed));
     assert_eq!(count, 1);
 }
+
+#[test]
+fn a_late_stop_cannot_relabel_an_already_gone_source() {
+    let (mut feed, mut drain, control) = handoff(16_000, 1).unwrap();
+    feed.callback(&[0.3; 319], |x| x);
+    drop(feed);
+    control.request_stop();
+    let no_pcm = |_: &[u8]| -> Result<(), ()> { panic!("a lost source emitted a tail") };
+    assert_eq!(
+        drain.step(no_pcm),
+        Err(DrainError::Source(SourceFailure::MissingStop))
+    );
+    assert_eq!(drain.step(no_pcm), Ok(Step::Closed));
+}
+
+#[test]
+fn cancellation_during_tail_send_cannot_report_completion() {
+    let (mut feed, mut drain, control) = handoff(16_000, 1).unwrap();
+    feed.callback(&[0.3; 319], |x| x);
+    control.request_stop();
+    drop(feed);
+    let mut attempts = 0;
+    let mut cancel_while_sending = |pcm: &[u8]| {
+        attempts += 1;
+        assert_eq!(pcm.len(), 638);
+        control.cancel();
+        Ok::<(), ()>(())
+    };
+    assert_eq!(
+        drain.step(&mut cancel_while_sending),
+        Ok(Step::Consumed(319))
+    );
+    assert_eq!(
+        drain.step(&mut cancel_while_sending),
+        Err(DrainError::Source(SourceFailure::Cancelled))
+    );
+    assert_eq!(drain.step(cancel_while_sending), Ok(Step::Closed));
+    assert_eq!(attempts, 1);
+}
