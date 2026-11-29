@@ -76,8 +76,10 @@ impl LoopbackRound {
             .max_write_buffer_size(MAX_WIRE + 1024)
             .max_frame_size(Some(MAX_WIRE))
             .max_message_size(Some(MAX_WIRE));
-        let (socket, _) = client_with_config(format!("ws://{addr}/round"), stream, Some(config))
-            .map_err(|_| Failure::Transport)?;
+        let (mut socket, _) =
+            client_with_config(format!("ws://{addr}/round"), stream, Some(config))
+                .map_err(|_| Failure::Transport)?;
+        socket.get_mut().upgrade_finished();
         let mut this = Self {
             id,
             gate,

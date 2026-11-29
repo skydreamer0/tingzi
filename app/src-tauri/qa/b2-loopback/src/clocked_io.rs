@@ -47,6 +47,51 @@ impl CancelHandle {
     }
 }
 
+// Tungstenite may read several frames at once but returns one assembled message per read.
+// Limit *raw* reads to a single frame boundary so time spent waiting for the next text
+// fragment can never be hidden behind the preceding completed message. Tungstenite owns
+// RFC6455 header parsing, message validation, fragmentation and payload handling.
+#[derive(Default)]
+struct FrameReads {
+    header: [u8; 14],
+    used: usize,
+    payload_left: u64,
+}
+impl FrameReads {
+    fn limit(&self, available: usize) -> usize {
+        if self.payload_left != 0 {
+            available.min(self.payload_left.min(usize::MAX as u64) as usize)
+        } else {
+            // Standard prefix first; let the public parser decide if the extended header
+            // needs another byte. There are at most 14 header bytes; payloads remain batched.
+            available.min(if self.used < 2 { 2 - self.used } else { 1 })
+        }
+    }
+    fn consumed(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.payload_left != 0 {
+            self.payload_left -= bytes.len() as u64;
+        } else if !bytes.is_empty() {
+            let end = self.used + bytes.len();
+            self.header
+                .get_mut(self.used..end)
+                .ok_or(io::ErrorKind::InvalidData)?
+                .copy_from_slice(bytes);
+            self.used = end;
+            match tungstenite::protocol::frame::FrameHeader::parse(&mut io::Cursor::new(
+                &self.header[..end],
+            )) {
+                Ok(Some((_, n))) => {
+                    self.payload_left = n;
+                    self.used = 0;
+                }
+                Ok(None) if end < self.header.len() => {}
+                _ => return Err(io::ErrorKind::InvalidData.into()),
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct ClockedIo {
     tcp: mio::net::TcpStream,
     poller: Poll,
@@ -55,6 +100,7 @@ pub(crate) struct ClockedIo {
     pub(crate) deadline: Instant,
     pub(crate) bytes: u64,
     polling: bool,
+    frames: Option<FrameReads>,
 }
 
 impl ClockedIo {
@@ -82,7 +128,11 @@ impl ClockedIo {
             deadline,
             bytes: 0,
             polling: false,
+            frames: None,
         })
+    }
+    pub(crate) fn upgrade_finished(&mut self) {
+        self.frames = Some(FrameReads::default());
     }
     pub(crate) fn polling(&mut self, value: bool) {
         self.polling = value;
@@ -132,7 +182,14 @@ impl Drop for ClockedIo {
 }
 impl Read for ClockedIo {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        let n = self.io(|tcp| tcp.read(bytes))?;
+        let limit = self
+            .frames
+            .as_ref()
+            .map_or(bytes.len(), |f| f.limit(bytes.len()));
+        let n = self.io(|tcp| tcp.read(&mut bytes[..limit]))?;
+        if let Some(frame) = &mut self.frames {
+            frame.consumed(&bytes[..n])?;
+        }
         self.bytes = self.bytes.saturating_add(n as u64);
         Ok(n)
     }
