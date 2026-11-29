@@ -38,7 +38,7 @@ description: 聽字儲存庫的 issue、PR 說明、GitHub 留言與標籤寫法
 ## issue 的開關
 
 - 功能與缺陷 issue 在 PR 合併後關閉，`state_reason` 用 completed；不做時用 not_planned 並寫原因。
-- 合併後還沒實機驗收的項目，加進實機驗收的追蹤 issue（目前是 [#6](https://github.com/skydreamer0/tingzi/issues/6)「實機驗收：0.8.0 與之後合併的功能」）的勾選清單，寫明 PR 編號與要驗收什麼。
+- 合併後還沒實機驗收的項目，加進實機驗收的追蹤 issue（目前是 [#6](https://github.com/skydreamer0/tingzi/issues/6)「實機驗收總表：正式版、候選版與 Windows 4070」）的勾選清單，寫明 PR 編號與要驗收什麼。
 - 追蹤 issue（例如 #46 選字品質）與實機驗收 issue 保持開啟，加 `status: 待實機驗收`；驗收全部通過才關閉並移除這個標籤。
 - 暫緩的 issue 保持開啟，留言寫「狀態：暫緩」與原因。
 

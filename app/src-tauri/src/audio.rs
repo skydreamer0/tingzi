@@ -22,7 +22,7 @@ const MICROPHONE_LOST_EMPTY: &str = "麥克風在錄音中斷線，沒有可辨�
 pub const LONGEST_SECONDS: usize = 600;
 
 pub struct Recorder {
-    stop: Sender<()>,
+    stop: Option<Sender<()>>,
     worker: JoinHandle<Result<FinishedCapture, String>>,
     info: CaptureInfo,
     failed: Arc<AtomicBool>,
@@ -209,15 +209,22 @@ impl Recorder {
             Ok(encode_recording(&captured[..end], rate, failed, noise_suppression))
         });
         match started.recv() {
-            Ok(Ok((info, substitute, failed))) => Ok(Self { stop, worker, info, substitute, failed }),
+            Ok(Ok((info, substitute, failed))) => Ok(Self { stop: Some(stop), worker, info, substitute, failed }),
             Ok(Err(reason)) => Err(reason),
             Err(_) => Err("無法啟動錄音".into()),
         }
     }
 
+    /// Ask the owning thread to release capture now; draining its tail and encoding may take longer.
+    pub fn request_stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+
     /// Stops recording and returns the WAV and measurements, even when the clip is too short.
-    pub fn finish(self) -> Result<FinishedCapture, String> {
-        let _ = self.stop.send(());
+    pub fn finish(mut self) -> Result<FinishedCapture, String> {
+        self.request_stop();
         self.worker.join().map_err(|_| INTERRUPTED.to_string())?
     }
 }
@@ -1034,11 +1041,11 @@ mod tests {
     }
 
     #[test]
-    fn finishing_a_short_capture_releases_the_microphone_before_draining_its_tail() {
+    fn a_stop_request_releases_capture_before_finish_and_drains_the_tail_once() {
         let (closed, released) = mpsc::channel();
         let (tail_seen, tail) = mpsc::channel();
         let (complete, completion) = mpsc::channel();
-        let recorder = Recorder::start_capture(
+        let mut recorder = Recorder::start_capture(
             move || Ok((test_input(TestMicrophone(closed), Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None)),
             false,
             Some((1, Box::new(move |event, _| {
@@ -1051,12 +1058,13 @@ mod tests {
         ).unwrap();
 
         assert_eq!(released.try_recv(), Err(mpsc::TryRecvError::Empty));
-        let finished = thread::spawn(move || recorder.finish());
+        recorder.request_stop();
+        recorder.request_stop(); // A repeated stop must not cancel or duplicate the final segment.
         let segment = tail.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!((segment.recording_id, segment.sequence, segment.end), (1, 1, 4000));
         assert_eq!(released.try_recv(), Ok(()), "capture must be closed while the tail is still pending");
         complete.send(()).unwrap();
-        assert!(finished.join().unwrap().unwrap().wav.is_ok());
+        assert!(recorder.finish().unwrap().wav.is_ok());
         assert!(tail.try_recv().is_err(), "the final segment must not be repeated");
     }
 

@@ -769,7 +769,9 @@ fn toggle(app: &AppHandle) {
         idle(app, "已取消");
         return;
     }
-    if let Some(recording) = session.recorder.lock().unwrap().take() {
+    if let Some(mut recording) = session.recorder.lock().unwrap().take() {
+        // Do not keep capturing while focus, the UI and recognition settings are prepared.
+        recording.recorder.request_stop();
         recognise(app, Sound::Recording(recording.recorder), recording.engine, Some(deliver::target()));
         return;
     }
