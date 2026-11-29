@@ -581,18 +581,27 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                 let mut left = None;
                 let outcome = match (target, live.as_deref()) {
                     (Some(spot), Some(live)) => {
-                        let typed = live.typing.lock().unwrap().typed().to_string();
-                        match text.strip_prefix(typed.as_str()) {
-                            Some("") => Outcome::typed(),
-                            Some(rest) => {
+                        let left_target = deliver::left_target();
+                        let (plan, leading_inserted) = {
+                            let typing = live.typing.lock().unwrap();
+                            (typing.final_output(&text, left_target), !typing.typed().is_empty())
+                        };
+                        match plan {
+                            live::Final::AlreadyInserted => Outcome::typed(),
+                            live::Final::Append(rest) => {
                                 wait_for_paste(*live.pasted.lock().unwrap());
-                                let outcome = deliver::deliver(rest, Mode::Insert, &mut Desktop::new(spot), &cancelled);
-                                if !outcome.inserted && !typed.is_empty() {
+                                let outcome = deliver::deliver_live_tail(rest, &mut Desktop::new(spot), &cancelled);
+                                if !outcome.inserted && leading_inserted {
                                     left = Some(rest.to_string());
                                 }
                                 outcome
                             }
-                            None => deliver::deliver(&text, Mode::Copy, &mut Desktop::new(spot), &cancelled),
+                            live::Final::Preview { text: rest, leading_inserted } => {
+                                if leading_inserted {
+                                    left = Some(rest.to_string());
+                                }
+                                deliver::deliver(rest, Mode::Preview, &mut Desktop::new(spot), &cancelled)
+                            }
                         }
                     }
                     (Some(spot), None) => deliver::deliver(&text, prefs.mode(), &mut Desktop::new(spot), &cancelled),

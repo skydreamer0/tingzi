@@ -42,6 +42,13 @@ impl Spot {
         crate::sys::spot()
     }
 
+    fn matches_target(self, current: Self) -> bool {
+        self.window != 0
+            && current.window == self.window
+            && current.process == self.process
+            && (self.focus == 0 || current.focus == self.focus)
+    }
+
     pub fn ours(&self) -> bool {
         self.process == std::process::id()
     }
@@ -66,7 +73,7 @@ pub fn watch() {
         }
         if let Ok(mut watch) = WATCH.lock() {
             watch.outside = now;
-            if watch.target.is_some_and(|target| target.window != now.window) {
+            if watch.target.is_some_and(|target| !target.matches_target(now)) {
                 watch.left = true;
             }
         }
@@ -95,7 +102,7 @@ pub fn end() {
     }
 }
 
-fn left_target() -> bool {
+pub(crate) fn left_target() -> bool {
     WATCH.lock().map(|watch| watch.left).unwrap_or(true)
 }
 
@@ -182,6 +189,10 @@ impl Outcome {
         Self { copied: false, inserted: false, cancelled: true, expand: false, message: "已取消" }
     }
 
+    fn preview() -> Self {
+        Self { copied: false, inserted: false, cancelled: false, expand: true, message: "辨識完成・可編輯後複製" }
+    }
+
     /// A dictation whose every sentence was typed while it was being recorded; nothing is left to deliver.
     pub fn typed() -> Self {
         Self { copied: false, inserted: true, cancelled: false, expand: false, message: "已逐句插入文字" }
@@ -197,6 +208,8 @@ pub trait Desk {
     fn clipboard_holds(&mut self, text: &str) -> bool;
     /// Whether the keyboard is still where recording started.
     fn still_there(&mut self) -> bool;
+    /// Final snapshot; must not activate or restore the target.
+    fn still_there_now(&mut self) -> bool;
     /// Writes straight into a standard text box, without the clipboard. False when the field is not one.
     fn write_directly(&mut self, text: &str) -> bool;
     fn paste(&mut self) -> bool;
@@ -233,10 +246,19 @@ pub fn type_now(text: &str, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool) -
     if desk.held() || cancelled() {
         return Typed::Later;
     }
+    // Probing the modifier, or a native direct write that declined, may
+    // have waited while the user moved on. Do not touch their clipboard.
+    let still_watched = desk.still_there_now();
+    if cancelled() {
+        return Typed::Later;
+    }
+    if !still_watched {
+        return Typed::Gone;
+    }
     if !desk.copy(text) || !desk.clipboard_holds(text) || cancelled() {
         return Typed::Later;
     }
-    if !desk.still_there() {
+    if !desk.still_there_now() {
         return Typed::Gone;
     }
     if !cancelled() && desk.paste() { Typed::Inserted } else { Typed::Later }
@@ -245,6 +267,16 @@ pub fn type_now(text: &str, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool) -
 /// Copies and inserts `text` according to `mode`. Never pastes more than once, and never pastes
 /// when the user has moved away or the clipboard no longer holds this text.
 pub fn deliver(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool) -> Outcome {
+    deliver_with(text, mode, desk, cancelled, false)
+}
+
+/// A live suffix must not touch the clipboard once its target is known
+/// to be gone. Ordinary whole-dictation delivery keeps its copy fallback.
+pub fn deliver_live_tail(text: &str, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool) -> Outcome {
+    deliver_with(text, Mode::Insert, desk, cancelled, true)
+}
+
+fn deliver_with(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool, live_tail: bool) -> Outcome {
     if cancelled() {
         return Outcome::cancelled();
     }
@@ -252,7 +284,7 @@ pub fn deliver(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn()
         return Outcome { copied: false, inserted: false, cancelled: false, expand: false, message: "沒有辨識文字" };
     }
     if mode == Mode::Preview {
-        return Outcome { copied: false, inserted: false, cancelled: false, expand: true, message: "辨識完成・可編輯後複製" };
+        return Outcome::preview();
     }
     if mode == Mode::Insert {
         desk.wait_released(cancelled);
@@ -260,11 +292,39 @@ pub fn deliver(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn()
     if cancelled() {
         return Outcome::cancelled();
     }
+    // A live target probe can relay focus back from our floating window and
+    // may itself wait. Do not copy or insert if the run changed during it.
+    let aimed = mode == Mode::Insert && desk.still_there();
+    if cancelled() {
+        return Outcome::cancelled();
+    }
+    if live_tail {
+        let still_watched = aimed && desk.still_there_now();
+        if cancelled() {
+            return Outcome::cancelled();
+        }
+        if !still_watched {
+            return Outcome::preview();
+        }
+    }
     let copied = desk.copy(text);
     let mut inserted = false;
-    if mode == Mode::Insert && !cancelled() && desk.still_there() {
-        inserted = desk.write_directly(text)
-            || (copied && desk.clipboard_holds(text) && !cancelled() && desk.still_there() && desk.paste());
+    if aimed && !cancelled() && desk.still_there_now() && !cancelled() {
+        // Direct writes are bound to the target, but the focus probe and
+        // clipboard write are separate native calls; recheck before sending.
+        inserted = desk.write_directly(text);
+        if !inserted && copied && !cancelled() && desk.clipboard_holds(text)
+            && !cancelled() && desk.still_there() && !cancelled()
+            && desk.clipboard_holds(text) && !cancelled()
+            && desk.still_there_now() && !cancelled()
+        {
+            inserted = desk.paste();
+        }
+    }
+    if cancelled() {
+        // A copy already requested by the user may have finished. Do not
+        // attempt to undo it or read/write any more desktop state.
+        return Outcome { copied, inserted, ..Outcome::cancelled() };
     }
     let changed = copied && !desk.clipboard_holds(text);
     let message = match (changed, inserted, copied) {
@@ -329,7 +389,11 @@ impl Desk for Desktop {
             crate::sys::bring_forward(&self.target);
             now = Spot::current();
         }
-        now.window == self.target.window && now.process == self.target.process && (self.target.focus == 0 || now.focus == self.target.focus)
+        self.target.matches_target(now)
+    }
+
+    fn still_there_now(&mut self) -> bool {
+        (!self.watched || !left_target()) && self.target.matches_target(Spot::current())
     }
 
     fn write_directly(&mut self, text: &str) -> bool {
@@ -337,7 +401,7 @@ impl Desk for Desktop {
     }
 
     fn paste(&mut self) -> bool {
-        !crate::sys::modifier_held() && crate::sys::press_paste()
+        !crate::sys::modifier_held() && self.still_there_now() && crate::sys::press_paste()
     }
 
     fn held(&mut self) -> bool {
@@ -361,6 +425,8 @@ mod tests {
         /// How many times the target is still current.
         there_for: Option<u32>,
         there_asked: u32,
+        lose_focus_only_on: Option<u32>,
+        lose_focus_after_clipboard_reads: Option<u32>,
         text_box: bool,
         written: Option<String>,
         pastes: u32,
@@ -396,8 +462,13 @@ mod tests {
                     flag.set(true);
                 }
             }
-            self.there_for.map_or(true, |limit| self.there_asked <= limit)
+            self.lose_focus_only_on != Some(self.there_asked) && self.there_for.map_or(true, |limit| self.there_asked <= limit)
         }
+        fn still_there_now(&mut self) -> bool {
+            self.still_there()
+                && !self.lose_focus_after_clipboard_reads.is_some_and(|count| self.clipboard_reads >= count)
+        }
+
         fn write_directly(&mut self, text: &str) -> bool {
             if self.text_box {
                 self.written = Some(text.to_string());
@@ -418,6 +489,41 @@ mod tests {
 
     fn never() -> bool {
         false
+    }
+
+    #[test]
+    fn ongoing_segment_never_copies_after_its_input_target_is_lost() {
+        let mut desk = Fake { lose_focus_only_on: Some(2), ..Fake::default() };
+        assert_eq!(type_now("逐句安全測試", &mut desk, &never), Typed::Gone);
+        assert!(desk.copies.is_empty());
+        assert_eq!(desk.pastes, 0);
+    }
+
+    #[test]
+    fn final_live_tail_does_not_copy_when_focus_was_lost_before_dispatch() {
+        let mut desk = Fake { there_for: Some(0), ..Fake::default() };
+        let outcome = deliver_live_tail("最後一段", &mut desk, &never);
+        assert!(desk.copies.is_empty());
+        assert!(outcome.expand && !outcome.inserted && !outcome.copied);
+        assert_eq!(desk.pastes, 0);
+    }
+
+    #[test]
+    fn final_cannot_paste_if_focus_is_lost_while_reading_the_last_clipboard_proof() {
+        let mut desk = Fake { lose_focus_after_clipboard_reads: Some(2), ..Fake::default() };
+        let outcome = deliver_live_tail("不貼進其他視窗", &mut desk, &never);
+        assert_eq!(desk.pastes, 0);
+        assert!(!outcome.inserted && outcome.expand);
+    }
+
+    #[test]
+    fn focused_target_compares_the_control_when_the_platform_knows_it() {
+        let target = Spot { window: 7, process: 8, focus: 9 };
+        assert!(target.matches_target(target));
+        assert!(!target.matches_target(Spot { focus: 10, ..target }));
+        assert!(!target.matches_target(Spot { process: 10, ..target }));
+        assert!(!(Spot { window: 0, ..target }).matches_target(Spot { window: 0, ..target }));
+        assert!((Spot { focus: 0, ..target }).matches_target(target));
     }
 
     #[test]
@@ -511,6 +617,42 @@ mod tests {
     }
 
     #[test]
+    fn final_cancel_during_first_focus_probe_never_writes_directly() {
+        let cancelled = std::rc::Rc::new(Cell::new(false));
+        let mut desk = Fake { text_box: true, cancel_on_focus: Some((1, cancelled.clone())), ..Fake::default() };
+        let outcome = deliver("定稿", Mode::Insert, &mut desk, &|| cancelled.get());
+        assert_eq!((desk.written, desk.pastes), (None, 0));
+        assert!(outcome.cancelled && !outcome.inserted);
+    }
+
+    #[test]
+    fn final_cancel_during_last_focus_probe_never_pastes() {
+        for probe in [2, 3] {
+            let cancelled = std::rc::Rc::new(Cell::new(false));
+            let mut desk = Fake { cancel_on_focus: Some((probe, cancelled.clone())), ..Fake::default() };
+            let outcome = deliver("定稿", Mode::Insert, &mut desk, &|| cancelled.get());
+            assert_eq!((desk.written, desk.pastes), (None, 0), "focus probe {probe}");
+            assert!(outcome.cancelled && !outcome.inserted);
+        }
+    }
+
+    #[test]
+    fn final_clipboard_proof_is_rechecked_after_the_focus_probe() {
+        let mut desk = Fake { clipboard_good_for: Some(1), ..Fake::default() };
+        let outcome = deliver("定稿", Mode::Insert, &mut desk, &never);
+        assert_eq!(desk.pastes, 0);
+        assert!(!outcome.inserted && outcome.expand);
+    }
+
+    #[test]
+    fn final_does_not_reacquire_focus_after_a_confirmed_loss() {
+        let mut desk = Fake { lose_focus_only_on: Some(2), ..Fake::default() };
+        let outcome = deliver("留在預覽", Mode::Insert, &mut desk, &never);
+        assert_eq!((desk.there_asked, desk.pastes), (2, 0));
+        assert!(!outcome.inserted && outcome.expand);
+    }
+
+    #[test]
     fn clipboard_failure_prevents_a_paste() {
         let mut desk = Fake { clipboard_busy: true, ..Fake::default() };
         let outcome = deliver("仍可取回", Mode::Insert, &mut desk, &never);
@@ -584,15 +726,17 @@ mod tests {
 
     #[test]
     fn mid_probe_cancellation_prevents_the_paste() {
-        let cancelled = std::rc::Rc::new(Cell::new(false));
-        let mut desk = Fake {
-            cancel_on_focus: Some((2, cancelled.clone())),
-            ..Fake::default()
-        };
-        assert_eq!(type_now("未交付", &mut desk, &|| cancelled.get()), Typed::Later);
-        // Copy was already permitted before the second focus check.
-        assert_eq!(desk.copies, ["未交付"]);
-        assert_eq!(desk.pastes, 0);
+        for (probe, copies) in [(2, 0), (3, 1)] {
+            let cancelled = std::rc::Rc::new(Cell::new(false));
+            let mut desk = Fake {
+                cancel_on_focus: Some((probe, cancelled.clone())),
+                ..Fake::default()
+            };
+            assert_eq!(type_now("未交付", &mut desk, &|| cancelled.get()), Typed::Later);
+            // A pre-copy cancellation leaves the clipboard alone. An
+            // already committed copy is not undone, but nothing is pasted.
+            assert_eq!((desk.copies.len(), desk.pastes), (copies, 0));
+        }
     }
 
     #[test]

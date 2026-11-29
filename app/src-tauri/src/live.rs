@@ -7,6 +7,15 @@
 use crate::apps::{self, AppRule};
 use crate::streaming_asr::join;
 
+/// Final output may only append the suffix of text that was already entered.
+/// A known focus loss applies to the whole run, even if the user returns.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Final<'a> {
+    AlreadyInserted,
+    Append(&'a str),
+    Preview { text: &'a str, leading_inserted: bool },
+}
+
 #[derive(Default)]
 pub struct Typing {
     rule: Option<AppRule>,
@@ -47,6 +56,17 @@ impl Typing {
         &self.typed
     }
 
+    pub fn final_output<'a>(&self, finished: &'a str, left_target: bool) -> Final<'a> {
+        match finished.strip_prefix(self.typed.as_str()) {
+            Some("") => Final::AlreadyInserted,
+            Some(rest) if !self.away && !left_target => Final::Append(rest),
+            Some(rest) => Final::Preview { text: rest, leading_inserted: !self.typed.is_empty() },
+            // Existing committed text belongs to the target. Do not
+            // backspace, append another copy, or overwrite the clipboard.
+            None => Final::Preview { text: finished, leading_inserted: false },
+        }
+    }
+
     /// What is recognised but not in the user's window.
     pub fn waiting(&self) -> String {
         self.text().strip_prefix(self.typed.as_str()).unwrap_or_default().to_owned()
@@ -79,6 +99,28 @@ impl Typing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn after_focus_loss_the_final_suffix_is_previewed_even_if_the_run_ends_normally() {
+        let mut typing = Typing::default();
+        typing.note_typed("甲 A🩺。");
+        assert_eq!(typing.final_output("甲 A🩺。乙", false), Final::Append("乙"));
+        assert_eq!(typing.final_output("甲 A🩺。乙", true), Final::Preview { text: "乙", leading_inserted: true });
+        typing.leave();
+        typing.end();
+        assert_eq!(typing.final_output("甲 A🩺。乙", false), Final::Preview { text: "乙", leading_inserted: true });
+        assert_eq!(typing.final_output("甲 A🩺。", false), Final::AlreadyInserted);
+    }
+
+    #[test]
+    fn contradictory_final_only_offers_manual_preview() {
+        let mut typing = Typing::default();
+        typing.note_typed("甲 A🩺。");
+        assert_eq!(typing.final_output("甲 A🩺、乙", false), Final::Preview { text: "甲 A🩺、乙", leading_inserted: false });
+        let mut no_prefix = Typing::default();
+        no_prefix.leave();
+        assert_eq!(no_prefix.final_output("完整文字", false), Final::Preview { text: "完整文字", leading_inserted: false });
+    }
 
     #[test]
     fn each_piece_is_typed_once_and_joined_like_the_whole_text() {
