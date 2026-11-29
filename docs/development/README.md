@@ -105,7 +105,7 @@ python windows/package_release.py <package-directory> <new-output.zip> --cargo-m
 
 ## Windows 穩定候選：安裝回退與 4070 效能比對
 
-- 在 GitHub Actions 手動執行 **Windows**（不是 **Release**），選固定候選分支並核對 run SHA。沿用既有 ZIP、安裝器和隔離安裝測試；手動執行另外驗固定雜湊的官方舊包→候選→移除候選→重裝舊包。核對三個程式檔雜湊及設定、個人詞庫不變。若用可拋棄 VM，將候選 EXE、候選 ZIP 的 `.manifest.json`、舊 EXE 與官方 SHA-256 傳給 `windows/test_installer.ps1 -Installer <候選> -CandidateManifest <候選清單> -PreviousInstaller <舊版> -PreviousSha256 <官方雜湊>`。不能在日用 4070 執行此測試。
+- 在 GitHub Actions 手動執行 **Windows**（不是 **Release**），選固定候選分支並核對 run SHA。沿用既有 ZIP、安裝器和隔離安裝測試。候選乾淨安裝與官方舊包比較各用獨立的 Windows runner；手動執行另從 Windows PowerShell 5.1 啟動雜湊固定的官方舊包，再驗舊包→候選→移除候選→重裝舊包。舊包解檔失敗不得拿重製包冒充；候選乾淨安裝通過也不等於可回退。核對三個程式檔雜湊及設定、個人詞庫不變。若用可拋棄 VM，將候選 EXE、候選 ZIP 的 `.manifest.json`、舊 EXE 與官方 SHA-256 傳給 `windows/test_installer.ps1 -Installer <候選> -CandidateManifest <候選清單> -PreviousInstaller <舊版> -PreviousSha256 <官方雜湊>`。不能在日用 4070 執行此測試。
 - 4070 實機另用同一音訊裝置、音量、引擎／語言、同一空白輸入欄，比對目前日用 EXE 與候選 EXE 的雜湊（即使顯示同版號）。Windows 版本／縮放、App 版本、音源樣本率、代理與編碼設定需一致。每版先暖機 3 次，再跑至少 30 句；同一組非敏感繁中、臺灣院名、醫藥詞、中英短句及少量稍長語句，分開記錄正常與密集切換。若尚未核准安裝／音源或同一引擎未就緒，標未執行，不用其他機器或測試音源冒充。
 - 記錄快捷鍵到首字、停止到尾字 P50/P95、實際交付數、漏字／重字、CPU 時間差與 RAM 峰值；從既有診斷或受控測例另記佇列、連線重用與重取樣耗時，缺少觀測就留空。保留版本、計時與計數，不留錄音、識別原文、登入內容。先有同機基準再設改善門檻。
 - 固定版本另外驗 Win+Space、隱藏與完全退出的浮窗恢復、取消／逾時／斷線後回原焦點，以及 #88 同一麥克風在 Codex 內建語音與聽字間三輪立即交還。任何誤貼、重複句尾、非預期收音、資料喪失或不能回退都阻擋正式替換。合成測試、隔離安裝器、實機出字與正式發布分開記錄。

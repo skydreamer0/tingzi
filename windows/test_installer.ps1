@@ -99,6 +99,8 @@ if ($PreviousInstaller) {
     Check ($before -eq (& $settingsAndWords)) 'rollback keeps settings and custom words unchanged'
     Uninstall 'rollback-cleanup'
     WaitForRemoval 'rollback fixture cleanup'
+    Write-Host 'Published installer upgrade and rollback checks passed.'
+    return
 }
 
 Install 'install'
