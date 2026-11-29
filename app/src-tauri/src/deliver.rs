@@ -304,11 +304,26 @@ fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn
     Outcome { copied, inserted, cancelled: false, expand: changed || !copied || (mode == Mode::Insert && !inserted), message }
 }
 
+/// A B2 result owns its final text after the interim preview is cleared. Callers can
+/// render the complete fallback without reconstructing it or reading the clipboard.
+#[derive(Debug)]
+pub struct ConfirmedDelivery {
+    pub outcome: Outcome,
+    pub preview: Option<String>,
+}
+
+impl std::ops::Deref for ConfirmedDelivery {
+    type Target = Outcome;
+    fn deref(&self) -> &Outcome { &self.outcome }
+}
+
 impl crate::recognise::presentation::ConfirmedText {
     /// Consume one confirmed B2 result and recheck its generation during focus and keyboard waits.
     #[allow(dead_code, reason = "B2 remains unavailable in the installed app.")]
-    pub fn deliver(self, mode: Mode, desk: &mut dyn Desk, active_round: impl Fn() -> u64) -> Outcome {
-        deliver_inner(&self.text, mode, desk, &|| active_round() != self.round.get(), true)
+    pub fn deliver(self, mode: Mode, desk: &mut dyn Desk, active_round: impl Fn() -> u64) -> ConfirmedDelivery {
+        let outcome = deliver_inner(&self.text, mode, desk, &|| active_round() != self.round.get(), true);
+        let preview = (outcome.expand && !outcome.cancelled).then_some(self.text);
+        ConfirmedDelivery { outcome, preview }
     }
 }
 

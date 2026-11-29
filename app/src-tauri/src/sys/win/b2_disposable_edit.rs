@@ -230,6 +230,7 @@ fn confirmed_round_writes_only_the_disposable_process() {
             .unwrap();
         let outcome = text.deliver(Mode::Insert, &mut bound(at), || id.get());
         assert!(!outcome.inserted && !outcome.copied && outcome.expand && !outcome.cancelled);
+        assert_eq!(outcome.preview.as_deref(), Some("合成 ECG，完成。"));
         assert_eq!(bound(handle).read(), original);
     }
     assert_eq!(bound(handles[0]).read(), "合成 ECG，完成。");
