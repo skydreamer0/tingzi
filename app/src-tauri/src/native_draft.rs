@@ -25,7 +25,12 @@ fn cli() -> Option<PathBuf> {
     (sys::PLATFORM == "windows" && home.is_absolute() && path.is_file()).then_some(path)
 }
 
+/// The supported editor callback is not evidence of programmatic voice readiness or finalization.
 pub fn problem() -> Option<String> {
+    Some("Claude 快捷鍵聽寫尚未可用。".into())
+}
+
+fn manual_problem() -> Option<String> {
     if sys::PLATFORM != "windows" {
         return Some("Claude Code 手動聽寫目前只支援 Windows。".into());
     }
@@ -54,8 +59,14 @@ pub fn problem() -> Option<String> {
     None
 }
 
-pub fn start(app: &AppHandle) {
-    if let Some(reason) = problem() {
+// Keep the separately verified, user-operated bridge for acceptance work. Do not call it
+// from the recording shortcut or selector as a substitute for direct dictation.
+#[allow(dead_code)]
+fn start_manual(app: &AppHandle) {
+    if crate::busy(app) {
+        return;
+    }
+    if let Some(reason) = manual_problem() {
         return show(app, "error", reason, "", false);
     }
     let session = app.state::<Session>();
@@ -69,8 +80,9 @@ pub fn start(app: &AppHandle) {
         false,
     );
     let handle = app.clone();
+    let deadline = Instant::now() + WINDOW;
     std::thread::spawn(move || {
-        let result = exchange(&|| handle.state::<Session>().run.load(Ordering::SeqCst) != run);
+        let result = exchange(deadline, &|| handle.state::<Session>().run.load(Ordering::SeqCst) != run);
         let ui = handle.clone();
         let _ = handle.run_on_main_thread(move || {
             let state = ui.state::<Session>();
@@ -172,12 +184,28 @@ fn verify_sign_in(host: &Path, cwd: &Path, cancelled: &dyn Fn() -> bool) -> Resu
     }
 }
 
-fn error_message(e: &str) -> String {
-    e.into()
+fn request_current(deadline: Instant, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    if cancelled() {
+        return Err("已取消。".into());
+    }
+    if Instant::now() >= deadline {
+        return Err("草稿交接逾時，沒有送出或改用其他辨識。".into());
+    }
+    Ok(())
 }
 
-fn exchange(cancelled: &dyn Fn() -> bool) -> Result<String, String> {
-    if let Some(why) = problem() {
+fn launch_if_requested<T>(
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+    launch: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    request_current(deadline, cancelled)?;
+    launch()
+}
+
+fn exchange(deadline: Instant, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    request_current(deadline, cancelled)?;
+    if let Some(why) = manual_problem() {
         return Err(why);
     }
     let host = cli().ok_or("找不到 Claude Code。")?;
@@ -223,33 +251,32 @@ fn exchange(cancelled: &dyn Fn() -> bool) -> Result<String, String> {
         .env("TEMP", &tmp)
         .env("TMP", &tmp)
         .env("TMPDIR", &tmp);
-    if cancelled() {
-        return Err("已取消。".into());
-    }
-    let mut child =
-        sys::claude_console(&mut command).map_err(|_| "無法開啟 Claude Code 專用視窗。")?;
-    let deadline = Instant::now() + WINDOW;
+    let mut child = launch_if_requested(deadline, cancelled, || {
+        sys::claude_console(&mut command).map_err(|_| "無法開啟 Claude Code 專用視窗。".into())
+    })?;
     let result = loop {
-        if cancelled() {
-            break Err(error_message("已取消。"));
-        }
-        if Instant::now() >= deadline {
-            break Err(error_message("草稿交接逾時，沒有送出或改用其他辨識。"));
+        if let Err(reason) = request_current(deadline, cancelled) {
+            break Err(reason);
         }
         match listener.accept() {
             Ok((mut stream, peer)) if peer.ip().is_loopback() => {
-                if let Ok(text) = receive(&mut stream, &ticket, cancelled) {
+                if let Ok(text) = receive(&mut stream, &ticket, &|| {
+                    cancelled() || Instant::now() >= deadline
+                }) {
+                    if let Err(reason) = request_current(deadline, cancelled) {
+                        break Err(reason);
+                    }
                     let _ = stream.write_all(b"OK");
                     break Ok(text);
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
             Ok(_) => (),
-            Err(_) => break Err(error_message("草稿交接中斷。")),
+            Err(_) => break Err("草稿交接中斷。".into()),
         }
         match child.try_wait() {
-            Ok(Some(_)) => break Err(error_message("Claude Code 已關閉，沒有收到草稿。")),
-            Err(_) => break Err(error_message("無法確認專用視窗狀態。")),
+            Ok(Some(_)) => break Err("Claude Code 已關閉，沒有收到草稿。".into()),
+            Err(_) => break Err("無法確認專用視窗狀態。".into()),
             _ => (),
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -358,6 +385,22 @@ pub fn editor(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_claude_is_unavailable_even_when_the_manual_cli_exists() {
+        assert_eq!(problem().as_deref(), Some("Claude 快捷鍵聽寫尚未可用。"));
+    }
+    #[test]
+    fn inactive_or_expired_request_cannot_launch_the_voice_host() {
+        let calls = std::cell::Cell::new(0);
+        let launch = || { calls.set(calls.get() + 1); Ok(()) };
+        assert!(launch_if_requested(Instant::now() + WINDOW, &|| true, launch).is_err());
+        assert!(launch_if_requested(Instant::now(), &|| false, launch).is_err());
+        assert_eq!(calls.get(), 0);
+        assert!(launch_if_requested(Instant::now() + WINDOW, &|| false, launch).is_ok());
+        assert_eq!(calls.get(), 1);
+    }
+
     #[test]
     fn login_requires_claude_ai_and_never_implies_transcription() {
         assert!(auth_shape(

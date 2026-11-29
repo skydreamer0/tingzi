@@ -762,10 +762,9 @@ fn toggle(app: &AppHandle) {
     }
     let prefs = Settings::load();
     if prefs.engine() == Engine::Claude {
-        // Never consume a prior engine's retained WAV or activate Tingzi's microphone.
-        session.kept.lock().unwrap().take();
-        native_draft::start(app);
-        return;
+        // A saved Claude choice is not permission to start a host, activate the microphone,
+        // or consume an earlier engine's retained audio.
+        return show(app, "error", native_draft::problem().unwrap_or_default(), "", false);
     }
     if let Some(wav) = session.kept.lock().unwrap().take() {
         recognise(app, Sound::Wav(wav), Engine::Local, Some(deliver::target()));
