@@ -3,10 +3,10 @@
 在儲存庫根目錄執行：
 
 ```sh
-cargo test --locked --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml
+cargo test --locked --all-targets --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml
 ```
 
-這是獨立驗收目標，直接使用產品的 `recognise/session.rs`，不改日用版或安裝依賴。
+這是獨立驗收目標，復用產品的音訊處理、錄音工作階段及浮窗預覽，不改日用版或安裝依賴。
 每輪僅連到指定連接埠的 IPv4 loopback，傳送 16 kHz、單聲道、16 位元小端序 PCM。
 服務就緒前最多暫存一秒，超量則作廢該輪。停止前先送完音訊；只有相同輪次的正式稿再加上明確完成事件，才會交付文字。取消、斷線或逾時不將暫定稿提升為正式稿。
 
@@ -18,4 +18,4 @@ cargo test --locked --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml
 cargo run --locked --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml --example controls -- LOOPBACK_PORT
 ```
 
-先提供本機 QA WebSocket 對端，將連接埠數字換入命令。每行送一個指令：`down`／`up` 使用產品的按住／快按規則；`pulse` 送固定 20 ms 合成音訊；`next` 讀取一個回應；`cancel` 作廢該輪，`quit` 關閉。每行回傳包括狀態、與浮窗相同的 `voice-preview` 資料，以及僅一次的定稿 `delivery`。目標只限標準輸出，不會觸碰桌面及剪貼簿；這些文字是對端給的測試資料，不是 Claude 辨識。直接跑 `cargo test --locked --all-targets --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml` 可自行帶起對端驗證。Windows 應用程式測試 `confirmed_round_writes_only_the_disposable_process` 另外在背景建立專用隱藏文字欄、以實際 Win32 寫入後讀回，不影響使用中的應用程式。
+先提供本機 QA WebSocket 對端，將連接埠數字換入命令。每行送一個指令：`down`／`up` 使用產品的按住／快按規則；`pulse` 將 999 幀 48 kHz 雙聲道合成音訊交給原生 Rust 轉換器；先送 20 ms PCM，停錄時沖出不足一包的尾音再送停止事件；`poll` 非阻塞查詢，`next` 等待一個回應；`cancel` 作廢該輪，`quit` 關閉。每行回傳包括狀態、與浮窗相同的 `voice-preview` 資料，以及僅一次的定稿 `delivery`。目標只限標準輸出，不會觸碰桌面及剪貼簿；這些文字是對端給的測試資料，不是 Claude 辨識。直接跑 `cargo test --locked --all-targets --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml` 可自行帶起對端驗證。Windows 應用程式測試 `confirmed_round_writes_only_the_disposable_process` 另外在背景建立專用隱藏文字欄、以實際 Win32 寫入後讀回，不影響使用中的應用程式。

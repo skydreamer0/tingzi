@@ -14,6 +14,45 @@ mod controls;
 #[path = "../../../src/record_gesture.rs"]
 mod record_gesture;
 use controls::{Controls, Status};
+#[path = "../../../src/audio/b2.rs"]
+mod b2;
+#[path = "../../../src/audio/pcm.rs"]
+mod pcm;
+use b2::B2Audio;
+
+const DEVICE_RATE: u32 = 48_000;
+const DEVICE_FRAMES: usize = 999; // 333 output samples: one 320-sample packet and a 13-sample tail.
+
+fn pulse() -> [f32; DEVICE_FRAMES * 2] {
+    // Generated stereo samples, not a recording or a pre-encoded packet.
+    std::array::from_fn(|i| ((i % 487) as f32 - 240.0) / 512.0)
+}
+
+fn audio_error(e: b2::Error<Failure>) -> Failure {
+    match e {
+        b2::Error::Sink(why) => why,
+        _ => Failure::Protocol,
+    }
+}
+
+fn stop(
+    ui: &mut Controls<&str>,
+    id: std::num::NonZeroU64,
+    capture: &mut Option<B2Audio>,
+    wire: &mut LoopbackRound,
+) -> Result<(), Failure> {
+    if let Some(mut capture) = capture.take() {
+        if ui.status == Status::Recording {
+            capture
+                .finish(|tail| wire.audio(tail))
+                .map_err(audio_error)?;
+        } else {
+            capture.cancel();
+        }
+    }
+    ui.stop(id);
+    wire.stop()
+}
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -33,6 +72,7 @@ fn main() {
 fn run(mut input: impl BufRead, mut out: impl Write, port: u16) -> io::Result<()> {
     let mut ui = Controls::default();
     let mut wire: Option<LoopbackRound> = None;
+    let mut capture = None;
     // Fixed-size commands only: this is not an audio-file path or a text/transcript input.
     loop {
         let mut line = Vec::new();
@@ -55,15 +95,14 @@ fn run(mut input: impl BufRead, mut out: impl Write, port: u16) -> io::Result<()
                 let id = ui
                     .begin("stdout", Some(Instant::now()))
                     .ok_or(io::ErrorKind::InvalidData)?;
-                LoopbackRound::connect(port, id, "zh-TW").map(|round| wire = Some(round))
+                LoopbackRound::connect(port, id, "zh-TW").map(|round| {
+                    capture = B2Audio::new(DEVICE_RATE);
+                    wire = Some(round);
+                })
             }
-            ("down", Some(id), Some(round)) => {
-                ui.stop(id);
-                round.stop()
-            }
+            ("down", Some(id), Some(round)) => stop(&mut ui, id, &mut capture, round),
             ("up", Some(id), Some(round)) if ui.release_stops(Instant::now()) => {
-                ui.stop(id);
-                round.stop()
+                stop(&mut ui, id, &mut capture, round)
             }
             ("up", _, _) => Ok(()),
             ("cancel", Some(id), Some(round)) => {
@@ -74,8 +113,16 @@ fn run(mut input: impl BufRead, mut out: impl Write, port: u16) -> io::Result<()
             ("pulse", Some(_), Some(round))
                 if matches!(ui.status, Status::Connecting | Status::Recording) =>
             {
-                round.audio(&[0x22; 640])
-            } // exactly 20 ms of synthetic mono PCM16LE
+                capture.as_mut().ok_or(Failure::Protocol).and_then(|c| {
+                    c.push_interleaved(&pulse(), 2, |pcm| round.audio(pcm))
+                        .map_err(audio_error)
+                })
+            }
+            ("poll", Some(_), Some(round)) => round.poll().map(|event| {
+                if let std::task::Poll::Ready(Some(notice)) = event {
+                    delivery = ui.observe(notice);
+                }
+            }),
             ("next", Some(_), Some(round)) => round.receive().map(|notice| {
                 if let Some(notice) = notice {
                     delivery = ui.observe(notice);
@@ -89,6 +136,9 @@ fn run(mut input: impl BufRead, mut out: impl Write, port: u16) -> io::Result<()
             }
         }
         if ui.active().is_none() {
+            if let Some(mut ended) = capture.take() {
+                ended.cancel();
+            }
             wire = None;
         }
         let status = match ui.status {
@@ -137,7 +187,23 @@ mod checks {
             ] {
                 ws.send(Message::text(e.to_string())).unwrap();
             }
-            assert_eq!(ws.read().unwrap().into_data().len(), 640);
+            // Compare A's real interleaved-input adapter against the existing offline PCM math. The
+            // wire must receive all 333 samples in order, including the 13-sample tail before Stop.
+            let mono: Vec<_> = pulse()
+                .chunks_exact(2)
+                .map(|lr| (lr[0] + lr[1]) / 2.0)
+                .collect();
+            let expected: Vec<_> = pcm::resample_span(&mono, DEVICE_RATE, 0, 0..mono.len())
+                .into_iter()
+                .flat_map(pcm::s16le)
+                .collect();
+            let full = ws.read().unwrap();
+            let tail = ws.read().unwrap();
+            assert!(full.is_binary() && tail.is_binary());
+            let (mut full, tail) = (full.into_data().to_vec(), tail.into_data());
+            assert_eq!((full.len(), tail.len()), (640, 26));
+            full.extend_from_slice(&tail);
+            assert_eq!(full, expected);
             assert_eq!(
                 serde_json::from_str::<Value>(ws.read().unwrap().to_text().unwrap()).unwrap()
                     ["kind"],
