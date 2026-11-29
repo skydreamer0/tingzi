@@ -244,6 +244,7 @@ fn one_owner_interleaves_poll_and_pcm_across_repeated_connections() {
 fn a_tcp_split_control_alone_does_not_end_an_idle_recording() {
     let (l, p) = listen();
     let (tx, rx) = mpsc::channel();
+    let (seen_tx, seen_rx) = mpsc::channel();
     let peer = thread::spawn(move || {
         let mut ws = host(l);
         ready(&mut ws);
@@ -257,6 +258,9 @@ fn a_tcp_split_control_alone_does_not_end_an_idle_recording() {
             &mut ws,
             json!({"kind":"interim","round":ID,"text":"仍在收音"}),
         );
+        // Keep the peer alive until the last text has been read: closing a TCP socket with
+        // its inbound Pong unread may reset the socket and discard the queued text on Windows.
+        seen_rx.recv_timeout(Duration::from_secs(4)).unwrap();
     });
     let mut r = setup(p);
     assert_eq!(r.receive().unwrap().unwrap().output, Output::Ready);
@@ -266,6 +270,7 @@ fn a_tcp_split_control_alone_does_not_end_an_idle_recording() {
         match r.poll().unwrap() {
             Poll::Ready(Some(n)) => {
                 assert_eq!(n.output, Output::Interim("仍在收音".into()));
+                seen_tx.send(()).unwrap();
                 break;
             }
             _ => thread::sleep(Duration::from_millis(3)),

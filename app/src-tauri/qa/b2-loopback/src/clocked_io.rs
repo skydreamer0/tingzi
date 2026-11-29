@@ -1,6 +1,7 @@
 //! An operation's deadline covers *all* underlying TCP reads and writes (including HTTP upgrade).
+use mio::{Events, Interest, Poll, Token, Waker};
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::TcpStream;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex, OnceLock,
@@ -14,7 +15,7 @@ pub struct CancelHandle(Arc<Latch>);
 struct Latch {
     claimed: OnceLock<()>,
     cancelled: AtomicBool,
-    wake: Mutex<Option<TcpStream>>,
+    wake: Mutex<Option<Waker>>,
 }
 
 impl CancelHandle {
@@ -24,14 +25,14 @@ impl CancelHandle {
     }
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::SeqCst);
-        if let Some(stream) = self
+        if let Some(waker) = self
             .0
             .wake
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
         {
-            let _ = stream.shutdown(Shutdown::Both);
+            let _ = waker.wake();
         }
     }
     pub fn is_cancelled(&self) -> bool {
@@ -47,7 +48,9 @@ impl CancelHandle {
 }
 
 pub(crate) struct ClockedIo {
-    tcp: TcpStream,
+    tcp: mio::net::TcpStream,
+    poller: Poll,
+    events: Events,
     pub(crate) abort: CancelHandle,
     pub(crate) deadline: Instant,
     pub(crate) bytes: u64,
@@ -56,27 +59,54 @@ pub(crate) struct ClockedIo {
 
 impl ClockedIo {
     pub(crate) fn new(tcp: TcpStream, abort: CancelHandle, deadline: Instant) -> io::Result<Self> {
+        tcp.set_nonblocking(true)?;
+        let mut tcp = mio::net::TcpStream::from_std(tcp);
+        let poller = Poll::new()?;
+        poller.registry().register(
+            &mut tcp,
+            Token(0),
+            Interest::READABLE.add(Interest::WRITABLE),
+        )?;
         {
             let mut slot = abort.0.wake.lock().unwrap_or_else(|p| p.into_inner());
             if abort.is_cancelled() {
                 return Err(io::ErrorKind::NotConnected.into());
             }
-            *slot = Some(tcp.try_clone()?);
+            *slot = Some(Waker::new(poller.registry(), Token(1))?);
         }
         Ok(Self {
             tcp,
+            poller,
+            events: Events::with_capacity(8),
             abort,
             deadline,
             bytes: 0,
             polling: false,
         })
     }
-    pub(crate) fn polling(&mut self, value: bool) -> io::Result<()> {
-        if self.polling != value {
-            self.tcp.set_nonblocking(value)?;
-            self.polling = value;
+    pub(crate) fn polling(&mut self, value: bool) {
+        self.polling = value;
+    }
+    // One socket owner. Retry opportunistically before waiting so an event for the opposite
+    // direction or a spurious wake cannot consume actual data or extend the phase deadline.
+    fn io<T>(
+        &mut self,
+        mut try_io: impl FnMut(&mut mio::net::TcpStream) -> io::Result<T>,
+    ) -> io::Result<T> {
+        loop {
+            self.remaining()?;
+            match try_io(&mut self.tcp) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && !self.polling => {
+                    let left = self.remaining()?;
+                    match self.poller.poll(&mut self.events, Some(left)) {
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        r => r?,
+                    }
+                }
+                other => return other,
+            }
         }
-        Ok(())
     }
     pub(crate) fn remaining(&self) -> io::Result<Duration> {
         if self.abort.is_cancelled() {
@@ -102,22 +132,14 @@ impl Drop for ClockedIo {
 }
 impl Read for ClockedIo {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        let left = self.remaining()?;
-        if !self.polling {
-            self.tcp.set_read_timeout(Some(left))?;
-        }
-        let n = self.tcp.read(bytes)?;
+        let n = self.io(|tcp| tcp.read(bytes))?;
         self.bytes = self.bytes.saturating_add(n as u64);
         Ok(n)
     }
 }
 impl Write for ClockedIo {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let left = self.remaining()?;
-        if !self.polling {
-            self.tcp.set_write_timeout(Some(left))?;
-        }
-        self.tcp.write(bytes)
+        self.io(|tcp| tcp.write(bytes))
     }
     fn flush(&mut self) -> io::Result<()> {
         self.remaining()?;
