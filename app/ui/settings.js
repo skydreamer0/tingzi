@@ -386,8 +386,12 @@ function store(control) {
       wanted.prefs.Online = selected === 'codex';
     }
     try {
-      await invoke('save_settings', wanted);
-      panel.prefs = wanted.prefs;
+      if (control.id === 'engine') {
+        panel.prefs = await invoke('choose_engine', { engine: selected });
+      } else {
+        await invoke('save_settings', wanted);
+        panel.prefs = wanted.prefs;
+      }
       renderEngineChoice();
       accepted.set(control.id, valueOf(control));
       if (engineChange) engineWaiting = '';

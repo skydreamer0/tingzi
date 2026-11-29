@@ -229,6 +229,35 @@ impl Settings {
         None
     }
 
+    /// A click on a recognition icon is not a settings-form submission. Preserve unknown fields,
+    /// do not rebind shortcuts, publish registry settings, or clean up any history/learning data.
+    pub fn store_engine(engine: Engine) -> std::io::Result<Self> {
+        Self::store_engine_at(&Self::file(), engine)
+    }
+
+    fn store_engine_at(file: &std::path::Path, engine: Engine) -> std::io::Result<Self> {
+        use std::io::{Error, ErrorKind, Write};
+        let bad = || Error::new(ErrorKind::InvalidData, "invalid existing settings");
+        let mut doc: serde_json::Value = match std::fs::read(file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| bad())?,
+            Err(e) if e.kind() == ErrorKind::NotFound => serde_json::json!({}),
+            Err(e) => return Err(e),
+        };
+        let object = doc.as_object_mut().ok_or_else(bad)?;
+        object.insert("Engine".into(), serde_json::to_value(engine)?);
+        object.insert("Online".into(), (engine == Engine::Codex).into());
+        let prefs: Self = serde_json::from_value(doc.clone()).map_err(|_| bad())?;
+        if prefs.problem().is_some() { return Err(bad()); }
+        let parent = file.parent().ok_or_else(bad)?;
+        std::fs::create_dir_all(parent)?;
+        let mut draft = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(&mut draft, &doc)?;
+        draft.flush()?;
+        draft.as_file().sync_all()?;
+        draft.persist(file)?;
+        Ok(prefs)
+    }
+
     /// Writes the file in one step, and tells the Zhuyin text service the choices it shares.
     pub fn store(&self) -> std::io::Result<()> {
         let file = Self::file();
@@ -294,6 +323,20 @@ mod tests {
         assert_eq!(saved.problem(), None);
         assert!(saved.use_phrases);
         assert_eq!(saved.engine(), Engine::Codex);
+    }
+
+    #[test]
+    fn engine_icon_persists_only_the_choice_and_never_overwrites_invalid_state() {
+        let t=tempfile::tempdir().unwrap();
+        let file=t.path().join("settings.json");
+        std::fs::write(&file, br#"{"Engine":"codex","Online":true,"KeepHistory":false,"FutureChoice":{"value":7}}"#).unwrap();
+        let prefs=Settings::store_engine_at(&file, Engine::Claude).unwrap();
+        assert_eq!(prefs.engine(),Engine::Claude);
+        let raw:serde_json::Value=serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(raw,serde_json::json!({"Engine":"claude","Online":false,"KeepHistory":false,"FutureChoice":{"value":7}}));
+        std::fs::write(&file,b"broken").unwrap();
+        assert!(Settings::store_engine_at(&file,Engine::Codex).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(),b"broken");
     }
 
     #[test]

@@ -137,6 +137,22 @@ pub fn capture_shortcut(app: AppHandle, on: bool) {
     }
 }
 
+fn check_engine_change(app: &AppHandle, engine: crate::settings::Engine, prefs: &Settings) -> Result<(),String> {
+    if crate::busy(app) { return Err("錄音或辨識中，請在完成後切換。".into()); }
+    if let Some(reason)=crate::recognise::problem(engine,prefs) { return Err(reason); }
+    if engine==crate::settings::Engine::Codex && !crate::recognise::codex_sign_in_present() {
+        return Err("請先在 Codex 登入，再重新選擇。".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn choose_engine(app: AppHandle, engine: crate::settings::Engine) -> Result<Settings,String> {
+    let before=Settings::load();
+    check_engine_change(&app,engine,&before)?;
+    Settings::store_engine(engine).map_err(|_|"無法儲存辨識方式；其他選擇未變更。".into())
+}
+
 /// Applies and stores the choices; the page calls this after each change. On failure nothing is stored and the reason is returned for the page to show.
 #[tauri::command]
 pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: bool) -> Result<(), String> {
@@ -160,15 +176,7 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
     }
     let before = Settings::load();
     if before.engine() != prefs.engine() {
-        if matches!(*app.state::<crate::Session>().state.lock().unwrap(), "recording" | "working") {
-            return Err("錄音或辨識中，請在完成後切換。".into());
-        }
-        if let Some(problem) = crate::recognise::problem(prefs.engine(), &prefs) {
-            return Err(problem);
-        }
-        if prefs.engine() == crate::settings::Engine::Codex && !crate::recognise::codex_sign_in_present() {
-            return Err("請先在 Codex 登入，再重新選擇。".into());
-        }
+        check_engine_change(&app,prefs.engine(),&prefs)?;
     }
     // The earlier voice window finds a microphone by its device id; keep it only while the name still matches.
     let prefs = Settings { microphone_id: before.microphone_id.clone().filter(|_| before.microphone_name == prefs.microphone_name), ..prefs };

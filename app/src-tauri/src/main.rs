@@ -1390,6 +1390,7 @@ fn main() {
             panel::close_settings,
             panel::capture_shortcut,
             panel::load_settings,
+            panel::choose_engine,
             panel::save_settings,
             panel::set_api_key,
             panel::clear_api_key,
