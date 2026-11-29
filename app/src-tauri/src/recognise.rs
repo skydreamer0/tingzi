@@ -5,7 +5,7 @@ use crate::settings::{Engine, Settings};
 use codex_asr::{CodexAsrClient, CodexAsrError, CodexAuth};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, SystemTime};
 
 const NOT_READY: &str = "本機語音模型尚未就緒，請到設定的「語音」頁下載模型";
@@ -61,22 +61,35 @@ pub fn run(engine: Engine, prefs: &Settings, wav: Vec<u8>, cancelled: &dyn Fn() 
     match engine {
         Engine::Claude => Err(crate::native_draft::NO_FILE.into()),
         Engine::Local => local(prefs.local_model.as_deref(), prefs.gpu, &wav, cancelled),
-        Engine::Codex => {
-            if cancelled() {
-                return Err("已取消".into());
-            }
-            let _request = CODEX_REQUEST.lock().map_err(|_| "線上辨識無法使用".to_string())?;
-            // The previous upload may have occupied the slot while the user cancelled this one.
-            if cancelled() {
-                return Err("已取消".into());
-            }
-            online(wav)
-        }
+        Engine::Codex => with_codex_slot(&CODEX_REQUEST, cancelled, move || online(wav)),
         Engine::Api => {
             let hint = hint();
             crate::api::transcribe(&prefs.api_url, &prefs.api_model, wav, &hint).map(|heard| drop_echo(heard, &hint))
         }
     }
+}
+
+fn with_codex_slot<T>(
+    slot: &Mutex<()>,
+    cancelled: &dyn Fn() -> bool,
+    send: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    // Only the wait for an unsent request is cancellable. Never release the slot while
+    // the existing blocking send is running, or retry anything on the network.
+    let _request = loop {
+        if cancelled() {
+            return Err("已取消".into());
+        }
+        match slot.try_lock() {
+            Ok(request) => break request,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            Err(TryLockError::Poisoned(_)) => return Err("線上辨識無法使用".into()),
+        }
+    };
+    if cancelled() {
+        return Err("已取消".into());
+    }
+    send()
 }
 
 /// Roughly what fits in Whisper's prompt, which keeps only the last 224 tokens.
@@ -436,6 +449,83 @@ fn run_whisper(parts: &Parts, folder: &Path, wav: &[u8], cancelled: &dyn Fn() ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{
+        Arc, mpsc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[test]
+    fn cancelling_an_unsent_codex_waiter_releases_its_audio_while_the_slot_is_busy() {
+        let slot = Arc::new(Mutex::new(()));
+        let active = slot.lock().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let audio = Arc::new(vec![0_u8; 32_000]);
+        let retained = Arc::downgrade(&audio);
+        let (waiting, waiting_rx) = mpsc::channel();
+        let (done, done_rx) = mpsc::channel();
+        let worker = {
+            let slot = slot.clone();
+            let cancelled = cancelled.clone();
+            std::thread::spawn(move || {
+                let entered = std::cell::Cell::new(false);
+                let result = with_codex_slot(&slot, &|| {
+                    let cancelled = cancelled.load(Ordering::Acquire);
+                    if !entered.replace(true) {
+                        waiting.send(()).unwrap();
+                    }
+                    cancelled
+                }, move || Ok(audio.len()));
+                done.send(result).unwrap();
+            })
+        };
+        waiting_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        cancelled.store(true, Ordering::Release);
+        // The previous request still owns the slot; cancellation must not wait for it.
+        let result = done_rx.recv_timeout(Duration::from_millis(750));
+        let audio_was_released = retained.upgrade().is_none();
+        drop(active);
+        worker.join().unwrap();
+        assert_eq!(result, Ok(Err("已取消".into())));
+        assert!(audio_was_released);
+    }
+
+    #[test]
+    fn cancellation_after_acquiring_a_codex_slot_still_prevents_send() {
+        let slot = Mutex::new(());
+        let checked = std::cell::Cell::new(false);
+        let result = with_codex_slot(&slot, &|| checked.replace(true), || {
+            panic!("a cancelled request must not send")
+        });
+        assert_eq!(result, Err::<(), _>("已取消".into()));
+        assert!(slot.try_lock().is_ok());
+    }
+
+    #[test]
+    fn live_codex_waiter_uses_one_slot_and_sends_only_once() {
+        let slot = Arc::new(Mutex::new(()));
+        let active = slot.lock().unwrap();
+        let (waiting, waiting_rx) = mpsc::channel();
+        let (send_count, send_count_rx) = mpsc::channel();
+        let shared = slot.clone();
+        let worker = std::thread::spawn(move || {
+            let entered = std::cell::Cell::new(false);
+            with_codex_slot(&shared, &|| {
+                if !entered.replace(true) {
+                    waiting.send(()).unwrap();
+                }
+                false
+            }, || {
+                assert!(matches!(shared.try_lock(), Err(TryLockError::WouldBlock)));
+                send_count.send(()).unwrap();
+                Ok("一句")
+            })
+        });
+        waiting_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(send_count_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+        drop(active);
+        assert_eq!(worker.join().unwrap(), Ok("一句"));
+        assert_eq!(send_count_rx.try_iter().count(), 1);
+    }
 
     #[test]
     fn one_proxy_for_every_protocol_is_used() {
