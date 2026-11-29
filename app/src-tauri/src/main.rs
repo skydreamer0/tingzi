@@ -184,19 +184,22 @@ fn wait_for_paste(pasted: Option<Instant>) {
 
 /// Finishes a sentence recognised while recording and types it, with any sentence still waiting before it.
 /// Sentences come here one at a time, in order, on the thread that recognises them.
-fn type_sentence(live: &Live, heard: &str, end: usize, cancelled: &dyn Fn() -> bool) {
+fn type_sentence(live: &Live, heard: &str, end: usize, requests: &streaming_asr::Requests, replaced: &dyn Fn() -> bool) {
+    let prepared = correct(&clean(heard, &live.prefs), &live.prefs);
     let mut pasted = live.pasted.lock().unwrap();
-    let next = {
+    // A late reply must not advance the recognised sample boundary after fallback.
+    let next = requests.commit_live(|| {
         let mut typing = live.typing.lock().unwrap();
-        if typing.ended() {
-            return;
+        if replaced() || typing.ended() {
+            return None;
         }
-        typing.add(&correct(&clean(heard, &live.prefs), &live.prefs), end);
+        typing.add(&prepared, end);
         typing.next()
-    };
+    }).flatten();
     let Some(next) = next else { return };
     wait_for_paste(*pasted);
-    match deliver::type_now(&next, &mut Desktop::new(live.target), cancelled) {
+    let cancelled = || replaced() || !requests.active();
+    match deliver::type_now(&next, &mut Desktop::new(live.target), &cancelled) {
         Typed::Inserted => {
             live.typing.lock().unwrap().note_typed(&next);
             *pasted = Some(Instant::now());
@@ -250,6 +253,7 @@ fn segment_listener(app: &AppHandle, run: u64, prefs: Settings, requests: Arc<st
                 let prefs = prefs.clone();
                 let audio = audio.clone();
                 let live = live.clone();
+                let queue = requests.clone();
                 requests.submit(segment.sequence, segment.start..segment.end, move |range, abandoned| {
                     let replaced = || handle.state::<Session>().run.load(Ordering::SeqCst) != run;
                     let cancelled = || abandoned() || replaced();
@@ -259,8 +263,8 @@ fn segment_listener(app: &AppHandle, run: u64, prefs: Settings, requests: Arc<st
                     let began = Instant::now();
                     let heard = recognise::run(Engine::Codex, &prefs, audio.encode(range)?, &cancelled)?;
                     report::note(format!("逐句辨識：語音 {length} ms，辨識 {} ms，{} 字", began.elapsed().as_millis(), heard.chars().count()));
-                    if let Some(live) = live.as_deref().filter(|_| !heard.trim().is_empty() && !replaced()) {
-                        type_sentence(live, &heard, end, &replaced);
+                    if let Some(live) = live.as_deref().filter(|_| !heard.trim().is_empty() && !cancelled()) {
+                        type_sentence(live, &heard, end, &queue, &replaced);
                     }
                     Ok(heard)
                 }, publish);

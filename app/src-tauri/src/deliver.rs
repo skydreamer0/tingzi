@@ -223,16 +223,23 @@ pub fn type_now(text: &str, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool) -
     if !desk.still_there() {
         return Typed::Gone;
     }
+    // A focus or modifier probe can finish after the recording was cancelled or fell back.
+    if cancelled() {
+        return Typed::Later;
+    }
     if desk.write_directly(text) {
         return Typed::Inserted;
     }
-    if desk.held() || !desk.copy(text) || !desk.clipboard_holds(text) || cancelled() {
+    if desk.held() || cancelled() {
+        return Typed::Later;
+    }
+    if !desk.copy(text) || !desk.clipboard_holds(text) || cancelled() {
         return Typed::Later;
     }
     if !desk.still_there() {
         return Typed::Gone;
     }
-    if desk.paste() { Typed::Inserted } else { Typed::Later }
+    if !cancelled() && desk.paste() { Typed::Inserted } else { Typed::Later }
 }
 
 /// Copies and inserts `text` according to `mode`. Never pastes more than once, and never pastes
@@ -359,6 +366,8 @@ mod tests {
         pastes: u32,
         waits: u32,
         cancel_on_wait: Option<std::rc::Rc<Cell<bool>>>,
+        cancel_on_focus: Option<(u32, std::rc::Rc<Cell<bool>>)>,
+        cancel_on_held: Option<std::rc::Rc<Cell<bool>>>,
         keys_held: bool,
     }
 
@@ -382,6 +391,11 @@ mod tests {
         }
         fn still_there(&mut self) -> bool {
             self.there_asked += 1;
+            if let Some((call, flag)) = &self.cancel_on_focus {
+                if self.there_asked == *call {
+                    flag.set(true);
+                }
+            }
             self.there_for.map_or(true, |limit| self.there_asked <= limit)
         }
         fn write_directly(&mut self, text: &str) -> bool {
@@ -395,6 +409,9 @@ mod tests {
             true
         }
         fn held(&mut self) -> bool {
+            if let Some(flag) = &self.cancel_on_held {
+                flag.set(true);
+            }
             self.keys_held
         }
     }
@@ -538,6 +555,44 @@ mod tests {
         let mut cancelled = Fake::default();
         assert_eq!(type_now("已取消", &mut cancelled, &|| true), Typed::Later);
         assert_eq!((busy.pastes, changed.pastes, cancelled.pastes, cancelled.there_asked), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn mid_probe_cancellation_prevents_the_direct_write() {
+        let cancelled = std::rc::Rc::new(Cell::new(false));
+        let mut desk = Fake {
+            text_box: true,
+            cancel_on_focus: Some((1, cancelled.clone())),
+            ..Fake::default()
+        };
+        assert_eq!(type_now("未交付", &mut desk, &|| cancelled.get()), Typed::Later);
+        assert!(desk.written.is_none() && desk.copies.is_empty());
+        assert_eq!(desk.pastes, 0);
+    }
+
+    #[test]
+    fn mid_probe_cancellation_prevents_the_clipboard_write() {
+        let cancelled = std::rc::Rc::new(Cell::new(false));
+        let mut desk = Fake {
+            cancel_on_held: Some(cancelled.clone()),
+            ..Fake::default()
+        };
+        assert_eq!(type_now("未交付", &mut desk, &|| cancelled.get()), Typed::Later);
+        assert!(desk.copies.is_empty());
+        assert_eq!(desk.pastes, 0);
+    }
+
+    #[test]
+    fn mid_probe_cancellation_prevents_the_paste() {
+        let cancelled = std::rc::Rc::new(Cell::new(false));
+        let mut desk = Fake {
+            cancel_on_focus: Some((2, cancelled.clone())),
+            ..Fake::default()
+        };
+        assert_eq!(type_now("未交付", &mut desk, &|| cancelled.get()), Typed::Later);
+        // Copy was already permitted before the second focus check.
+        assert_eq!(desk.copies, ["未交付"]);
+        assert_eq!(desk.pastes, 0);
     }
 
     #[test]
