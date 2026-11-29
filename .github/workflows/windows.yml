@@ -10,6 +10,12 @@ on:
   pull_request:
     paths: ['app/**', 'windows/**', '.github/workflows/windows.yml', '.github/release_notes.py', '.github/release-notes.md', 'CHANGELOG.md']
   workflow_dispatch:
+    inputs:
+      rollback_zh_tw:
+        description: Compare the unchanged published installer with a Taiwan Bopomofo user profile
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -117,6 +123,22 @@ jobs:
             $status = if ($service) { $service.Status } else { 'Not reported' }
             Write-Host "TSF preflight: service=$name status=$status"
           }
+      - name: Prepare a disposable Taiwan Bopomofo user profile
+        if: inputs.rollback_zh_tw == true
+        shell: powershell
+        run: |
+          # This affects only this fresh, GitHub-hosted rollback job's test account.
+          $tag = 'zh-TW'
+          $tip = '0404:{B115690A-EA02-48D5-A231-E3578D2FDF80}{B2F9C502-1742-11D4-9790-0080C882687E}'
+          $langs = Get-WinUserLanguageList -ErrorAction Stop
+          if ($langs.LanguageTag -notcontains $tag) { $langs.Add($tag) }
+          $zh = $langs | Where-Object LanguageTag -eq $tag | Select-Object -First 1
+          if ($zh.InputMethodTips -notcontains $tip) { $zh.InputMethodTips.Add($tip) }
+          Set-WinUserLanguageList -LanguageList $langs -Force -ErrorAction Stop
+          $confirmed = Get-WinUserLanguageList -ErrorAction Stop | Where-Object LanguageTag -eq $tag
+          $present = @($confirmed | ForEach-Object { $_.InputMethodTips }) -contains $tip
+          Write-Host "TSF diagnostic readback: userZhTw=$([bool]$confirmed) stockBopomofoInUserList=$present"
+          if (!$confirmed -or !$present) { throw 'Disposable language profile did not read back; no upgrade result.' }
       - name: Upgrade from and roll back to the immutable published installer
         shell: powershell
         run: |
