@@ -1,7 +1,11 @@
 //! A local-only wire adapter for testing Tingzi's real recording gate.
 //! One socket per round. The installed app neither builds this crate nor accepts its protocol.
+#[path = "../../../src/recognise/presentation.rs"]
+pub mod presentation;
 #[path = "../../../src/recognise/session.rs"]
 mod session;
+#[path = "../../../src/streaming_preview.rs"]
+pub mod streaming_preview;
 use session::{Event, Finish, Gate, Pcm16Le};
 pub use session::{Failure, Notice, Output};
 
@@ -115,6 +119,26 @@ impl LoopbackRound {
     pub fn cancel(&mut self) {
         self.gate.cancel(self.id);
         self.socket.take();
+    }
+
+    /// The same preview object the app serializes, without touching a desktop or clipboard.
+    pub fn receive_into(
+        &mut self,
+        view: &mut streaming_preview::Preview,
+    ) -> Result<(bool, Option<presentation::ConfirmedText>), Failure> {
+        match self.receive() {
+            Ok(Some(notice)) => Ok(presentation::project(view, notice)),
+            Ok(None) => Ok((false, None)),
+            Err(why) => {
+                view.clear_recording(self.id.get());
+                Err(why)
+            }
+        }
+    }
+
+    pub fn cancel_preview(&mut self, view: &mut streaming_preview::Preview) -> bool {
+        self.cancel();
+        view.clear_recording(self.id.get())
     }
 
     /// Read one frame. Control frames, other rounds and duplicates cannot deliver text.

@@ -185,3 +185,86 @@ fn late_completion_after_drain_deadline_cannot_deliver() {
     assert_eq!(local.receive(), Err(Failure::Transport));
     worker.join().unwrap();
 }
+
+#[test]
+fn socket_updates_the_product_preview_in_place_then_releases_one_generation_bound_final() {
+    use tingzi_b2_loopback::streaming_preview::Preview;
+    let (mut r, peer) = setup(|mut peer| {
+        ready(&mut peer);
+        for s in ["初稿", "修正 draft。", "修正 draft。"] {
+            send(&mut peer, json!({"kind":"interim","round":ID,"text":s}));
+        }
+        finish(&mut peer);
+        send(
+            &mut peer,
+            json!({"kind":"final","round":ID,"text":"最後的 draft。"}),
+        );
+        send(&mut peer, json!({"kind":"completed","round":ID}));
+    });
+    let mut view = Preview::default();
+    view.begin(ID);
+    for (changed, expected) in [
+        (false, None),
+        (true, Some("初稿")),
+        (true, Some("修正 draft。")),
+        (false, Some("修正 draft。")),
+    ] {
+        let (dirty, text) = r.receive_into(&mut view).unwrap();
+        assert_eq!(dirty, changed);
+        assert!(text.is_none());
+        assert_eq!(
+            view.sentences
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+    }
+    r.stop().unwrap();
+    assert!(r.receive_into(&mut view).unwrap().1.is_none());
+    let (changed, confirmed) = r.receive_into(&mut view).unwrap();
+    assert!(changed);
+    assert!(!view.visible());
+    let confirmed = confirmed.unwrap();
+    assert_eq!(
+        (confirmed.round.get(), confirmed.text.as_str()),
+        (ID, "最後的 draft。")
+    );
+    peer.join().unwrap();
+}
+
+#[test]
+fn an_old_socket_cannot_clear_or_deliver_to_a_new_recording_preview() {
+    use tingzi_b2_loopback::streaming_preview::Preview;
+    let (mut r, peer) = setup(|mut peer| {
+        ready(&mut peer);
+        send(
+            &mut peer,
+            json!({"kind":"interim","round":ID,"text":"上輪"}),
+        );
+        finish(&mut peer);
+        send(
+            &mut peer,
+            json!({"kind":"final","round":ID,"text":"舊定稿"}),
+        );
+        send(&mut peer, json!({"kind":"completed","round":ID}));
+    });
+    let mut view = Preview::default();
+    view.begin(ID);
+    assert!(!r.receive_into(&mut view).unwrap().0);
+    assert!(r.receive_into(&mut view).unwrap().0);
+    r.stop().unwrap();
+    view.begin(ID + 1);
+    view.update(ID + 1, |p| {
+        p.sentences.push("新一輪".into());
+        true
+    });
+    for _ in 0..2 {
+        let (changed, text) = r.receive_into(&mut view).unwrap();
+        assert!(!changed && text.is_none());
+    }
+    assert!(!r.cancel_preview(&mut view));
+    assert!(r.receive_into(&mut view).is_err());
+    assert_eq!(view.sentences, vec!["新一輪".to_string()]);
+    peer.join().unwrap();
+}

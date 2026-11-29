@@ -263,8 +263,9 @@ pub fn deliver(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn()
     let copied = desk.copy(text);
     let mut inserted = false;
     if mode == Mode::Insert && !cancelled() && desk.still_there() {
+        if cancelled() { return Outcome::cancelled(); }
         inserted = desk.write_directly(text)
-            || (copied && desk.clipboard_holds(text) && !cancelled() && desk.still_there() && desk.paste());
+            || (copied && desk.clipboard_holds(text) && !cancelled() && desk.still_there() && !cancelled() && desk.paste());
     }
     let changed = copied && !desk.clipboard_holds(text);
     let message = match (changed, inserted, copied) {
@@ -276,6 +277,14 @@ pub fn deliver(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn()
         (false, false, false) => "剪貼簿忙碌・結果可取回",
     };
     Outcome { copied, inserted, cancelled: false, expand: changed || !copied || (mode == Mode::Insert && !inserted), message }
+}
+
+impl crate::recognise::presentation::ConfirmedText {
+    /// Consume one confirmed B2 result and recheck its generation during focus and keyboard waits.
+    #[allow(dead_code, reason = "B2 remains unavailable in the installed app.")]
+    pub fn deliver(self, mode: Mode, desk: &mut dyn Desk, active_round: impl Fn() -> u64) -> Outcome {
+        deliver(&self.text, mode, desk, &|| active_round() != self.round.get())
+    }
 }
 
 /// The real desktop, aimed at the place recording started from.
@@ -418,6 +427,33 @@ mod tests {
 
     fn never() -> bool {
         false
+    }
+
+    #[test]
+    fn confirmed_b2_text_uses_the_current_round_and_original_field_only() {
+        use crate::recognise::{presentation::project, session::{Notice, Output}};
+        use crate::streaming_preview::Preview;
+        use std::num::NonZeroU64;
+        let id = NonZeroU64::new(3).unwrap();
+        let finished = || Notice { run: id, output: Output::Completed(Some("原欄位".into())) };
+        let mut view = Preview::default();
+        for (active, focused, cancel_in_focus, inserted) in [
+            (3, true, false, true), (3, false, false, false),
+            (4, true, false, false), (3, true, true, false),
+        ] {
+            view.begin(3);
+            let (_, final_text) = project(&mut view, finished());
+            let lost = std::rc::Rc::new(Cell::new(false));
+            let mut desk = Fake {
+                there_for: (!focused).then_some(0), text_box: true,
+                cancel_on_focus: cancel_in_focus.then(|| (1, lost.clone())), ..Fake::default()
+            };
+            let result = final_text.unwrap().deliver(Mode::Insert, &mut desk, || if lost.get() { 4 } else { active });
+            assert_eq!(result.inserted, inserted);
+            assert_eq!(desk.written.as_deref(), inserted.then_some("原欄位"));
+            assert_eq!(desk.pastes, 0);
+            assert!(project(&mut view, finished()).1.is_none());
+        }
     }
 
     #[test]
