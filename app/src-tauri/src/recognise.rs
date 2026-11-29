@@ -15,6 +15,7 @@ pub fn problem(engine: Engine, prefs: &Settings) -> Option<String> {
     match engine {
         Engine::Local => local_parts(prefs.local_model.as_deref(), prefs.gpu).is_none().then(|| NOT_READY.into()),
         Engine::Codex => None,
+        Engine::Claude => crate::native_draft::problem(),
         Engine::Api => crate::api::problem(&prefs.api_url, &prefs.api_model, crate::secret::exists()),
     }
 }
@@ -22,6 +23,7 @@ pub fn problem(engine: Engine, prefs: &Settings) -> Option<String> {
 /// What the window says while `engine` works; a service on this computer counts as local.
 pub fn working_label(engine: Engine, prefs: &Settings) -> &'static str {
     match engine {
+        Engine::Claude => "等待 Claude Code 草稿",
         Engine::Local => "本機辨識中・再點一下取消",
         Engine::Codex => "Codex 線上辨識中・再點一下取消",
         Engine::Api if destination(engine, prefs).is_none() => "本機服務辨識中・再點一下取消",
@@ -32,7 +34,7 @@ pub fn working_label(engine: Engine, prefs: &Settings) -> &'static str {
 /// Where a recording goes, in words for asking first; None when it stays on this computer.
 pub fn destination(engine: Engine, prefs: &Settings) -> Option<String> {
     match engine {
-        Engine::Local => None,
+        Engine::Local | Engine::Claude => None,
         Engine::Codex => Some("經 Codex 傳到 ChatGPT".into()),
         Engine::Api => match crate::api::Service::parse(&prefs.api_url) {
             Ok(service) if service.on_this_computer => None,
@@ -57,6 +59,7 @@ static CODEX_REQUEST: Mutex<()> = Mutex::new(());
 /// Recognises 16 kHz mono WAV bytes with `engine`. Blocks; call it off the UI thread.
 pub fn run(engine: Engine, prefs: &Settings, wav: Vec<u8>, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
     match engine {
+        Engine::Claude => Err(crate::native_draft::NO_FILE.into()),
         Engine::Local => local(prefs.local_model.as_deref(), prefs.gpu, &wav, cancelled),
         Engine::Codex => {
             if cancelled() {

@@ -15,6 +15,8 @@ pub enum Engine {
     Codex,
     /// A transcription service that speaks the OpenAI API, with the user's own key.
     Api,
+    /// User-mediated dictation in a dedicated, signed-in Claude Code terminal.
+    Claude,
 }
 
 /// An engine this version does not know, from a newer version's file, is read as unset

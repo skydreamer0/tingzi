@@ -80,6 +80,7 @@ fn accent_pair(red: u32, green: u32, blue: u32) -> (String, String) {
 #[derive(Serialize)]
 pub struct Panel {
     engine_busy: bool,
+    claude_problem: Option<String>,
     prefs: Settings,
     zhuyin: Zhuyin,
     startup: bool,
@@ -106,6 +107,7 @@ pub fn load_settings(app: AppHandle) -> Panel {
     let prefs = Settings::load();
     let keys = app.state::<crate::Keys>();
     Panel {
+        claude_problem: crate::native_draft::problem(),
         engine_busy: matches!(*app.state::<crate::Session>().state.lock().unwrap(), "recording" | "working"),
         zhuyin: Zhuyin::load(),
         startup: starts_at_login(),

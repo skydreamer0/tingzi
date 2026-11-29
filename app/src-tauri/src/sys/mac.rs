@@ -26,6 +26,12 @@ use tauri::Manager;
 
 /// The system's name, for messages that send the user to its settings.
 pub const SYSTEM: &str = "macOS";
+pub fn claude_console(_: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+pub fn read_claude_editor_file(_: &std::path::Path, _: &std::path::Path, _: usize) -> std::io::Result<Vec<u8>> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
 /// What the settings page is told, so it can word itself for this system.
 pub const PLATFORM: &str = "macos";
 /// How the installer for this system is named on the Releases page: its start and end. None when there is none yet, so the page is opened instead.

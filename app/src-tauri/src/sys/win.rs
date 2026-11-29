@@ -42,6 +42,60 @@ use winreg::RegKey;
 
 /// The system's name, for messages that send the user to its settings.
 pub const SYSTEM: &str = "Windows";
+
+/// Only the new native, interactive Claude Code session gets a separate console window.
+pub fn claude_console(command: &mut Command) -> std::io::Result<std::process::Child> {
+    const CREATE_NEW_CONSOLE: u32 = 0x10;
+    command.creation_flags(CREATE_NEW_CONSOLE).spawn()
+}
+
+/// Open once, reject reparse points/hard links, and check the final name of the very handle
+/// we read. Never truncate or modify a host file. All other files/parent directories are refused.
+pub fn read_claude_editor_file(file: &Path, temp: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+    use std::ffi::OsString;
+    use std::io::{Error, ErrorKind, Read};
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Storage::FileSystem::{GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION, GETFINALPATHNAMEBYHANDLE_FLAGS};
+    let reject = || Error::new(ErrorKind::InvalidData,"not this session's editor draft");
+    let root = temp.canonicalize()?;
+    let parent = file.parent().ok_or_else(reject)?.canonicalize()?;
+    if !file.is_absolute() || !parent.starts_with(&root) {return Err(reject());}
+    let name=file.file_name().and_then(|p|p.to_str()).ok_or_else(reject)?;
+    if !name.strip_prefix("claude-prompt-").and_then(|s|s.strip_suffix(".md")).is_some_and(|id|
+        !id.is_empty() && id.len()<=128 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c==b'-' || c==b'_')) { return Err(reject()); }
+    let f=std::fs::OpenOptions::new().read(true).share_mode(1).custom_flags(0x0020_0000).open(file)?;
+    let h=HANDLE(f.as_raw_handle());
+    let mut info=BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(h,&mut info) }.map_err(|_|reject())?;
+    if info.nNumberOfLinks!=1 || info.dwFileAttributes & (0x400|0x10)!=0 || !f.metadata()?.is_file() || f.metadata()?.len()>limit as u64 {return Err(reject());}
+    let mut name_buf=vec![0u16;32768];
+    let n=unsafe { GetFinalPathNameByHandleW(h,&mut name_buf,GETFINALPATHNAMEBYHANDLE_FLAGS(0)) } as usize;
+    if n==0 || n>=name_buf.len() || PathBuf::from(OsString::from_wide(&name_buf[..n])) != parent.join(name) {return Err(reject());}
+    let mut bytes=Vec::new(); f.take(limit as u64+1).read_to_end(&mut bytes)?;
+    if bytes.len()>limit {return Err(reject());}
+    Ok(bytes)
+}
+#[cfg(test)]
+mod native_editor_file_tests {
+    use super::*;
+    #[test] fn read_only_the_host_draft_in_this_private_temp_tree() {
+        let t=tempfile::tempdir().unwrap();
+        let sub=t.path().join("host"); std::fs::create_dir(&sub).unwrap();
+        let p=sub.join("claude-prompt-test01.md"); std::fs::write(&p,"合成草稿").unwrap();
+        assert_eq!(read_claude_editor_file(&p,t.path(),128).unwrap(),"合成草稿".as_bytes());
+        assert!(read_claude_editor_file(&p,t.path(),2).is_err());
+        let outside=tempfile::tempdir().unwrap();
+        assert!(read_claude_editor_file(&p,outside.path(),128).is_err());
+        let wrong=sub.join("settings.json");std::fs::write(&wrong,"{}").unwrap();
+        assert!(read_claude_editor_file(&wrong,t.path(),128).is_err());
+        let link=sub.join("claude-prompt-second.md");std::fs::hard_link(&p,&link).unwrap();
+        assert!(read_claude_editor_file(&link,t.path(),128).is_err());
+        assert_eq!(std::fs::read(&p).unwrap(),"合成草稿".as_bytes());
+    }
+}
+
 /// What the settings page is told, so it can word itself for this system.
 pub const PLATFORM: &str = "windows";
 /// How the installer for this system is named on the Releases page: its start and end. None when there is none yet, so the page is opened instead.

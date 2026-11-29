@@ -169,6 +169,7 @@ fn merged(records: &[String], count: usize) -> Vec<String> {
 
 fn engine_name(engine: Engine) -> &'static str {
     match engine {
+        Engine::Claude => "Claude Code 手動聽寫",
         Engine::Local => "本機 Whisper",
         Engine::Codex => "Codex 線上辨識",
         Engine::Api => "自選雲端服務",
@@ -188,6 +189,7 @@ fn choices(prefs: &Settings) -> Vec<String> {
     let usual = |url: &str| if url.trim_end_matches('/') == crate::settings::DEFAULT_API_URL { "OpenAI" } else { "自訂網址" };
     let mut lines = vec![format!("辨識方式：{}", engine_name(prefs.engine()))];
     match prefs.engine() {
+        Engine::Claude => lines.push("在 Claude Code 終端口述，不從聽字上傳錄音。".into()),
         Engine::Local => {
             lines.push(format!("本機模型：{}・顯示卡加速：{}", prefs.local_model.as_deref().unwrap_or("預設"), on(prefs.gpu)))
         }

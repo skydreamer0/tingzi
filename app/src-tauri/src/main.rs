@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod native_draft;
 mod apps;
 mod audio;
 mod codex;
@@ -388,6 +389,7 @@ fn note_trigger(app: &AppHandle, source: &str) {
 /// The recogniser's name in the problem report's record.
 fn report_engine(engine: Engine) -> &'static str {
     match engine {
+        Engine::Claude => "Claude Code 手動聽寫",
         Engine::Local => "本機辨識",
         Engine::Codex => "Codex 辨識",
         Engine::Api => "雲端辨識",
@@ -567,7 +569,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
             return;
         }
         // An online failure keeps the recording so it can be tried on this computer.
-        let can_retry = engine != Engine::Local && recognise::problem(Engine::Local, &prefs).is_none();
+        let can_retry = matches!(engine, Engine::Codex | Engine::Api) && recognise::problem(Engine::Local, &prefs).is_none();
         let mut kept = None;
         let (state, message, text, expand, settles) = match (text, wav) {
             (Ok(text), _) if !text.is_empty() => {
@@ -713,6 +715,9 @@ fn rewrite_key(app: &AppHandle) {
         return;
     }
     let prefs = Settings::load();
+    if prefs.engine() == Engine::Claude {
+        return show(app, "error", "Claude Code 手動聽寫不支援改寫選取內容。", "", false);
+    }
     if !prefs.rewrite_selection || refine::problem(&prefs.refine_url, &prefs.refine_model, secret::refine_exists()).is_some() {
         return show(app, "error", "用語音改寫選取的文字，要先在設定的「語音」頁填好 AI 潤稿服務", "", false);
     }
@@ -755,11 +760,17 @@ fn toggle(app: &AppHandle) {
         recognise(app, Sound::Recording(recording.recorder), recording.engine, Some(deliver::target()));
         return;
     }
+    let prefs = Settings::load();
+    if prefs.engine() == Engine::Claude {
+        // Never consume a prior engine's retained WAV or activate Tingzi's microphone.
+        session.kept.lock().unwrap().take();
+        native_draft::start(app);
+        return;
+    }
     if let Some(wav) = session.kept.lock().unwrap().take() {
         recognise(app, Sound::Wav(wav), Engine::Local, Some(deliver::target()));
         return;
     }
-    let prefs = Settings::load();
     let spot = deliver::begin();
     let run = session.run.fetch_add(1, Ordering::SeqCst) + 1;
     let segments: Option<audio::SegmentListener> = if prefs.segment_dictation(session.rewrite.lock().unwrap().is_some()) {
@@ -901,8 +912,9 @@ fn import(app: &AppHandle, chosen: Option<std::path::PathBuf>) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let Some(file) = chosen.or_else(|| dialogs::pick(0, dialogs::Kind::Wav, None)) else { return };
         let prefs = Settings::load();
+        if prefs.engine() == Engine::Claude { return show(&app, "error", native_draft::NO_FILE, "", false); }
+        let Some(file) = chosen.or_else(|| dialogs::pick(0, dialogs::Kind::Wav, None)) else { return };
         let local_wav = file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("wav")) && !file.to_string_lossy().starts_with(r"\\");
         if !local_wav {
             return show(&app, "error", "請選本機的 WAV 音檔", "", false);
@@ -1267,6 +1279,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 fn transcribe_files(arguments: &[String]) -> i32 {
     let prefs = Settings::load();
     let (engine, files) = match arguments.first().map(String::as_str) {
+        Some("--claude") => { eprintln!("{}", native_draft::NO_FILE); return 2; }
         Some("--local") => (Engine::Local, &arguments[1..]),
         Some("--api") => (Engine::Api, &arguments[1..]),
         Some("--codex") => (Engine::Codex, &arguments[1..]),
@@ -1310,6 +1323,11 @@ fn refine_text(text: &str) -> i32 {
 }
 
 fn main() {
+    // The editor callback never starts a second floating window or forwards a file via general IPC.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--claude-draft-editor")) {
+        std::process::exit(if native_draft::editor(args).is_ok() { 0 } else { 2 });
+    }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.len() >= 2 && arguments[0] == "--transcribe" {
         std::process::exit(transcribe_files(&arguments[1..]));

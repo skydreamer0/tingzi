@@ -105,12 +105,13 @@ The full key table and settings reference are in the [Windows manual](windows/RE
 
 ## Recognition and privacy
 
-Choose a recognition method on the 語音 (Voice) settings page. Select an engine icon; the current label shows the saved choice. Claude is not available. Where your audio goes depends on the method:
+Choose a recognition method on the 語音 (Voice) settings page. Select an engine icon; the current label shows the saved choice. On Windows, Claude Code is a manual terminal handoff, not an audio-file transcription service. Where your audio goes depends on the method:
 
 | Method | Where the audio goes | What you need |
 | --- | --- | --- |
 | Local Whisper | Stays on your computer | Download a model and whisper.cpp from the settings page with one click; the source, size and license are listed before downloading, and models you no longer need can be deleted; you do not need to install the Visual C++ runtime separately. With an NVIDIA GPU you can also download an acceleration package |
 | Your own online service | The OpenAI-compatible transcription service you enter (for example OpenAI or Groq), along with your custom words | Your own API key, billed by that service. If the URL is `localhost`, the audio stays on your computer |
+| Claude Code (Windows, manual handoff) | The native CLI streams microphone audio to Anthropic | An existing claude.ai CLI sign-in; hold Space, release, then press Ctrl+G to return the unsent draft to Tingzi for review |
 | Codex online recognition (unofficial) | ChatGPT | A working Codex sign-in on this computer |
 
 > [!WARNING]

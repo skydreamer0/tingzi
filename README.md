@@ -104,12 +104,13 @@ Traditional Chinese voice and Zhuyin input for Windows.
 
 ## 辨識方式與隱私
 
-在設定的「語音」頁選擇辨識方式。 點選引擎圖示後，「使用中」會顯示已套用的選擇；Claude 尚未接通。不同方式的錄音去向不一樣：
+在設定的「語音」頁選擇辨識方式。 點選引擎圖示後，「使用中」會顯示已套用的選擇。Windows 上的 Claude 選項是專用終端手動聽寫，不是從聽字上傳音檔。不同方式的錄音去向不一樣：
 
 | 辨識方式 | 錄音送到哪裡 | 需要什麼 |
 | --- | --- | --- |
 | 本機 Whisper | 留在自己的電腦 | 在設定頁一鍵下載模型與 whisper.cpp；下載前列出來源、大小與授權，不用的模型可以刪除，也不必另外安裝 Visual C++ 執行階段。有 NVIDIA 顯示卡可以另外下載加速元件 |
 | 自選線上服務 | 你填的 OpenAI 格式轉寫服務（例如 OpenAI、Groq），會一併送出自訂詞 | 自備金鑰，費用依該服務計算；網址是 `localhost` 時錄音留在自己的電腦 |
+| Claude Code（Windows，手動交回） | Claude Code 將麥克風音訊傳到 Anthropic | 原生 Claude Code 與有效的 claude.ai 登入；按住空白鍵口述，放開後按 Ctrl+G，草稿回聽字預覽 |
 | Codex 線上辨識（非官方） | ChatGPT | 這台電腦上有效的 Codex 登入 |
 
 > [!WARNING]
