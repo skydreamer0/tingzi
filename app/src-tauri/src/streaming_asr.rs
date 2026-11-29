@@ -421,6 +421,44 @@ mod tests {
     }
 
     #[test]
+    fn repeated_short_sessions_quarantine_late_words_between_recordings() {
+        for cycle in 0..48 {
+            let previous = Arc::new(Requests::default());
+            let (started, running) = mpsc::channel();
+            let (release, ready) = mpsc::channel();
+            let (published, updates) = mpsc::channel();
+            let ready = Mutex::new(ready);
+            previous.submit(1, 0..1, move |_, _| {
+                started.send(()).unwrap();
+                ready.lock().unwrap().recv().unwrap();
+                Ok("old response".into())
+            }, move |queue| published.send((queue.pending(), queue.sentences().len())).unwrap());
+            running.recv_timeout(Duration::from_secs(5)).unwrap();
+            // Repeat delivery of the same sentence notification; no second request/preview.
+            previous.submit(1, 0..1, |_, _| panic!("duplicate request"), |_| panic!("duplicate preview"));
+            if cycle % 2 == 0 {
+                previous.cancel();
+                assert_eq!(previous.finish(), Transcript::Cancelled);
+            } else {
+                previous.fallback(|_| {});
+                assert_eq!(previous.finish(), Transcript::FullRecording);
+            }
+
+            // A new recording starts immediately, while the previous provider call still owns its worker.
+            let next = Arc::new(Requests::default());
+            let payload = format!("fresh {cycle}");
+            next.submit(1, 0..1, {
+                let payload = payload.clone();
+                move |_, _| Ok(payload.clone())
+            }, |_| {});
+            release.send(()).unwrap();
+            assert_eq!(next.finish(), Transcript::Sentences(payload));
+            assert_eq!(updates.recv_timeout(Duration::from_secs(5)), Ok((1, 0)));
+            assert_eq!(updates.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected));
+        }
+    }
+
+    #[test]
     fn cancelling_releases_the_waiter_and_ignores_a_late_response() {
         let requests = Arc::new(Requests::default());
         let (release, late) = mpsc::channel();
