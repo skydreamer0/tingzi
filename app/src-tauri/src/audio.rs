@@ -9,11 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+pub(crate) mod b2;
 mod denoise;
+mod pcm;
 mod segments;
+use pcm::{filter_radius, mono_frames, resample_span, s16le, TARGET_RATE};
 use segments::Segmenter;
 
-const TARGET_RATE: u32 = 16_000;
 const DAMAGED: &str = "錄音資料損毀";
 const INTERRUPTED: &str = "錄音中斷";
 pub const MICROPHONE_LOST: &str = "麥克風在錄音中斷線";
@@ -445,19 +447,10 @@ fn open_device(device: &cpal::Device, level: impl Fn(f32) + Send + 'static) -> R
 
 fn capture_mono(samples: &mut Vec<f32>, frames: impl Iterator<Item = f32>, channels: usize, limit: usize) -> f32 {
     let mut peak = 0f32;
-    let mut sum = 0f32;
-    let mut count = 0usize;
-    for sample in frames {
-        sum += sample;
-        count += 1;
-        if count == channels {
-            let mono = sum / channels as f32;
-            peak = peak.max(mono.abs());
-            if samples.len() < limit {
-                samples.push(mono);
-            }
-            sum = 0.0;
-            count = 0;
+    for mono in mono_frames(frames, channels) {
+        peak = peak.max(mono.abs());
+        if samples.len() < limit {
+            samples.push(mono);
         }
     }
     peak
@@ -586,95 +579,6 @@ fn resample(samples: &[f32], rate: u32) -> Vec<f32> {
     resample_span(samples, rate, 0, 0..samples.len())
 }
 
-/// Use the recording's output grid. Adjacent ranges share one output boundary;
-/// an encoding emits only that range, not the neighbouring filter context.
-fn resample_span(samples: &[f32], rate: u32, origin: usize, range: Range<usize>) -> Vec<f32> {
-    if range.is_empty() {
-        return Vec::new();
-    }
-    if rate == TARGET_RATE {
-        return samples[range.start - origin..range.end - origin].to_vec();
-    }
-    let boundary = |i: usize| (i as u64 * u64::from(TARGET_RATE) / u64::from(rate)) as usize;
-    let output = boundary(range.start)..boundary(range.end);
-    if output.is_empty() {
-        return Vec::new();
-    }
-    if rate > TARGET_RATE {
-        return downsample(samples, rate, origin, output);
-    }
-    let step = f64::from(rate) / f64::from(TARGET_RATE);
-    output.map(|i| {
-        let at = i as f64 * step;
-        let left = at as usize;
-        let mix = (at - left as f64) as f32;
-        let get = |index: usize| samples[index.saturating_sub(origin).min(samples.len() - 1)];
-        get(left) * (1.0 - mix) + get(left + 1) * mix
-    }).collect()
-}
-
-fn filter_radius(rate: u32) -> usize {
-    if rate > TARGET_RATE {
-        ((12.0 * (f64::from(rate) / f64::from(TARGET_RATE))).ceil() as usize).min(512)
-    } else {
-        0
-    }
-}
-
-fn downsample(samples: &[f32], rate: u32, origin: usize, output: Range<usize>) -> Vec<f32> {
-    use std::f64::consts::PI;
-
-    let cutoff = 7_400.0 / f64::from(rate);
-    let radius = filter_radius(rate);
-    let taps = 2 * radius + 1;
-    let (mut a, mut b) = (rate, TARGET_RATE);
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    // Use exact phases for common device rates, with bounded tables for unusual WAV rates.
-    let phases = (TARGET_RATE / a).min(256);
-    let mut kernels = Vec::with_capacity(phases as usize * taps);
-    for phase in 0..phases {
-        let frac = f64::from(phase) / f64::from(phases);
-        let start = kernels.len();
-        let mut sum = 0.0;
-        for tap in 0..taps {
-            let offset = tap as f64 - radius as f64 - frac;
-            let sinc_at = 2.0 * PI * cutoff * offset;
-            let sinc = if sinc_at == 0.0 { 1.0 } else { sinc_at.sin() / sinc_at };
-            let angle = PI * offset / radius as f64;
-            let window = if offset.abs() <= radius as f64 {
-                0.42 + 0.5 * angle.cos() + 0.08 * (2.0 * angle).cos()
-            } else {
-                0.0
-            };
-            let weight = 2.0 * cutoff * sinc * window;
-            sum += weight;
-            kernels.push(weight as f32);
-        }
-        for weight in &mut kernels[start..] {
-            *weight /= sum as f32;
-        }
-    }
-
-    output.map(|i| {
-        let at = i as u64 * u64::from(rate);
-        let center = (at / u64::from(TARGET_RATE)) as usize;
-        let remainder = (at % u64::from(TARGET_RATE)) as u32;
-        let phase = (remainder * phases / TARGET_RATE) as usize;
-        let kernel = &kernels[phase * taps..][..taps];
-        if center >= origin + radius && center + radius < origin + samples.len() {
-            let frame = &samples[center - origin - radius..][..taps];
-            frame.iter().zip(kernel).map(|(sample, weight)| sample * weight).sum()
-        } else {
-            kernel.iter().enumerate().map(|(tap, weight)| {
-                let index = (center + tap).saturating_sub(radius + origin).min(samples.len() - 1);
-                samples[index] * weight
-            }).sum()
-        }
-    }).collect()
-}
-
 fn wav(samples: &[f32]) -> Vec<u8> {
     let data = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + samples.len() * 2);
@@ -691,7 +595,7 @@ fn wav(samples: &[f32]) -> Vec<u8> {
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data.to_le_bytes());
     for sample in samples {
-        out.extend_from_slice(&((sample.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+        out.extend_from_slice(&s16le(*sample));
     }
     out
 }
