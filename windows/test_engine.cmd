@@ -21,6 +21,8 @@ set "FLAGS=/nologo /std:c++17 /O2 /MT /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINM
 set "LIBS=winsqlite3.lib shell32.lib ole32.lib uuid.lib advapi32.lib"
 cl %FLAGS% windows\engine_test.cpp /Fo"%BUILD%\engine-test.obj" /Fe"%BUILD%\engine-test.exe" /link %LIBS% || exit /b 1
 cl %FLAGS% windows\learning_test.cpp /Fo"%BUILD%\learning-test.obj" /Fe"%BUILD%\learning-test.exe" /link %LIBS% || exit /b 1
+cl %FLAGS% windows\float_activation_test.cpp /Fo"%BUILD%\float-activation.obj" /Fe"%BUILD%\float-activation.exe" /link %LIBS% oleaut32.lib user32.lib gdi32.lib || exit /b 1
+"%BUILD%\float-activation.exe" || exit /b 1
 cl %FLAGS% windows\bench\benchmark.cpp /Fo"%BUILD%\benchmark.obj" /Fe"%BUILD%\benchmark.exe" /link %LIBS% || exit /b 1
 "%BUILD%\engine-test.exe" "%DATA%" || exit /b 1
 "%BUILD%\learning-test.exe" "%DATA%" "%BUILD%\learning" || exit /b 1

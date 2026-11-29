@@ -105,32 +105,41 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
     static WPARAM withShift(WPARAM k){return (GetKeyState(VK_SHIFT)&0x8000)?(k|shiftKey):k;}
     static bool shift(WPARAM k){return k==VK_SHIFT || k==VK_LSHIFT || k==VK_RSHIFT;}
     bool canSwitch() const {return input && !input->selecting() && !otherModifier();}
+    HANDLE launchingFloat=nullptr;
+    static void signalFloat(const wchar_t* name){
+        auto event=OpenEventW(EVENT_MODIFY_STATE,FALSE,name);
+        if(event){SetEvent(event);CloseHandle(event);}
+    }
     void indicateMode(){
 #ifndef TINGZI_STANDALONE
-        for(auto name:{chinese?L"Local\\TingziChinese":L"Local\\TingziEnglish",fullWidth?L"Local\\TingziFullWidth":L"Local\\TingziHalfWidth"}){
-            auto event=OpenEventW(EVENT_MODIFY_STATE,FALSE,name);
-            if(event){SetEvent(event);CloseHandle(event);}
-        }
+        signalFloat(chinese?L"Local\\TingziChinese":L"Local\\TingziEnglish");
+        signalFloat(fullWidth?L"Local\\TingziFullWidth":L"Local\\TingziHalfWidth");
 #endif
     }
     void startFloat(){
 #ifndef TINGZI_STANDALONE
         if(activationFlags&(TF_TMAE_SECUREMODE|TF_TMAE_COMLESS|TF_TMAE_CONSOLE))return;
-        static bool tried=false;
-        if(tried)return;
-        tried=true;
-        HANDLE running=OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\TingziFloat020");
-        if(running){CloseHandle(running);return;}
+        DWORD foreground=0;
+        GetWindowThreadProcessId(GetForegroundWindow(),&foreground);
+        if(foreground!=GetCurrentProcessId())return;
         HANDLE token=nullptr;
         if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token))return;
         TOKEN_ELEVATION elevation{};DWORD bytes=0,container=0;
         bool normal=GetTokenInformation(token,TokenElevation,&elevation,sizeof(elevation),&bytes) && !elevation.TokenIsElevated
             && GetTokenInformation(token,TokenIsAppContainer,&container,sizeof(container),&bytes) && !container;
         CloseHandle(token);if(!normal)return;
+        HANDLE running=OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\TingziFloat020");
+        if(running){CloseHandle(running);signalFloat(L"Local\\TingziFloatReveal");return;}
+        if(GetLastError()!=ERROR_FILE_NOT_FOUND)return;
+        if(launchingFloat){
+            if(WaitForSingleObject(launchingFloat,0)!=WAIT_OBJECT_0)return;
+            CloseHandle(launchingFloat);launchingFloat=nullptr;
+        }
         Text dir=folder(module)+L"TingziFloat";Text app=dir+L"\\TingziFloat.exe";
         STARTUPINFOW info{sizeof(info)}; PROCESS_INFORMATION proc{};
-        if(CreateProcessW(app.c_str(),nullptr,nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&info,&proc)){
-            CloseHandle(proc.hThread);CloseHandle(proc.hProcess);
+        Text command=L"\""+app+L"\" --reveal";
+        if(CreateProcessW(app.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&info,&proc)){
+            CloseHandle(proc.hThread);launchingFloat=proc.hProcess;
         }
 #endif
     }
@@ -286,7 +295,7 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
     }
 public:
     Service(){InterlockedIncrement(&liveObjects);}
-    ~Service(){hideCompositionUI();InterlockedDecrement(&liveObjects);}
+    ~Service(){if(launchingFloat)CloseHandle(launchingFloat);hideCompositionUI();InterlockedDecrement(&liveObjects);}
     STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
         if(!out)return E_POINTER;
         *out=nullptr;
@@ -325,6 +334,7 @@ public:
             if(flags&TF_TMAE_SECUREMODE)mode+=L"，安全模式";
             if(flags&TF_TMAE_CONSOLE)mode+=L"，主控台";
             if(flags&TF_TMAE_COMLESS)mode+=L"，無 COM";
+            startFloat();
             noteOften(activations,L"啟用"+mode);
         } else note(L"無法接收按鍵 "+hex(hr));
         return hr;
@@ -428,7 +438,6 @@ public:
     HRESULT edit(ITfContext* c,WPARAM key,TfEditCookie ec,std::optional<unsigned long long> expected={}){
         if(expected && *expected!=compositionGeneration){if(key)noteOften(staleEdits,L"點選的候選字晚到，那一段組字已經結束，略過");return S_FALSE;}
         if(key && losingFocus){noteOften(keysWhileEnding,L"還在結束上一段組字時收到按鍵，這個鍵直接交給程式");return S_FALSE;}
-        if(key)startFloat();
         if(!input || (composingIn && composingIn.Get()!=c))return S_FALSE;
         if(!key && !composition)return S_FALSE;
         Input next=*input;

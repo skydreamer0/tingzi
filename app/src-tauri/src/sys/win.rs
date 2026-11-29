@@ -421,6 +421,18 @@ pub fn owner(window: Option<tauri::WebviewWindow>) -> isize {
     window.and_then(|window| window.hwnd().ok()).map_or(0, |handle| handle.0 as isize)
 }
 
+/// Restore only our hidden/minimized capsule at its existing location without taking focus.
+pub fn reveal(window: &tauri::WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, SW_SHOWNOACTIVATE};
+    let Ok(hwnd) = window.hwnd() else { return };
+    let hwnd = handle(hwnd.0 as isize);
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
 /// Puts the window back above ordinary windows when something has taken that away, and says whether it had to.
 /// The window is created always on top, but other programs, such as window managers, can clear the flag,
 /// and asking Tauri again does nothing because it still believes the flag is set.

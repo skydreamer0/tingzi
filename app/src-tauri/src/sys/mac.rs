@@ -311,6 +311,9 @@ pub fn keep_on_top(_window: &tauri::WebviewWindow) -> bool {
     false
 }
 
+// Only the Windows TSF sends this signal.
+pub fn reveal(_window: &tauri::WebviewWindow) {}
+
 // ---- One running copy
 
 /// The socket the running copy listens on, named after the single-instance name.

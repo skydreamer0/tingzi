@@ -1002,6 +1002,7 @@ fn edit(app: &AppHandle) {
 fn serve(app: &AppHandle, request: Request) {
     match request {
         Request::Show => layout::recover(app),
+        Request::Reveal => { if let Some(window) = app.get_webview_window("capsule") { sys::reveal(&window); } }
         Request::Settings => panel::open(app),
         Request::Edit => edit(app),
         Request::OpenWav(file) => import(app, file),

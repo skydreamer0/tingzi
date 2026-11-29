@@ -9,6 +9,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Show,
+    /// Reveal in place without changing keyboard focus or layout.
+    Reveal,
     Settings,
     Edit,
     /// Recognise this WAV file, or let the user pick one when None.
@@ -21,7 +23,8 @@ pub enum Request {
     HalfWidth,
 }
 
-const SIGNALS: [(&str, fn() -> Request); 8] = [
+const SIGNALS: [(&str, fn() -> Request); 9] = [
+    ("TingziFloatReveal", || Request::Reveal),
     ("TingziFloatShow020", || Request::Show),
     ("TingziVoiceSettings", || Request::Settings),
     ("TingziEditPreview", || Request::Edit),
@@ -52,6 +55,7 @@ fn waiting_file() -> Option<PathBuf> {
 pub fn parse(arguments: &[String]) -> Option<Option<Request>> {
     match arguments {
         [] => Some(None),
+        [flag] if flag == "--reveal" => Some(Some(Request::Reveal)),
         [flag] if flag == "--show" => Some(Some(Request::Show)),
         [flag] if flag == "--settings" => Some(Some(Request::Settings)),
         [flag] if flag == "--edit" => Some(Some(Request::Edit)),
@@ -100,6 +104,7 @@ mod tests {
     fn command_line_is_understood() {
         assert_eq!(parse(&[]), Some(None));
         assert_eq!(parse(&arguments(&["--settings"])), Some(Some(Request::Settings)));
+        assert_eq!(parse(&arguments(&["--reveal"])), Some(Some(Request::Reveal)));
         assert_eq!(parse(&arguments(&["--show"])), Some(Some(Request::Show)));
         assert_eq!(parse(&arguments(&["--open-wav"])), Some(Some(Request::OpenWav(None))));
         assert!(matches!(parse(&arguments(&["--open-wav", "a.wav"])), Some(Some(Request::OpenWav(Some(file)))) if file.is_absolute()));
