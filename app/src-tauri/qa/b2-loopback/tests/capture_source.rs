@@ -1,0 +1,106 @@
+//! Callback-shape tests using the same normalization as production's CPAL input.
+//! No microphone is opened: these callbacks carry deterministic local frames.
+
+#[path = "../../../src/audio/b2.rs"]
+mod b2;
+#[allow(dead_code)]
+#[path = "../../../src/audio/pcm.rs"]
+mod pcm;
+
+use b2::source::{handoff, DrainError, SourceFailure, Step};
+
+#[test]
+fn closes_only_after_the_source_drops_then_flushes_one_tail() {
+    let (mut feed, mut drain, control) = handoff(16_000, 2).unwrap();
+    let mut packets = Vec::new();
+    let mut emit = |pcm: &[u8]| {
+        packets.push(pcm.to_vec());
+        Ok::<(), ()>(())
+    };
+    let signed: Vec<i16> = (0..643).flat_map(|_| [0, 16384]).collect();
+    let unsigned: Vec<u16> = signed
+        .iter()
+        .map(|&s| (i32::from(s) + 32768) as u16)
+        .collect();
+    feed.callback(&signed[..1000], pcm::normalized_i16);
+    feed.callback(&unsigned[1000..], pcm::normalized_u16);
+    control.request_stop();
+    feed.callback(&[32767, 32767], pcm::normalized_i16);
+    assert_eq!(drain.step(&mut emit), Ok(Step::Consumed(500)));
+    assert_eq!(drain.step(&mut emit), Ok(Step::Consumed(143)));
+    assert_eq!(drain.step(&mut emit), Ok(Step::Waiting));
+    drop(feed);
+    assert_eq!(drain.step(&mut emit), Ok(Step::Finished));
+    assert_eq!(drain.step(emit), Ok(Step::Closed));
+    assert_eq!(
+        packets.iter().map(Vec::len).collect::<Vec<_>>(),
+        [640, 640, 6]
+    );
+    assert!(packets
+        .concat()
+        .chunks_exact(2)
+        .all(|bytes| bytes == [255, 31]));
+}
+
+#[test]
+fn full_queue_poison_discards_queued_audio_without_emitting_a_tail() {
+    let (mut feed, mut drain, control) = handoff(16_000, 1).unwrap();
+    for _ in 0..9 {
+        feed.callback(&[0.3; 512], |x| x);
+    }
+    control.request_stop();
+    drop(feed);
+    let never = |_: &[u8]| -> Result<(), ()> { panic!("poisoned source emitted PCM") };
+    assert_eq!(
+        drain.step(never),
+        Err(DrainError::Source(SourceFailure::Backpressure))
+    );
+    assert_eq!(drain.step(never), Ok(Step::Closed));
+}
+
+#[test]
+fn interrupted_sources_never_masquerade_as_a_normal_end() {
+    for reason in [
+        SourceFailure::DeviceLost,
+        SourceFailure::Cancelled,
+        SourceFailure::MissingStop,
+        SourceFailure::Format,
+    ] {
+        let (mut feed, mut drain, control) = handoff(16_000, 2).unwrap();
+        let never = |_: &[u8]| -> Result<(), ()> { panic!("interrupted source emitted PCM") };
+        feed.callback(&[0.3; 638], |x| x);
+        assert_eq!(drain.step(never), Ok(Step::Consumed(319)));
+        match reason {
+            SourceFailure::DeviceLost => {
+                control.request_stop();
+                control.device_lost();
+            }
+            SourceFailure::Cancelled => control.cancel(),
+            SourceFailure::MissingStop => {}
+            SourceFailure::Format => feed.callback(&[0.3; 5], |x| x),
+            _ => unreachable!(),
+        }
+        drop(feed);
+        assert_eq!(drain.step(never), Err(DrainError::Source(reason)));
+        assert_eq!(drain.step(never), Ok(Step::Closed));
+    }
+}
+
+#[test]
+fn failed_sink_closes_the_handoff_without_retrying_or_reporting_completion() {
+    let (mut feed, mut drain, control) = handoff(16_000, 1).unwrap();
+    let mut count = 0;
+    let mut refuse = |_: &[u8]| {
+        count += 1;
+        Err("writer busy")
+    };
+    feed.callback(&[0.3; 512], |x| x);
+    assert_eq!(
+        drain.step(&mut refuse),
+        Err(DrainError::Sink("writer busy"))
+    );
+    control.request_stop();
+    drop(feed);
+    assert_eq!(drain.step(refuse), Ok(Step::Closed));
+    assert_eq!(count, 1);
+}
