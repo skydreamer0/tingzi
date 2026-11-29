@@ -1,4 +1,4 @@
-# Installs, upgrades over, and removes the single installer on a disposable Windows machine, such as the
+﻿# Installs, upgrades over, and removes the single installer on a disposable Windows machine, such as the
 # GitHub runner. It really registers the input method, so do not run it on a computer you use.
 param([Parameter(Mandatory)][string]$Installer, [switch]$LockProgramFiles, [string]$PreviousInstaller, [string]$PreviousSha256, [string]$CandidateManifest)
 $ErrorActionPreference = 'Stop'
@@ -6,7 +6,14 @@ $uninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{D8B8
 $serviceKey = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{B6ECF4B2-9955-4C24-9BA8-3F7641F0792B}\InprocServer32'
 $root = Join-Path ${env:ProgramW6432} 'Tingzi'
 $data = Join-Path $env:LOCALAPPDATA 'Tingzi'
-if (@($root, $data, $uninstallKey, $serviceKey) | Where-Object { Test-Path -LiteralPath $_ }) {
+function Service32 {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry32)
+    try {
+        $key = $base.OpenSubKey($serviceKey.Substring('Registry::HKEY_LOCAL_MACHINE\'.Length))
+        if ($key) { try { $key.GetValue('') } finally { $key.Dispose() } }
+    } finally { $base.Dispose() }
+}
+if ((Service32) -or (@($root, $data, $uninstallKey, $serviceKey) | Where-Object { Test-Path -LiteralPath $_ })) {
     throw 'Use a fresh disposable Windows machine. A Tingzi installation, registration or user data already exists.'
 }
 $logs = Join-Path ([IO.Path]::GetDirectoryName((Resolve-Path $Installer))) 'installer-logs'
@@ -35,6 +42,11 @@ function Uninstall($name) {
     Start-Process -FilePath $command -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + (Join-Path $logs "$name.log") + '"') -Wait
 }
 
+function WaitForRemoval($name) {
+    for ($i = 0; $i -lt 120 -and ((Test-Path $uninstallKey) -or (Test-Path $serviceKey) -or (Service32)); $i++) { Start-Sleep -Seconds 1 }
+    Check (!(Test-Path $uninstallKey) -and !(Test-Path $serviceKey) -and !(Service32)) "$name leaves no active registration"
+}
+
 if ($PreviousInstaller) {
     if ($PreviousSha256 -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash -LiteralPath $PreviousInstaller).Hash -ne $PreviousSha256) {
         throw 'Previous installer checksum missing or does not match.'
@@ -57,6 +69,7 @@ if ($PreviousInstaller) {
         $registered = (Get-ItemProperty $serviceKey).'(default)'
         $active = Split-Path $registered
         Check ($registered -eq (Join-Path $active 'TingziTextService64.dll') -and $active -like "$root\v*") 'the active installation uses the versioned product path'
+        Check ((Service32) -eq (Join-Path $active 'TingziTextService32.dll')) 'the 32-bit registry view points to the same versioned directory'
         foreach ($file in $binaries) {
             (Get-FileHash -LiteralPath (Join-Path $active $file)).Hash
         }
@@ -67,24 +80,25 @@ if ($PreviousInstaller) {
     Check ($previous.Count -eq $binaries.Count) 'baseline contains all three program binaries'
     New-Item -ItemType Directory -Force -Path $data | Out-Null
     Set-Content -LiteralPath (Join-Path $data 'voice-settings.json') -Value '{"Online":false,"Engine":"local"}'
-    Set-Content -LiteralPath (Join-Path $data 'user-phrases.txt') -Value 'su3 fixture 0'
+    [IO.File]::WriteAllText((Join-Path $data 'user-phrases.txt'), ('su3-cl3 試詞 0' + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
     $files = 'voice-settings.json','user-phrases.txt'
-    $before = @($files | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $data $_)).Hash })
+    $settingsAndWords = { ($files | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $data $_)).Hash }) -join ',' }
+    $before = & $settingsAndWords
 
     Install 'previous-to-candidate'
     $candidate = @(InstalledBinaries)
     Check (($candidate -join ',') -eq ($expected -join ',')) 'installed program binaries match the candidate ZIP manifest'
     Check (($candidate -join ',') -ne ($previous -join ',')) 'the candidate replaces the previous program files'
-    Check (!(Compare-Object $before @($files | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $data $_)).Hash }))) 'upgrade keeps settings and custom words unchanged'
+    Check ($before -eq (& $settingsAndWords)) 'upgrade keeps settings and custom words unchanged'
 
     Uninstall 'candidate-for-rollback'
-    Check (!(Test-Path $uninstallKey) -and !(Test-Path $serviceKey)) 'candidate uninstall leaves no active registration'
+    WaitForRemoval 'candidate uninstall'
     Check ((Run 'rollback-previous' $PreviousInstaller) -eq 0) 'the pinned previous installer can be restored'
     $restored = @(InstalledBinaries)
     Check (($restored -join ',') -eq ($previous -join ',')) 'rollback restores the three previous binaries byte for byte'
-    Check (!(Compare-Object $before @($files | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $data $_)).Hash }))) 'rollback keeps settings and custom words unchanged'
+    Check ($before -eq (& $settingsAndWords)) 'rollback keeps settings and custom words unchanged'
     Uninstall 'rollback-cleanup'
-    Check (!(Test-Path $uninstallKey) -and !(Test-Path $serviceKey)) 'rollback fixture removed before the candidate-only suite'
+    WaitForRemoval 'rollback fixture cleanup'
 }
 
 Install 'install'
