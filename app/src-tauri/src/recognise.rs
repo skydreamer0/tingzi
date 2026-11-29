@@ -1,6 +1,8 @@
 //! Speech recognition: with the Whisper program on this computer, through Codex built into the app,
 //! or through a transcription service the user chose and holds a key for.
 
+mod session;
+
 use crate::settings::{Engine, Settings};
 use codex_asr::{CodexAsrClient, CodexAsrError, CodexAuth};
 use std::path::{Path, PathBuf};

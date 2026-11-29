@@ -1,0 +1,382 @@
+//! Admission and finalization for a future authorized streaming recognizer.
+//! This module neither opens a transport nor marks a recognizer available.
+//! Only a supported host may translate its messages to these in-process events.
+#![allow(
+    dead_code,
+    reason = "Direct speech has no authorized transport yet; keep the gate private."
+)]
+
+use std::num::NonZeroU64;
+
+const MAX_TEXT: usize = 64 * 1024;
+const MAX_PCM_CHUNK: usize = 2 * 16_000 * 2;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Failure {
+    Transport,
+    Protocol,
+    MissingFinal,
+}
+
+pub(super) enum Event {
+    Ready,
+    Interim(String),
+    /// The host's explicit whole-round result, not a segment endpoint or partial.
+    Final(String),
+    /// The host's explicit acknowledgement after the tail, never EOF or a timeout.
+    Completed,
+    Error(Failure),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum Output {
+    Ready,
+    Interim(String),
+    /// The final is held; no text can leave the gate until Completed.
+    Final,
+    Completed(Option<String>),
+    Error(Failure),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum Finish {
+    Drain,
+    Abort,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct Notice {
+    pub run: NonZeroU64,
+    pub output: Output,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Phase {
+    Connecting,
+    Recording,
+    Draining,
+    Closed,
+}
+
+/// The existing recorder supplies canonical 16 kHz mono PCM16LE. This view
+/// admits an already converted chunk; it never copies audio or reads a file.
+pub(super) struct Pcm16Le<'a>(&'a [u8]);
+
+impl<'a> Pcm16Le<'a> {
+    pub(super) fn new(bytes: &'a [u8]) -> Option<Self> {
+        (!bytes.is_empty() && bytes.len() <= MAX_PCM_CHUNK && bytes.len() % 2 == 0)
+            .then_some(Self(bytes))
+    }
+
+    pub(super) fn as_bytes(&self) -> &'a [u8] {
+        self.0
+    }
+}
+
+/// Own one gate on the recording-session coordinator. The coordinator must
+/// use a new id each time, cancel before fallback, and recheck generation and
+/// focus at actual desktop delivery, as with the existing capture path.
+pub(super) struct Gate {
+    run: NonZeroU64,
+    language: String,
+    phase: Phase,
+    final_text: Option<String>,
+}
+
+impl Gate {
+    pub(super) fn start(run: NonZeroU64, language: &str) -> Option<Self> {
+        // A shape check, not a claim that the chosen service supports a locale.
+        let mut parts = language.split('-');
+        let primary = parts.next()?;
+        if !(2..=3).contains(&primary.len())
+            || !primary.bytes().all(|b| b.is_ascii_alphabetic())
+            || language.len() > 35
+            || !parts
+                .all(|p| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            return None;
+        }
+        Some(Self {
+            run,
+            language: language.into(),
+            phase: Phase::Connecting,
+            final_text: None,
+        })
+    }
+
+    pub(super) fn language(&self) -> &str {
+        &self.language
+    }
+
+    pub(super) fn push_audio<'a>(&self, run: NonZeroU64, pcm: Pcm16Le<'a>) -> Option<&'a [u8]> {
+        (run == self.run && self.phase == Phase::Recording).then(|| pcm.as_bytes())
+    }
+
+    /// Admit the active round's finish only after its capture tail was sent.
+    /// Releasing before Ready means abort the connection rather than drain it.
+    pub(super) fn finish(&mut self, run: NonZeroU64) -> Option<Finish> {
+        if run != self.run {
+            return None;
+        }
+        match self.phase {
+            Phase::Recording => {
+                self.phase = Phase::Draining;
+                Some(Finish::Drain)
+            }
+            Phase::Connecting => {
+                self.close();
+                Some(Finish::Abort)
+            }
+            Phase::Draining | Phase::Closed => None,
+        }
+    }
+
+    /// True allows its caller to cancel I/O belonging to this same round only.
+    pub(super) fn cancel(&mut self, run: NonZeroU64) -> bool {
+        if run != self.run || self.phase == Phase::Closed {
+            return false;
+        }
+        self.close();
+        true
+    }
+
+    fn close(&mut self) {
+        self.phase = Phase::Closed;
+        self.final_text = None;
+    }
+
+    fn fail(&mut self, why: Failure) -> Option<Output> {
+        self.close();
+        Some(Output::Error(why))
+    }
+
+    pub(super) fn event(&mut self, run: NonZeroU64, event: Event) -> Option<Notice> {
+        self.accept(run, event).map(|output| Notice { run, output })
+    }
+
+    fn accept(&mut self, run: NonZeroU64, event: Event) -> Option<Output> {
+        if run != self.run || self.phase == Phase::Closed {
+            return None;
+        }
+        match (self.phase, event) {
+            (Phase::Connecting, Event::Ready) => {
+                self.phase = Phase::Recording;
+                Some(Output::Ready)
+            }
+            (Phase::Recording | Phase::Draining, Event::Interim(text))
+                if self.final_text.is_none() =>
+            {
+                if text.len() > MAX_TEXT {
+                    return self.fail(Failure::Protocol);
+                }
+                Some(Output::Interim(text))
+            }
+            (Phase::Draining, Event::Final(text)) => {
+                if text.len() > MAX_TEXT || self.final_text.as_ref().is_some_and(|old| *old != text)
+                {
+                    return self.fail(Failure::Protocol);
+                }
+                if self.final_text.is_some() {
+                    return None;
+                }
+                self.final_text = Some(text);
+                Some(Output::Final)
+            }
+            (Phase::Draining, Event::Completed) => {
+                let Some(text) = self.final_text.take() else {
+                    return self.fail(Failure::MissingFinal);
+                };
+                self.close();
+                Some(Output::Completed((!text.trim().is_empty()).then_some(text)))
+            }
+            (_, Event::Completed) => self.fail(Failure::Protocol),
+            (_, Event::Error(why)) => self.fail(why),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl Gate {
+        fn observed(&mut self, run: NonZeroU64, event: Event) -> Option<Output> {
+            self.event(run, event).map(|notice| {
+                assert_eq!(notice.run, run);
+                notice.output
+            })
+        }
+    }
+
+    fn id(n: u64) -> NonZeroU64 {
+        NonZeroU64::new(n).unwrap()
+    }
+
+    fn gate() -> Gate {
+        Gate::start(id(1), "zh-TW").unwrap()
+    }
+
+    #[test]
+    fn ready_and_finish_fence_audio_and_accept_one_explicit_completion() {
+        let mut gate = gate();
+        assert_eq!(gate.language(), "zh-TW");
+        let bytes = [0_u8, 0, 0xff, 0xff];
+        assert_eq!(gate.push_audio(id(1), Pcm16Le::new(&bytes).unwrap()), None);
+        assert_eq!(gate.observed(id(2), Event::Ready), None);
+        assert_eq!(gate.observed(id(1), Event::Ready), Some(Output::Ready));
+        assert_eq!(gate.observed(id(1), Event::Ready), None);
+        assert_eq!(gate.push_audio(id(2), Pcm16Le::new(&bytes).unwrap()), None);
+        assert_eq!(
+            gate.push_audio(id(1), Pcm16Le::new(&bytes).unwrap()),
+            Some(&bytes[..])
+        );
+        assert_eq!(
+            gate.observed(id(1), Event::Interim("測".into())),
+            Some(Output::Interim("測".into()))
+        );
+        assert_eq!(gate.observed(id(1), Event::Final("early".into())), None);
+        assert_eq!(gate.finish(id(1)), Some(Finish::Drain));
+        assert_eq!(gate.finish(id(1)), None);
+        assert_eq!(gate.push_audio(id(1), Pcm16Le::new(&bytes).unwrap()), None);
+        assert_eq!(gate.observed(id(2), Event::Final("other".into())), None);
+        assert_eq!(
+            gate.observed(id(1), Event::Final("測試".into())),
+            Some(Output::Final)
+        );
+        assert_eq!(gate.observed(id(1), Event::Final("測試".into())), None);
+        assert_eq!(gate.observed(id(1), Event::Interim("late".into())), None);
+        assert_eq!(gate.observed(id(2), Event::Completed), None);
+        assert_eq!(
+            gate.observed(id(1), Event::Completed),
+            Some(Output::Completed(Some("測試".into())))
+        );
+        assert_eq!(gate.observed(id(1), Event::Completed), None);
+    }
+
+    #[test]
+    fn cancellation_closes_connecting_recording_and_draining_rounds() {
+        let mut warming = gate();
+        assert_eq!(warming.finish(id(1)), Some(Finish::Abort));
+        assert_eq!(warming.observed(id(1), Event::Ready), None);
+        for drain in [false, true] {
+            let mut gate = gate();
+            gate.observed(id(1), Event::Ready);
+            if drain {
+                assert_eq!(gate.finish(id(1)), Some(Finish::Drain));
+                gate.observed(id(1), Event::Final("withhold".into()));
+            }
+            assert!(gate.cancel(id(1)));
+            for stale in [
+                Event::Ready,
+                Event::Interim("late".into()),
+                Event::Final("late".into()),
+                Event::Completed,
+                Event::Error(Failure::Transport),
+            ] {
+                assert_eq!(gate.observed(id(1), stale), None);
+            }
+            assert_eq!(gate.finish(id(1)), None);
+        }
+    }
+
+    #[test]
+    fn interim_is_not_final_and_transport_loss_cannot_deliver_buffered_text() {
+        let mut partial = gate();
+        partial.observed(id(1), Event::Ready);
+        partial.observed(id(1), Event::Interim("preview".into()));
+        assert_eq!(partial.finish(id(1)), Some(Finish::Drain));
+        assert_eq!(
+            partial.observed(id(1), Event::Completed),
+            Some(Output::Error(Failure::MissingFinal))
+        );
+
+        let mut lost = gate();
+        lost.observed(id(1), Event::Ready);
+        assert_eq!(lost.finish(id(1)), Some(Finish::Drain));
+        lost.observed(id(1), Event::Final("withhold".into()));
+        assert_eq!(
+            lost.observed(id(1), Event::Error(Failure::Transport)),
+            Some(Output::Error(Failure::Transport))
+        );
+        assert_eq!(lost.observed(id(1), Event::Completed), None);
+    }
+
+    #[test]
+    fn rejects_conflicting_round_results_and_accepts_explicit_silence_without_text() {
+        let mut conflict = gate();
+        conflict.observed(id(1), Event::Ready);
+        assert_eq!(conflict.finish(id(1)), Some(Finish::Drain));
+        conflict.observed(id(1), Event::Final("one".into()));
+        assert_eq!(
+            conflict.observed(id(1), Event::Final("two".into())),
+            Some(Output::Error(Failure::Protocol))
+        );
+        assert_eq!(conflict.observed(id(1), Event::Completed), None);
+
+        let mut silent = gate();
+        silent.observed(id(1), Event::Ready);
+        assert_eq!(silent.finish(id(1)), Some(Finish::Drain));
+        silent.observed(id(1), Event::Final(" ".into()));
+        assert_eq!(
+            silent.observed(id(1), Event::Completed),
+            Some(Output::Completed(None))
+        );
+    }
+
+    #[test]
+    fn late_stop_or_cancel_cannot_touch_the_next_round() {
+        let mut next = Gate::start(id(2), "zh-TW").unwrap();
+        assert_eq!(next.finish(id(1)), None);
+        assert!(!next.cancel(id(1)));
+        assert_eq!(next.observed(id(2), Event::Ready), Some(Output::Ready));
+        let pcm = [0, 1];
+        assert_eq!(next.finish(id(1)), None);
+        assert!(!next.cancel(id(1)));
+        assert_eq!(
+            next.push_audio(id(2), Pcm16Le::new(&pcm).unwrap()),
+            Some(&pcm[..])
+        );
+
+        assert_eq!(next.finish(id(2)), Some(Finish::Drain));
+        assert_eq!(
+            next.observed(id(2), Event::Final("current".into())),
+            Some(Output::Final)
+        );
+        assert_eq!(next.finish(id(1)), None);
+        assert!(!next.cancel(id(1)));
+        assert_eq!(
+            next.observed(id(2), Event::Completed),
+            Some(Output::Completed(Some("current".into())))
+        );
+        assert!(!next.cancel(id(2)));
+    }
+
+    #[test]
+    fn bounds_locale_pcm_and_text_and_rejects_early_completed() {
+        for lang in [
+            "",
+            "zh--TW",
+            "x",
+            "en\n",
+            "中文",
+            "en-longer-than-an-allowed-locale-here",
+        ] {
+            assert!(Gate::start(id(1), lang).is_none());
+        }
+        assert!(Pcm16Le::new(&[]).is_none());
+        assert!(Pcm16Le::new(&[0]).is_none());
+        assert!(Pcm16Le::new(&vec![0; MAX_PCM_CHUNK + 2]).is_none());
+        let mut big = gate();
+        big.observed(id(1), Event::Ready);
+        assert_eq!(
+            big.observed(id(1), Event::Interim("x".repeat(MAX_TEXT + 1))),
+            Some(Output::Error(Failure::Protocol))
+        );
+        let mut early = gate();
+        assert_eq!(
+            early.observed(id(1), Event::Completed),
+            Some(Output::Error(Failure::Protocol))
+        );
+    }
+}
