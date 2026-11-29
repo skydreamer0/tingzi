@@ -265,7 +265,7 @@ function setLayout(shape) {
     timers.card = setTimeout(() => capsule.classList.remove('card-opening'), PILL_MS + 60);
   }
   capsule.dataset.layout = shape;
-  streamingPreview.scrollTop = streamingPreview.scrollHeight;
+  if (shape === 'bar' && was !== 'bar') streamingPreview.scrollTop = streamingPreview.scrollHeight;
   render();
   if (shape === 'editor') { loadRecent(); editor.focus(); }
 }
