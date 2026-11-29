@@ -2,6 +2,7 @@
 //! or through a transcription service the user chose and holds a key for.
 
 pub(crate) mod presentation;
+pub(crate) mod controls;
 pub(crate) mod session;
 
 use crate::settings::{Engine, Settings};

@@ -18,6 +18,7 @@ mod live;
 mod panel;
 mod paths;
 mod recognise;
+mod record_gesture;
 mod refine;
 mod replace;
 mod report;
@@ -862,10 +863,8 @@ fn record_key(app: &AppHandle, pressed: bool) {
         toggle(app);
         let started = !was_recording && recording();
         *session.held_since.lock().unwrap() = (started && Settings::load().hold_to_talk).then(Instant::now);
-    } else if let Some(since) = session.held_since.lock().unwrap().take() {
-        if since.elapsed() >= Duration::from_millis(350) && recording() {
-            toggle(app);
-        }
+    } else if record_gesture::release_stops(session.held_since.lock().unwrap().take(), Instant::now()) && recording() {
+        toggle(app);
     }
 }
 
