@@ -10,9 +10,11 @@ use std::num::NonZeroU64;
 
 const MAX_TEXT: usize = 64 * 1024;
 const MAX_PCM_CHUNK: usize = 2 * 16_000 * 2;
+// One second of canonical PCM. Losing the onset must not silently deliver a truncated result.
+const MAX_PREROLL: usize = 16_000 * 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Failure {
+pub enum Failure {
     Transport,
     Protocol,
     MissingFinal,
@@ -29,7 +31,7 @@ pub(super) enum Event {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(super) enum Output {
+pub enum Output {
     Ready,
     Interim(String),
     /// The final is held; no text can leave the gate until Completed.
@@ -45,7 +47,7 @@ pub(super) enum Finish {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(super) struct Notice {
+pub struct Notice {
     pub run: NonZeroU64,
     pub output: Output,
 }
@@ -81,6 +83,7 @@ pub(super) struct Gate {
     language: String,
     phase: Phase,
     final_text: Option<String>,
+    preroll: Vec<u8>,
 }
 
 impl Gate {
@@ -101,6 +104,7 @@ impl Gate {
             language: language.into(),
             phase: Phase::Connecting,
             final_text: None,
+            preroll: Vec::new(),
         })
     }
 
@@ -108,8 +112,31 @@ impl Gate {
         &self.language
     }
 
+    /// Returns true if this chunk was queued before Ready. Other phases/rounds never buffer.
+    pub(super) fn buffer_connecting(
+        &mut self,
+        run: NonZeroU64,
+        pcm: &Pcm16Le<'_>,
+    ) -> Result<bool, Failure> {
+        if run != self.run || self.phase != Phase::Connecting {
+            return Ok(false);
+        }
+        if pcm.as_bytes().len() > MAX_PREROLL - self.preroll.len() {
+            self.close();
+            return Err(Failure::Transport);
+        }
+        self.preroll.extend_from_slice(pcm.as_bytes());
+        Ok(true)
+    }
+
+    pub(super) fn take_preroll(&mut self, run: NonZeroU64) -> Option<Vec<u8>> {
+        (run == self.run && self.phase == Phase::Recording && !self.preroll.is_empty())
+            .then(|| std::mem::take(&mut self.preroll))
+    }
+
     pub(super) fn push_audio<'a>(&self, run: NonZeroU64, pcm: Pcm16Le<'a>) -> Option<&'a [u8]> {
-        (run == self.run && self.phase == Phase::Recording).then(|| pcm.as_bytes())
+        (run == self.run && self.phase == Phase::Recording && self.preroll.is_empty())
+            .then(|| pcm.as_bytes())
     }
 
     /// Admit the active round's finish only after its capture tail was sent.
@@ -143,6 +170,7 @@ impl Gate {
     fn close(&mut self) {
         self.phase = Phase::Closed;
         self.final_text = None;
+        self.preroll = Vec::new();
     }
 
     fn fail(&mut self, why: Failure) -> Option<Output> {
