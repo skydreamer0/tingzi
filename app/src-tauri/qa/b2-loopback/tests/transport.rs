@@ -315,3 +315,26 @@ fn coalesced_ready_then_incomplete_text_does_not_inherit_the_recording_lifetime(
     r.cancel();
     peer.join().unwrap();
 }
+
+#[test]
+fn waiting_for_the_first_word_does_not_drop_an_already_ready_recording() {
+    let (l, p) = listen();
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let peer = thread::spawn(move || {
+        let mut ws = host(l);
+        ready(&mut ws);
+        // A user can wait before speaking. No fragment, pending heartbeat or stop is outstanding.
+        thread::sleep(Duration::from_millis(2250));
+        event(&mut ws, json!({"kind":"interim","round":ID,"text":"hello"}));
+        let _ = seen_rx.recv_timeout(Duration::from_secs(4));
+    });
+    let mut round = setup(p);
+    assert_eq!(round.receive().unwrap().unwrap().output, Output::Ready);
+    let next = round.receive();
+    let _ = seen_tx.send(());
+    peer.join().unwrap();
+    assert_eq!(
+        next.unwrap().unwrap().output,
+        Output::Interim("hello".into())
+    );
+}

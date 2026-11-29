@@ -105,11 +105,15 @@ impl LoopbackRound {
         why
     }
 
+    fn phase_deadline(&self) -> Instant {
+        [self.fragment_end, self.pong_due]
+            .into_iter()
+            .flatten()
+            .fold(self.phase_end, Instant::min)
+    }
+
     fn arm(&mut self) -> Result<(), Failure> {
-        let mut deadline = self.phase_end.min(Instant::now() + IO_WAIT);
-        for bound in [self.fragment_end, self.pong_due].into_iter().flatten() {
-            deadline = deadline.min(bound);
-        }
+        let deadline = self.phase_deadline().min(Instant::now() + IO_WAIT);
         let io = self.socket.as_mut().ok_or(Failure::Transport)?.get_mut();
         io.deadline = deadline;
         if io.remaining().is_err() {
@@ -210,16 +214,26 @@ impl LoopbackRound {
     /// Read one frame. Control frames, other rounds and duplicates cannot deliver text.
     /// EOF/timeout is an error even after a Final; only a matching explicit Completed can release it.
     pub fn receive(&mut self) -> Result<Option<Notice>, Failure> {
-        match self.read_one(false)? {
-            Poll::Ready(value) => Ok(value),
-            Poll::Pending => Err(self.fail(Failure::Transport)),
+        // Silence while Recording is not a failed I/O operation. Poll any buffered frame
+        // first, then sleep on the same OS waker until new data, cancellation or a real
+        // Ready/fragment/heartbeat/finalization deadline. No polling timer or extra thread.
+        loop {
+            if let Poll::Ready(value) = self.poll()? {
+                return Ok(value);
+            }
+            let deadline = self.phase_deadline();
+            let io = self.socket.as_mut().ok_or(Failure::Transport)?.get_mut();
+            io.deadline = deadline;
+            if io.wait().is_err() {
+                return Err(self.fail(Failure::Transport));
+            }
         }
     }
 
     /// Nonblocking when there are no frames; one owner may interleave audio, polling and stop.
     /// Pending is not an error and never discards a partially received message.
     pub fn poll(&mut self) -> Result<Poll<Option<Notice>>, Failure> {
-        self.read_one(true)
+        self.read_one()
     }
 
     // Server control frames are unmasked and never fragmented (2-byte RFC6455 header + payload).
@@ -236,12 +250,12 @@ impl LoopbackRound {
         }
     }
 
-    fn read_one(&mut self, polling: bool) -> Result<Poll<Option<Notice>>, Failure> {
+    fn read_one(&mut self) -> Result<Poll<Option<Notice>>, Failure> {
         self.arm()?;
         let socket = self.socket.as_mut().unwrap();
         let before = socket.get_ref().bytes;
         let start = Instant::now();
-        socket.get_mut().polling(polling);
+        socket.get_mut().polling(true);
         let result = socket.read();
         let received_bytes = socket.get_ref().bytes - before;
         self.unaccounted_bytes = self.unaccounted_bytes.saturating_add(received_bytes);
@@ -251,7 +265,7 @@ impl LoopbackRound {
         }
         let msg = match result {
             Err(tungstenite::Error::Io(ref err))
-                if polling && err.kind() == std::io::ErrorKind::WouldBlock =>
+                if err.kind() == std::io::ErrorKind::WouldBlock =>
             {
                 if received_bytes > 0 {
                     self.fragment_end.get_or_insert(start + IO_WAIT);

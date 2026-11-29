@@ -148,13 +148,18 @@ impl ClockedIo {
             match try_io(&mut self.tcp) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock && !self.polling => {
-                    let left = self.remaining()?;
-                    match self.poller.poll(&mut self.events, Some(left)) {
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                        r => r?,
-                    }
+                    self.wait()?;
                 }
                 other => return other,
+            }
+        }
+    }
+    pub(crate) fn wait(&mut self) -> io::Result<()> {
+        loop {
+            let left = self.remaining()?;
+            match self.poller.poll(&mut self.events, Some(left)) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => return result,
             }
         }
     }
