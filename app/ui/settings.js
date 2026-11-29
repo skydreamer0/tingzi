@@ -174,7 +174,7 @@ function collect(engineFromPage) {
 
 // Recognition engine
 const engineNotes = {
-  claude: () => '在專用 Claude Code 視窗按住空白鍵說話，放開後按 Ctrl+G 把未送出的草稿帶回聽字。不用按 Enter。',
+  claude: () => '', // The unavailable reason is shown once, below the engine buttons.
   local: () => local.ready ? '在這台電腦辨識，錄音不會離開電腦。' : '這台電腦還沒有模型，請在下面下載一個；下載後錄音不會離開電腦。',
   api: () => '錄音會傳到你填的服務，費用依該服務計算；網址是 localhost 時錄音留在這台電腦。',
   codex: () => '錄音會經第三方的 codex-asr 傳到 ChatGPT，需要這台電腦上有效的 Codex 登入。',
@@ -191,7 +191,9 @@ function renderEngineChoice() {
   }
   byId('claude-reason').textContent = panel.claude_problem || '';
   byId('claude-reason').hidden = !panel.claude_problem;
-  byId('engine-current').textContent = '使用中：' + engineNames[active] + (busy ? '（錄音或辨識中，暫停切換）' : '');
+  byId('engine-current').textContent = active === 'claude' && panel.claude_problem
+    ? '已儲存：' + engineNames[active] + '（尚未可用）'
+    : '使用中：' + engineNames[active] + (busy ? '（錄音或辨識中，暫停切換）' : '');
 }
 listen('voice', ({ payload: { state } }) => {
   voiceBusy = state === 'working' || state === 'recording';
