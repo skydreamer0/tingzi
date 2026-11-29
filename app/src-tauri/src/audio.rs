@@ -904,20 +904,66 @@ mod tests {
         }
     }
 
+    struct TestMicrophone(Sender<()>);
+
+    impl Drop for TestMicrophone {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    #[test]
+    fn finishing_a_short_capture_releases_the_microphone_before_draining_its_tail() {
+        let (closed, released) = mpsc::channel();
+        let (tail_seen, tail) = mpsc::channel();
+        let (complete, completion) = mpsc::channel();
+        let recorder = Recorder::start_capture(
+            move || Ok((test_input(TestMicrophone(closed), Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None)),
+            false,
+            Some((1, Box::new(move |event, _| {
+                if let SegmentEvent::Ready(segment) = event {
+                    tail_seen.send(segment).unwrap();
+                    completion.recv_timeout(Duration::from_secs(2)).unwrap();
+                }
+            }))),
+            || {},
+        ).unwrap();
+
+        assert_eq!(released.try_recv(), Err(mpsc::TryRecvError::Empty));
+        let finished = thread::spawn(move || recorder.finish());
+        let segment = tail.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!((segment.recording_id, segment.sequence, segment.end), (1, 1, 4000));
+        assert_eq!(released.try_recv(), Ok(()), "capture must be closed while the tail is still pending");
+        complete.send(()).unwrap();
+        assert!(finished.join().unwrap().unwrap().wav.is_ok());
+        assert!(tail.try_recv().is_err(), "the final segment must not be repeated");
+    }
+
+    #[test]
+    fn cancelling_a_short_capture_releases_the_microphone_without_draining() {
+        let (closed, released) = mpsc::channel();
+        let (notice, notified) = mpsc::channel();
+        let recorder = Recorder::start_capture(
+            move || Ok((test_input(TestMicrophone(closed), Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None)),
+            false,
+            Some((1, Box::new(move |event, _| { let _ = notice.send(event); }))),
+            || {},
+        ).unwrap();
+
+        assert_eq!(released.try_recv(), Err(mpsc::TryRecvError::Empty));
+        drop(recorder);
+        assert_eq!(released.recv_timeout(Duration::from_secs(2)), Ok(()));
+        assert!(matches!(notified.recv_timeout(Duration::from_secs(2)), Err(mpsc::RecvTimeoutError::Disconnected)));
+    }
+
     #[test]
     fn stream_failure_closes_capture_before_requesting_recognition() {
-        struct Stream(Sender<()>);
-        impl Drop for Stream {
-            fn drop(&mut self) {
-                self.0.send(()).unwrap();
-            }
-        }
         let (closed, stream_closed) = mpsc::channel();
         let (notify, notified) = mpsc::channel();
         let speech = vec![0.25; 4000];
         let opened_samples = Arc::new(Mutex::new(speech.clone()));
         let recorder = Recorder::start_capture(
-            move || Ok((test_input(Stream(closed), opened_samples, 16_000), None)),
+            move || Ok((test_input(TestMicrophone(closed), opened_samples, 16_000), None)),
             false,
             None,
             move || {
