@@ -188,6 +188,14 @@ impl Outcome {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum ConfirmedWrite {
+    Inserted,
+    Refused,
+    Unknown,
+}
+
 /// The clipboard, the keyboard and the target window, behind a seam so delivery can be tested.
 pub trait Desk {
     /// Waits until the recording shortcut is released, or `cancelled` turns true.
@@ -199,8 +207,8 @@ pub trait Desk {
     fn still_there(&mut self) -> bool;
     /// Writes straight into a standard text box, without the clipboard. False when the field is not one.
     fn write_directly(&mut self, text: &str) -> bool;
-    /// False when a known native field may silently truncate this B2 final. No field content is read.
-    fn may_accept_final(&mut self, _text: &str) -> bool { true }
+    /// Native B2 delivery. Once claimed, refusal or uncertain delivery never falls through to paste.
+    fn write_confirmed(&mut self, _text: &str, _cancelled: &dyn Fn() -> bool) -> Option<ConfirmedWrite> { None }
     fn paste(&mut self) -> bool;
     /// Whether a modifier key is down, as the recording shortcut is while it is held to talk.
     fn held(&mut self) -> bool;
@@ -272,20 +280,23 @@ fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn
     let may_write = || !generation_bound || !cancelled();
     let initially_aimed = !generation_bound || mode != Mode::Insert || desk.still_there();
     if !may_write() { return Outcome::cancelled(); }
-    if generation_bound && mode == Mode::Insert && initially_aimed {
-        let allowed = desk.may_accept_final(text);
-        if cancelled() { return Outcome::cancelled(); }
-        if !allowed {
-            return Outcome { copied: false, inserted: false, cancelled: false, expand: true, message: "欄位可能截斷文字，全文已保留在預覽" };
+    if generation_bound && mode == Mode::Insert {
+        if !initially_aimed {
+            return Outcome { copied: false, inserted: false, cancelled: false, expand: true, message: "輸入位置已變更，結果保留在預覽" };
         }
+        if let Some(native) = desk.write_confirmed(text, cancelled) {
+            return match native {
+                ConfirmedWrite::Inserted => Outcome { copied: false, inserted: true, cancelled: false, expand: false, message: "已輸入文字" },
+                ConfirmedWrite::Refused if cancelled() => Outcome::cancelled(),
+                ConfirmedWrite::Refused => Outcome { copied: false, inserted: false, cancelled: false, expand: true, message: "無法確認欄位可安全寫入，結果保留在預覽" },
+                ConfirmedWrite::Unknown => Outcome { copied: false, inserted: false, cancelled: false, expand: true, message: "無法確認已完整輸入，請先檢查欄位；不會自動重送" },
+            };
+        }
+        if cancelled() { return Outcome::cancelled(); }
     }
     let copied = desk.copy(text);
     let mut inserted = false;
     if mode == Mode::Insert && initially_aimed && !cancelled() && desk.still_there() && may_write() {
-        // Focus/capacity could have changed while copying. Never follow a rejected check with paste.
-        if generation_bound && (!desk.may_accept_final(text) || cancelled()) {
-            return Outcome { copied, inserted: false, cancelled: cancelled(), expand: true, message: "未寫入欄位，全文已保留在預覽" };
-        }
         inserted = desk.write_directly(text)
             || (copied && desk.clipboard_holds(text) && !cancelled() && desk.still_there() && may_write() && desk.paste());
     }
@@ -381,8 +392,14 @@ impl Desk for Desktop {
         now.window == self.target.window && now.process == self.target.process && (self.target.focus == 0 || now.focus == self.target.focus)
     }
 
-    fn may_accept_final(&mut self, text: &str) -> bool {
-        crate::sys::may_accept_final(&self.target, text)
+    #[cfg(windows)]
+    fn write_confirmed(&mut self, text: &str, cancelled: &dyn Fn() -> bool) -> Option<ConfirmedWrite> {
+        let target = self.target;
+        crate::sys::write_confirmed_edit(&target, text, &|| {
+            let current = Spot::current();
+            !cancelled() && !(self.watched && left_target()) && current.window == target.window
+                && current.process == target.process && current.focus == target.focus
+        })
     }
 
     fn write_directly(&mut self, text: &str) -> bool {
@@ -416,6 +433,7 @@ mod tests {
         there_asked: u32,
         text_box: bool,
         written: Option<String>,
+        confirmed_write: Option<ConfirmedWrite>,
         pastes: u32,
         waits: u32,
         cancel_on_wait: Option<std::rc::Rc<Cell<bool>>>,
@@ -457,6 +475,9 @@ mod tests {
             }
             self.text_box
         }
+        fn write_confirmed(&mut self, _: &str, _: &dyn Fn() -> bool) -> Option<ConfirmedWrite> {
+            self.confirmed_write
+        }
         fn paste(&mut self) -> bool {
             self.pastes += 1;
             true
@@ -483,7 +504,7 @@ mod tests {
         let mut view = Preview::default();
         for (active, focused, text_box, cancel_on_probe, inserted, copied, cancelled) in [
             (3, true, true, None, true, true, false),
-            (3, false, true, None, false, true, false),
+            (3, false, true, None, false, false, false),
             (4, true, true, None, false, false, true),
             // First focus query precedes the clipboard write. Later queries come after it.
             (3, true, true, Some(1), false, false, true),
@@ -503,6 +524,18 @@ mod tests {
             assert_eq!(desk.written.as_deref(), inserted.then_some("原欄位"));
             assert_eq!(desk.pastes, 0);
             assert!(project(&mut view, finished()).1.is_none());
+        }
+    }
+
+    #[test]
+    fn claimed_native_write_never_copies_or_retries_even_when_uncertain() {
+        for native in [ConfirmedWrite::Inserted, ConfirmedWrite::Refused, ConfirmedWrite::Unknown] {
+            let mut desk = Fake { confirmed_write: Some(native), text_box: true, ..Default::default() };
+            let result = deliver_inner("繁中 API 🙂", Mode::Insert, &mut desk, &never, true);
+            assert_eq!(result.inserted, native == ConfirmedWrite::Inserted);
+            assert_eq!(result.expand, native != ConfirmedWrite::Inserted);
+            assert!(!result.copied && !result.cancelled && desk.copies.is_empty());
+            assert_eq!((desk.pastes, desk.written), (0, None));
         }
     }
 

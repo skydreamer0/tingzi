@@ -102,7 +102,6 @@ pub fn spot() -> Spot {
 }
 
 /// This Win32 edit control limitation does not apply to the macOS pasteboard route.
-pub fn may_accept_final(_spot: &Spot, _text: &str) -> bool { true }
 
 /// macOS has no text box that can be written to from outside; text always goes through the pasteboard.
 pub fn write_to_text_box(_spot: &Spot, _text: &str) -> bool {
