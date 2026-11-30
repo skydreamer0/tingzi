@@ -93,11 +93,27 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
         language: &str,
         open_capture: impl FnOnce() -> Result<(C, Drain), Failure>,
     ) -> Result<NonZeroU64, StartError> {
+        let id = self.ui.next_id().ok_or(StartError::Busy)?;
+        self.begin_at(id, provider, target, held_since, language, open_capture)
+    }
+
+    /// Native callers supply the app-wide generation mirrored by the focus/delivery fence.
+    pub(crate) fn begin_at<P: Provider<Round = R>>(
+        &mut self,
+        id: NonZeroU64,
+        provider: Option<&P>,
+        target: T,
+        held_since: Option<Instant>,
+        language: &str,
+        open_capture: impl FnOnce() -> Result<(C, Drain), Failure>,
+    ) -> Result<NonZeroU64, StartError> {
         if self.live.is_some() {
             return Err(StartError::Busy);
         }
         let provider = provider.ok_or(StartError::Unavailable)?;
-        let id = self.ui.begin(target, held_since).ok_or(StartError::Busy)?;
+        self.ui
+            .begin_at(id, target, held_since)
+            .ok_or(StartError::Busy)?;
         provider.preflight(language).map_err(|why| {
             self.ui.fail(id, why);
             StartError::Failed(why)

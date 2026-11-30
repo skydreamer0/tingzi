@@ -44,10 +44,24 @@ impl<T> Default for Controls<T> {
 impl<T> Controls<T> {
     /// Store the place the first press came from, never derive it from a later focus event.
     pub fn begin(&mut self, target: T, held_since: Option<Instant>) -> Option<NonZeroU64> {
-        if self.target.is_some() {
+        self.begin_at(self.next_id()?, target, held_since)
+    }
+
+    pub(super) fn next_id(&self) -> Option<NonZeroU64> {
+        NonZeroU64::new(self.last_id.checked_add(1)?)
+    }
+
+    /// Native delivery rechecks the app-wide generation, not a B2-only press counter.
+    /// Other engines may use intervening IDs. Never resurrect an earlier recording.
+    pub(super) fn begin_at(
+        &mut self,
+        id: NonZeroU64,
+        target: T,
+        held_since: Option<Instant>,
+    ) -> Option<NonZeroU64> {
+        if self.target.is_some() || id.get() <= self.last_id {
             return None;
         }
-        let id = NonZeroU64::new(self.last_id.checked_add(1)?)?;
         self.last_id = id.get();
         self.target = Some((id, target));
         self.held_since = held_since;
@@ -133,6 +147,26 @@ mod tests {
     use std::time::Duration;
     fn event(id: NonZeroU64, output: Output) -> Notice {
         Notice { run: id, output }
+    }
+
+    #[test]
+    fn desktop_generation_survives_switching_engines_and_binds_the_exact_final() {
+        let mut ui = Controls::default();
+        let first = NonZeroU64::new(42).unwrap(); // Other engines consumed 1..=41.
+        assert_eq!(ui.begin_at(first, "original field", None), Some(first));
+        ui.observe(event(first, Output::Ready));
+        ui.stop(first);
+        let (target, delivery) = ui
+            .observe(event(first, Output::Completed(Some("同輪".into()))))
+            .unwrap();
+        assert_eq!((target, delivery.round), ("original field", first));
+        assert!(ui.begin_at(first, "later field", None).is_none());
+        let second = NonZeroU64::new(48).unwrap(); // Intervening non-B2 recordings.
+        assert_eq!(ui.begin_at(second, "later field", None), Some(second));
+        assert!(ui
+            .observe(event(first, Output::Completed(Some("late".into()))))
+            .is_none());
+        assert_eq!(ui.active(), Some(second));
     }
 
     #[test]
