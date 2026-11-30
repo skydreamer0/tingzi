@@ -9,6 +9,24 @@ use super::pcm::{mono_frames, s16le, Grid, TARGET_RATE};
 #[path = "b2/source.rs"]
 pub(crate) mod source;
 
+/// For interleaved B2 audio, silence invalid channels before averaging, without
+/// removing their positions or changing the gain of healthy channels.
+fn normalized_mono_frames(
+    frames: impl IntoIterator<Item = f32>,
+    channels: usize,
+) -> impl Iterator<Item = f32> {
+    mono_frames(
+        frames.into_iter().map(|sample| {
+            if sample.is_finite() {
+                sample.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        }),
+        channels,
+    )
+}
+
 const PACKET_BYTES: usize = 320 * 2; // 20 ms at 16 kHz, 16-bit, mono.
 const INPUT_BLOCK: usize = 512;
 // Same upper duration as ordinary capture. The adapter refuses excess instead of clipping silently.
@@ -83,7 +101,7 @@ impl B2Audio {
         self.bind_channels(channels, frames.is_empty())?;
         let channels = usize::from(channels);
         self.push(
-            mono_frames(frames.iter().copied(), channels),
+            normalized_mono_frames(frames.iter().copied(), channels),
             frames.len() / channels,
             emit,
         )

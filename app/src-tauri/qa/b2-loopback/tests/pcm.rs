@@ -271,3 +271,25 @@ fn same_round_rejects_a_changed_channel_layout_even_when_the_block_is_aligned() 
     assert_eq!(adapter.finish(submit), Err(Error::Closed));
     assert!(packets.is_empty());
 }
+
+#[test]
+fn direct_interleaved_uses_the_same_corrupt_channel_policy_as_native_handoff() {
+    let mut adapter = B2Audio::new(16_000).unwrap();
+    let mut output = Vec::new();
+    let mut emit = |pcm: &[u8]| {
+        output.extend_from_slice(pcm);
+        Ok::<_, ()>(())
+    };
+    let stereo = [
+        0.5,
+        f32::NAN,
+        f32::NEG_INFINITY,
+        -0.5,
+        f32::MAX,
+        f32::MAX,
+    ];
+    adapter.push_interleaved(&stereo[..2], 2, &mut emit).unwrap();
+    adapter.push_interleaved(&stereo[2..], 2, &mut emit).unwrap();
+    adapter.finish(emit).unwrap();
+    assert_eq!(output, [8191i16, -8191, 32767].map(i16::to_le_bytes).concat());
+}
