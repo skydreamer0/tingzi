@@ -1,5 +1,38 @@
 # 邊講邊出字
 
+| 路線 | 目前的程式路徑與狀態 |
+| --- | --- |
+| Codex | 沿既有切句流程逐段辨識 WAV，可依設定逐句打字。下方「Codex 逐句辨識」描述此路線。 |
+| Claude B2 | [#99](https://github.com/skydreamer0/tingzi/pull/99) 的候選版接上產品錄音、串流及定稿流程，但未登錄正式 Provider，**不會啟動 Claude 辨識**。 |
+| B2 Lab | [#101](https://github.com/skydreamer0/tingzi/pull/101) 的獨立實驗工具，共用部分定稿規則。固定測試文字或本機 WebSocket 結果都不代表 Claude 回應。 |
+
+## Claude B2：產品呼叫與 Provider 擴充
+
+```text
+全域快捷鍵 / 浮窗按鈕 / 系統匣
+  → main::record_key / toggle → claude_live::start → claude::prepare
+      無可用 Provider：顯示原因，未取得輸入目標、未開麥克風或連線
+      通過資格檢查：保留當前應用程式錄音編號與原欄位
+        → 專用執行緒 Admitted::run → Coordinator::begin_native / tick
+        → CPAL（WASAPI / CoreAudio）→ 有界 Feed/Drain → 16 kHz 單聲道 PCM16LE
+        → Adapter ↔ Provider Transport（一輪一連線，核對服務工作階段）
+          暫定稿 / 已確認分段 → Controls / Preview → Tauri voice-preview
+          停錄 → 釋放輸入裝置、沖尾 → end_audio → Final → Completed
+          → ConfirmedText::deliver（再次核對錄音編號、焦點與原欄位）
+```
+
+入口在 [main.rs](../../app/src-tauri/src/main.rs) 與 [claude_live.rs](../../app/src-tauri/src/claude_live.rs)。設定頁、匯入、語音改寫及 `--transcribe --claude` 都用同一資格來源；目前 B2 只預留即時口述，即使未來有 Provider 也不自動開啟 WAV 或語音改寫。本輪取消後，晚到的浮窗或定稿不得復活；未能證明原欄位可安全寫入時，保留完整預覽，不自動重送。B2 的暫定稿與分段稿只顯示，不插字、不送 AI 潤稿，也不改變其他引擎的流程。
+
+| 擴充點 | Provider 必須履行的契約 |
+| --- | --- |
+| 登錄與選項 | [`claude.rs`](../../app/src-tauri/src/recognise/claude.rs) 的 `registered()` 目前為空。取得適用於聽字的介面及授權契約後，由正式程式登錄實作 `Approved` 的 Provider。既存 CLI 登入、本機測試工具、已儲存的引擎選項都不能充作登錄。 `readiness()` 只做本機資格檢查；`Capabilities` 分開宣告支援的語言、自動辨識與詞彙數量／UTF-8 位元組上限。不接受的選項在錄音前報錯，不暗中改語言或送出詞彙。 |
+| 音訊與期限 | [`native_coordinator.rs`](../../app/src-tauri/src/recognise/native_coordinator.rs) 把 [CPAL 串流擁有者](../../app/src-tauri/src/audio/b2/native.rs) 接上 Coordinator；[`source.rs`](../../app/src-tauri/src/audio/b2/source.rs) 的原生佇列約 250 ms，[Gate](../../app/src-tauri/src/recognise/session.rs) 的 Ready 前 PCM 上限 1 秒。Provider `open` 和傳輸必須遵守取消及期限，不能堵住收音。現有候選開始至 Ready 最多 2 秒，停錄後等原生尾段最多 2 秒，停錄至同輪定稿最多 10 秒。空收音、溢位或裝置中斷不能當成正常結尾。 |
+| 事件與關閉 | [`Transport`](../../app/src-tauri/src/recognise/adapter.rs) 負責把服務事件轉成 `Ready`、`Interim`、由 1 起算的 `Segment`、整輪 `Final`、`Completed` 或 `Error`；使用經核對的服務工作階段與本機錄音編號配對，不拿任何到達的事件套用到當前輪次。`poll()` 的 `Pending` 表示暫無可讀資料，`Ready(None)` 表示沒有應用層事件；正常定稿前的斷線、EOF 或對端 Close 應回報傳輸失敗。尾段送完才可 `end_audio`。只有同輪 `Final` 加明確 `Completed` 能交付一次；空白定稿不交付，逾時、錯輪、EOF 或 WebSocket Close 均不能替代。正常關閉交握在交付後獨立完成，不能拖住結果或再交付。 |
+
+驗收以固定版本分開記錄：`cargo test --locked --manifest-path app/src-tauri/Cargo.toml` 是產品回歸；`cargo test --locked --all-targets --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml` 是本機串流與定稿契約。兩者都不證明 Claude 後端有接通，也不等於原生欄位的實機驗收。服務核可後，才用固定非敏感音訊驗證授權、音訊上行、即時稿與同一輪定稿，再分開補做實機輸入。
+
+## Codex 逐句辨識
+
 使用者錄音時，每次停頓後，剛說完的句子會經 Codex 辨識。符合下節「逐句打字」條件時，句子辨識好就打進錄音開始時游標所在的欄位；不符合時，句子先顯示在浮條，停止錄音後才把全文送出一次。這裡的「一句」指兩個切點之間的語音，語意上可能還沒說完。
 
 ## 逐句打字
@@ -63,7 +96,9 @@ Rust 在一般口述開始時記下引擎與開關，本次錄音沿用這份設
 
 取消與停止送出是兩個操作。取消錄音、等待辨識或整段重辨時，Rust 立即使本次錄音識別碼失效，關閉切句器、清空待送片段並收回預覽。取消後不啟動整段重辨。現有 Codex 呼叫會阻塞，已送出的音訊無法收回；在請求返回或逾時前仍占用請求名額，晚到的結果一律丟棄。取消後可以開始新錄音；舊回應不得更新新浮條、貼字或留下學習紀錄。
 
-## 建議的 PR 切分與驗收
+## Codex 的歷史 PR 切分與回歸清單
+
+以下保留最初 Codex 改動的拆分與驗收條件，並非目前工單狀態，也不適用 Claude B2。
 
 **PR1　錄音片段、中途事件、浮條與開關。** 先完成本機切句、設定相容與 Rust 狀態事件。用測試替身送出延遲的句子驗證浮條。正式使用時仍走原本的整段辨識，開關標明準備中並保持停用，直到 PR2 接上服務。
 

@@ -1,7 +1,6 @@
 //! A bounded, single-source handoff. Neither side opens a microphone or a transport.
 
-use super::super::pcm::mono_frames;
-use super::{B2Audio, Error as PcmError};
+use super::{normalized_mono_frames, B2Audio, Error as PcmError};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::{
     atomic::{AtomicU8, Ordering::SeqCst},
@@ -173,17 +172,8 @@ impl Feed {
             return;
         };
         // Publish the whole callback at once: no wait, padding, or delayed partial block.
-        chunk.fill_from_iter(mono_frames(
-            input.iter().copied().map(|value| {
-                // Remove invalid channels before downmixing: one corrupt channel must
-                // not zero a good channel or overflow the sum for the whole frame.
-                let sample = normalize(value);
-                if sample.is_finite() {
-                    sample.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                }
-            }),
+        chunk.fill_from_iter(normalized_mono_frames(
+            input.iter().copied().map(normalize),
             self.channels,
         ));
     }
