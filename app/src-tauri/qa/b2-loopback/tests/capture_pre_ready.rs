@@ -1,100 +1,172 @@
-//! Join the real callback handoff and PCM worker to the existing local socket
-//! before Ready. The schedule is measured in generated frames, not wall time.
-//! No microphone, external service, or speech detection is exercised.
+//! Exercise release/deadline/backpressure during the existing real local WebSocket upgrade.
+//! These tests do not record a microphone or make external service requests.
 
-#[path = "../../../src/audio/b2.rs"]
-mod b2;
-#[allow(dead_code)]
-#[path = "../../../src/audio/pcm.rs"]
-mod pcm;
-
-use b2::source::{handoff, Step};
 use serde_json::{json, Value};
-use std::net::{Ipv4Addr, TcpListener};
-use std::num::NonZeroU64;
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
-use tingzi_b2_loopback::{LoopbackRound, Output};
+use std::{
+    net::{Ipv4Addr, TcpListener},
+    num::NonZeroU64,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use tingzi_b2_loopback::{Failure, LocalOpenSlot, LoopbackRound, Output};
 use tungstenite::{accept, Message};
 
 #[test]
-fn delayed_ready_keeps_the_entire_onset_and_a_short_release_tail() {
-    const RATE: u32 = 48_000;
-    const BLOCK: usize = 480;
-    const PRE_READY: usize = 75 * BLOCK; // 750 ms; more than the raw ring, less than the PCM gate.
-    const TAIL: usize = 99;
-    let source: Vec<_> = (0..PRE_READY + TAIL)
-        .flat_map(|i| {
-            // Keep both quiet and energetic sections. Neither is an endpoint.
-            let sample = if i < 15 * BLOCK {
-                0.0
-            } else if i < 55 * BLOCK {
-                ((i % 197) as f32 - 98.0) / 256.0
-            } else {
-                ((i % 37) as f32 - 18.0) / 8192.0
-            };
-            [sample, sample * 0.5]
-        })
-        .collect();
-    let mono: Vec<_> = pcm::mono_frames(source.iter().copied(), 2).collect();
-    let expected: Vec<_> = pcm::resample_span(&mono, RATE, 0, 0..mono.len())
-        .into_iter()
-        .flat_map(pcm::s16le)
-        .collect();
-    assert_eq!(expected.len(), 24_066);
-    assert!(expected[..2_000].iter().all(|&b| b == 0));
-
-    let listening = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let port = listening.local_addr().unwrap().port();
-    let (allow_ready, pre_ready_done) = mpsc::sync_channel(1);
+fn opening_backpressure_aborts_and_cannot_activate_next_round() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (accepted, tcp_open) = mpsc::sync_channel(1);
     let peer = thread::spawn(move || {
-        let (tcp, _) = listening.accept().unwrap();
-        tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        let mut ws = accept(tcp).unwrap();
-        let open: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
-        assert_eq!(open, json!({"kind":"open","round":1,"language":"zh-TW"}));
-        pre_ready_done.recv_timeout(Duration::from_secs(3)).unwrap();
-        ws.send(Message::text(json!({"kind":"ready","round":1}).to_string()))
-            .unwrap();
-        let mut received = Vec::with_capacity(expected.len());
-        let mut sizes = Vec::new();
-        loop {
-            match ws.read().unwrap() {
-                Message::Binary(pcm) => {
-                    sizes.push(pcm.len());
-                    received.extend_from_slice(&pcm);
-                    assert!(received.len() <= expected.len());
-                }
-                Message::Text(control) => {
-                    let stop: Value = serde_json::from_str(&control).unwrap();
-                    assert_eq!(stop, json!({"kind":"stop","round":1}));
-                    break;
-                }
-                other => panic!("unexpected frame: {other:?}"),
-            }
-        }
-        assert_eq!(received, expected);
-        assert_eq!(sizes.last(), Some(&386), "final short PCM packet");
+        use std::io::Read;
+        let (mut tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        read_upgrade(&mut tcp);
+        accepted.send(()).unwrap();
+        let mut extra = Vec::new();
+        tcp.read_to_end(&mut extra).unwrap();
+        assert!(extra.is_empty(), "no PCM or Stop before the upgrade");
     });
+    let slot = LocalOpenSlot::default();
+    let mut first = LoopbackRound::begin_connect(
+        port,
+        NonZeroU64::MIN,
+        "en",
+        slot.clone(),
+        Instant::now() + Duration::from_secs(2),
+    )
+    .unwrap();
+    tcp_open.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(LoopbackRound::begin_connect(
+        port,
+        NonZeroU64::new(2).unwrap(),
+        "en",
+        slot.clone(),
+        Instant::now() + Duration::from_secs(2)
+    )
+    .is_err());
+    first.audio(&[0; 32_000]).unwrap();
+    assert_eq!(first.audio(&[0, 0]), Err(Failure::Transport));
+    assert!(first.poll().is_err());
+    peer.join().unwrap();
 
-    let mut round = LoopbackRound::connect(port, NonZeroU64::MIN, "zh-TW").unwrap();
-    let (mut feed, mut drain, control) = handoff(RATE, 2).unwrap();
-    for block in source[..PRE_READY * 2].chunks_exact(BLOCK * 2) {
-        feed.callback(block, |x| x);
+    // Once the cancelled real opener exits, the slot may be reused. No old audio
+    // or prior successful upgrade transfers to the new round.
+    let next_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let next_port = next_listener.local_addr().unwrap().port();
+    let next = thread::spawn(move || {
+        let (tcp, _) = next_listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut ws = accept(tcp).unwrap();
         assert_eq!(
-            drain.step(|pcm| round.audio(pcm)),
-            Ok(Step::Consumed(BLOCK))
+            serde_json::from_str::<Value>(ws.read().unwrap().to_text().unwrap()).unwrap(),
+            json!({"kind":"open","round":2,"language":"en"})
         );
+        ws.send(Message::text(json!({"kind":"ready","round":2}).to_string()))
+            .unwrap();
+        assert!(!matches!(
+            ws.read(),
+            Ok(Message::Binary(_) | Message::Text(_))
+        ));
+    });
+    let start = Instant::now();
+    let mut resumed = loop {
+        if let Ok(round) = LoopbackRound::begin_connect(
+            next_port,
+            NonZeroU64::new(2).unwrap(),
+            "en",
+            slot.clone(),
+            Instant::now() + Duration::from_secs(2),
+        ) {
+            break round;
+        }
+        assert!(start.elapsed() < Duration::from_secs(1));
+        thread::yield_now();
+    };
+    assert_eq!(resumed.receive().unwrap().unwrap().output, Output::Ready);
+    resumed.cancel();
+    next.join().unwrap();
+}
+
+fn read_upgrade(tcp: &mut std::net::TcpStream) {
+    use std::io::Read;
+    let mut headers = Vec::new();
+    let mut byte = [0];
+    while !headers.ends_with(b"\r\n\r\n") {
+        assert!(headers.len() < 4096);
+        tcp.read_exact(&mut byte).unwrap();
+        headers.push(byte[0]);
     }
-    allow_ready.send(()).unwrap();
-    assert_eq!(round.receive().unwrap().unwrap().output, Output::Ready);
-    feed.callback(&source[PRE_READY * 2..], |x| x);
-    control.request_stop();
-    assert_eq!(drain.step(|pcm| round.audio(pcm)), Ok(Step::Consumed(TAIL)));
-    assert_eq!(drain.step(|pcm| round.audio(pcm)), Ok(Step::Waiting));
-    drop(feed);
-    assert_eq!(drain.step(|pcm| round.audio(pcm)), Ok(Step::Finished));
-    round.stop().unwrap();
+    assert!(headers.starts_with(b"GET "));
+}
+
+#[test]
+fn pending_handshake_cleans_up_at_cancellation_or_absolute_deadline() {
+    use std::io::Read;
+    for cancel in [true, false] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (accepted, tcp_open) = mpsc::sync_channel(1);
+        let peer = thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            read_upgrade(&mut tcp);
+            accepted.send(()).unwrap();
+            assert_eq!(tcp.read(&mut [0]).unwrap(), 0);
+        });
+        let timeout = if cancel {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(500)
+        };
+        let slot = LocalOpenSlot::default();
+        let id = NonZeroU64::MIN;
+        let mut round =
+            LoopbackRound::begin_connect(port, id, "en", slot, Instant::now() + timeout).unwrap();
+        tcp_open.recv_timeout(Duration::from_secs(2)).unwrap();
+        round.audio(&[0; 640]).unwrap();
+        if cancel {
+            round.cancel();
+        }
+        assert_eq!(round.receive(), Err(Failure::Transport));
+        peer.join().unwrap();
+    }
+}
+
+#[test]
+fn cancelling_unpublished_upgrade_result_closes_that_wire_without_reading_ready() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (upgraded, local_open) = mpsc::sync_channel(1);
+    let peer = thread::spawn(move || {
+        let (tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut wire = accept(tcp).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(wire.read().unwrap().to_text().unwrap()).unwrap(),
+            json!({"kind":"open","round":1,"language":"en"})
+        );
+        wire.send(Message::text(json!({"kind":"ready","round":1}).to_string()))
+            .unwrap();
+        upgraded.send(()).unwrap();
+        assert!(!matches!(
+            wire.read(),
+            Ok(Message::Binary(_) | Message::Text(_))
+        ));
+    });
+    let mut round = LoopbackRound::begin_connect(
+        port,
+        NonZeroU64::MIN,
+        "en",
+        LocalOpenSlot::default(),
+        Instant::now() + Duration::from_secs(2),
+    )
+    .unwrap();
+    round.audio(&[0; 640]).unwrap();
+    local_open.recv_timeout(Duration::from_secs(2)).unwrap();
+    // The handshake finished, but the capture owner hasn't taken the helper's result.
+    // Both orderings of queue send vs. cancel must close the old socket.
+    round.cancel();
+    assert_eq!(round.receive(), Err(Failure::Transport));
     peer.join().unwrap();
 }
