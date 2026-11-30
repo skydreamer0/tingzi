@@ -3,6 +3,7 @@
 
 mod adapter;
 pub(crate) mod coordinator;
+pub(crate) mod native_coordinator;
 pub(crate) mod presentation;
 pub(crate) mod controls;
 pub(crate) mod session;
