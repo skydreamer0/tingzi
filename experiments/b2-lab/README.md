@@ -36,7 +36,13 @@ Claudio 的雲端做法可參考 [Swift 音訊擷取](https://github.com/ayushku
 
 ## 回到聽字 B2
 
-[聽字 #99 `dc53a3e`](https://github.com/skydreamer0/tingzi/pull/99) 已有音訊轉換、背壓、有界緩衝、WebSocket 迴路與同輪定稿保護。本實驗的 CLI 與測試視窗直接編譯同一份 `app/src-tauri/src/recognise/session.rs`，以產品規則判定 PCM 可否送出、何時可停止及是否能交付定稿；不複製狀態機。測試視窗不會把空白定稿或分段稿當成可複製的文字。可以移回去的是服務邊界的測試案例（辨別握手失敗、取消、逾時、斷線、同輪完成）；不建議把測試假憑證、教學事件或 CLI 接到產品。未來有正式且授權的供應商介面，應在 Adapter 層翻譯它的認證及事件，沿用聽字既有音訊和輸入鏈路。
+[產品候選 2678792](https://github.com/skydreamer0/tingzi/commit/267879251385aede125e6e0a19a3fb897d03ecdd) 將原生音訊與現有浮窗、工作階段、定稿及安全上字接到受控的 [Provider 入口](https://github.com/skydreamer0/tingzi/blob/267879251385aede125e6e0a19a3fb897d03ecdd/app/src-tauri/src/recognise/claude.rs#L54-L104)。Lab 的 CLI 與測試視窗直接編譯同一份 [定稿規則](../../app/src-tauri/src/recognise/session.rs)，不另做狀態機。兩邊都在尾包送完後，等同輪 Final 和 Completed 才能交付；空白定稿、單一段落、逾時或斷線都不代替整輪完成。
+
+[Claude Code 語音文件](https://code.claude.com/docs/en/voice-dictation) 說明原生客戶端上傳音訊、顯示即時稿和在提示欄定稿的使用方式，並在排障中提到 WebSocket；未公開獨立 App 可用的 PCM／封包格式與同輪事件契約。[認證文件](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) 也區分原生 Claude 登入和第三方 App 的接入。Claudio 的程式可用來對照設計，但不構成聽字的接入契約；其 README [標示 MIT](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/README.md#L97-L99)，本實驗未複製其程式。
+
+- **現況：** 產品未註冊 Claude Provider。Claude 選項顯示未接通，還沒開麥克風、讀入音檔或建立連線。Lab 的 401／403 是本機測例，不是 Claude 回覆。B2 的繁中、混語、Keyterms 和辨識品質皆未驗。
+- **接通條件：** 有適用聽字獨立操作及既有訂閱的認證和音訊介面，並能確認 Ready、音訊尾包、暫定稿、段落與同輪定稿完成的語意；再用固定非敏感音檔驗證。不要將 Lab 的假憑證、事件或文字搬入正式產品。
+- **已驗：** Lab [9de2c1d 的 Windows／Linux CI](https://github.com/skydreamer0/tingzi/actions/runs/46436923359)，以及同版 Mac mini 34 項本機測試（23 單元、11 個雙程序 loopback）。不代表真實辨識、系統輸入或安裝。
 
 - [伺服器設計](docs/server.md)
 - [客戶端設計](docs/client.md)
