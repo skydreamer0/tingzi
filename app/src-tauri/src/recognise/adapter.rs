@@ -27,6 +27,11 @@ pub(super) trait Transport {
     fn ready(&mut self);
     fn send_pcm(&mut self, bytes: &[u8]) -> Result<(), Failure>;
     fn end_audio(&mut self) -> Result<(), Failure>;
+    /// Business completion and wire closure are different. A transport with a closing handshake
+    /// should arm it here without blocking text delivery and let its owner drive it afterwards.
+    fn completed(&mut self) {
+        self.close();
+    }
     /// Releases local resources for this one round; does not imply a peer close receipt.
     /// Must not drain on cancellation, try another engine, or cause redelivery.
     /// A provider's transport-level close receipt is separate from business Completed.
@@ -125,7 +130,7 @@ impl<T: Transport> Adapter<T> {
                 }
             }
             Some(Output::Error(why)) => return Err(self.fail(*why)),
-            Some(Output::Completed(_)) => self.transport.close(),
+            Some(Output::Completed(_)) => self.transport.completed(),
             _ => {}
         }
         Ok(Poll::Ready(notice))
