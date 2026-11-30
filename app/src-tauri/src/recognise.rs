@@ -108,11 +108,16 @@ fn hint_from(words: impl Iterator<Item = String>) -> String {
         if size < 2 || chosen.contains(&word) {
             continue;
         }
-        if length + size + 1 > LONGEST_HINT {
+        let with_separator = size + usize::from(!chosen.is_empty());
+        // A large note should not hide the next, shorter terms.
+        if length + with_separator > LONGEST_HINT {
+            continue;
+        }
+        length += with_separator;
+        chosen.push(word);
+        if length == LONGEST_HINT {
             break;
         }
-        length += size + 1;
-        chosen.push(word);
     }
     chosen.join("、")
 }
@@ -489,6 +494,14 @@ mod tests {
         let many = (0..100).map(|n| format!("詞語{n:03}"));
         assert!(hint_from(many).chars().count() <= LONGEST_HINT);
         assert_eq!(hint_from(std::iter::empty()), "");
+    }
+
+    #[test]
+    fn huge_utf8_hint_does_not_starve_later_terms() {
+        let terms = ["用藥劑量".repeat(50), "臺大醫院".into(), "β blocker".into(), "café au lait".into(), "臺大醫院".into()];
+        assert_eq!(hint_from(terms.into_iter()), "臺大醫院、β blocker、café au lait");
+        let exactly = "藥".repeat(LONGEST_HINT);
+        assert_eq!(hint_from([exactly.clone(), "新詞".into()].into_iter()), exactly);
     }
 
     #[test]
