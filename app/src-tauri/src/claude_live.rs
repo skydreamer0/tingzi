@@ -114,7 +114,12 @@ impl Terminal {
         if control.cancelled() {
             match self {
                 Self::Done { outcome, .. } if outcome.inserted || outcome.copied => {
-                    return ("done", outcome.message.into(), String::new(), false);
+                    let message = if outcome.cancelled && outcome.copied && !outcome.inserted {
+                        "已複製文字，已停止後續操作"
+                    } else {
+                        outcome.message
+                    };
+                    return ("done", message.into(), String::new(), false);
                 }
                 _ => return ("idle", "已取消".into(), String::new(), false),
             }
@@ -224,6 +229,27 @@ mod tests {
                 ("idle", "已取消".into(), String::new(), false)
             );
         }
+    }
+
+    #[test]
+    fn escape_during_clipboard_write_reports_already_performed_copy() {
+        let control = RoundControl::default();
+        control.cancel();
+        let partial = deliver::Outcome {
+            message: "已取消",
+            cancelled: true,
+            ..output(false, true)
+        };
+        let pending = Terminal::from_delivery(partial, "不顯示".into());
+        assert_eq!(
+            pending.apply(&control),
+            (
+                "done",
+                "已複製文字，已停止後續操作".into(),
+                String::new(),
+                false
+            )
+        );
     }
 
     #[test]
