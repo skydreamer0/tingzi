@@ -268,6 +268,12 @@ fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn
     if mode == Mode::Preview {
         return Outcome { copied: false, inserted: false, cancelled: false, expand: true, message: "辨識完成・可編輯後複製" };
     }
+    // Windows Unicode clipboard and Edit text terminate at NUL. Keep the whole B2
+    // result editable instead of overwriting the clipboard or delivering only a prefix.
+    #[cfg(windows)]
+    if generation_bound && text.contains('\0') {
+        return Outcome { copied: false, inserted: false, cancelled: false, expand: true, message: "定稿含無法安全輸入的字元，完整結果保留在預覽" };
+    }
     if mode == Mode::Insert {
         desk.wait_released(cancelled);
     }
@@ -524,6 +530,25 @@ mod tests {
             assert_eq!(desk.written.as_deref(), inserted.then_some("原欄位"));
             assert_eq!(desk.pastes, 0);
             assert!(project(&mut view, finished()).1.is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn b2_embedded_nul_preserves_full_preview_and_never_touches_the_desk() {
+        use crate::recognise::presentation::ConfirmedText;
+        let text = "急診 ECG\0🙂 第二段";
+        for mode in [Mode::Insert, Mode::Copy] {
+            for active in [7, 8] {
+                let mut desk = Fake { text_box: true, ..Default::default() };
+                let confirmed = ConfirmedText { round: 7.try_into().unwrap(), text: text.into() };
+                let result = confirmed.deliver(mode, &mut desk, || active);
+                assert_eq!(result.cancelled, active != 7);
+                assert!(!result.copied && !result.inserted);
+                assert_eq!(result.preview.as_deref(), (active == 7).then_some(text));
+                assert_eq!((desk.waits, desk.there_asked, desk.clipboard_reads, desk.pastes), (0, 0, 0, 0));
+                assert!(desk.copies.is_empty() && desk.written.is_none());
+            }
         }
     }
 
