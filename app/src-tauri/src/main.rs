@@ -4,6 +4,7 @@
 mod api;
 mod native_draft;
 mod apps;
+mod claude_live;
 mod audio;
 mod codex;
 mod deliver;
@@ -56,6 +57,7 @@ struct Voice {
 #[derive(Default)]
 struct Session {
     recorder: Mutex<Option<Recording>>,
+    claude_live: Mutex<Option<recognise::claude::RoundControl>>,
     streaming: Mutex<Option<Arc<streaming_asr::Requests>>>,
     streaming_preview: Mutex<streaming_preview::Preview>,
     /// Set while a recording's sentences are typed where the user was as they are recognised.
@@ -382,7 +384,9 @@ fn rule_for(target: Option<Spot>) -> Option<apps::AppRule> {
 /// Notes what the user pressed and what that does now, so a report says how each dictation began and ended.
 fn note_trigger(app: &AppHandle, source: &str) {
     let session = app.state::<Session>();
-    let doing = if session.working.load(Ordering::SeqCst) {
+    let doing = if let Some(control) = claude_live::control(&session) {
+        if control.recording() { "停止錄音" } else { "取消辨識" }
+    } else if session.working.load(Ordering::SeqCst) {
         "取消辨識"
     } else if session.recorder.lock().unwrap().is_some() {
         "停止錄音"
@@ -724,7 +728,9 @@ fn rewrite_key(app: &AppHandle) {
     }
     let prefs = Settings::load();
     if prefs.engine() == Engine::Claude {
-        return show(app, "error", recognise::CLAUDE_UNAVAILABLE, "", false);
+        if let Some(reason) = recognise::claude::problem(recognise::claude::Action::Rewrite, &prefs.claude_dictation) {
+            return show(app, "error", reason, "", false);
+        }
     }
     if !prefs.rewrite_selection || refine::problem(&prefs.refine_url, &prefs.refine_model, secret::refine_exists()).is_some() {
         return show(app, "error", "用語音改寫選取的文字，要先在設定的「語音」頁填好 AI 潤稿服務", "", false);
@@ -756,6 +762,10 @@ fn rewrite_key(app: &AppHandle) {
 /// The mic button and the recording shortcut: start, stop, cancel, or retry on this computer.
 fn toggle(app: &AppHandle) {
     let session = app.state::<Session>();
+    if let Some(control) = claude_live::control(&session) {
+        control.toggle();
+        return;
+    }
     if session.working.swap(false, Ordering::SeqCst) {
         session.run.fetch_add(1, Ordering::SeqCst);
         cancel_streaming(app);
@@ -770,9 +780,7 @@ fn toggle(app: &AppHandle) {
     }
     let prefs = Settings::load();
     if prefs.engine() == Engine::Claude {
-        // Fail before starting the mic or consuming another engine's retained audio.
-        // There is no production B2 transport to start, and no B1 or QA fallback.
-        return show(app, "error", recognise::CLAUDE_UNAVAILABLE, "", false);
+        return claude_live::start(app, &prefs);
     }
     if let Some(wav) = session.kept.lock().unwrap().take() {
         recognise(app, Sound::Wav(wav), Engine::Local, Some(deliver::target()));
@@ -859,7 +867,8 @@ fn toggle(app: &AppHandle) {
 /// latches instead, so the next press stops, as it does without hold-to-talk.
 fn record_key(app: &AppHandle, pressed: bool) {
     let session = app.state::<Session>();
-    let recording = || session.recorder.lock().unwrap().is_some();
+    let recording = || session.recorder.lock().unwrap().is_some()
+        || claude_live::control(&session).is_some_and(|control| control.recording());
     if pressed {
         let was_recording = recording();
         note_trigger(app, "錄音快捷鍵");
@@ -893,6 +902,14 @@ fn stop_at_limit(app: AppHandle, run: u64) {
 /// Drops whatever is in progress and any kept recording or text.
 fn discard(app: &AppHandle) {
     let session = app.state::<Session>();
+    if let Some(control) = claude_live::control(&session) {
+        control.cancel();
+        // Keep the worker's device reservation until its owner has actually stopped.
+        // Any already queued preview sees the cancellation before applying.
+        session.kept.lock().unwrap().take();
+        idle(app, "已取消");
+        return;
+    }
     session.run.fetch_add(1, Ordering::SeqCst);
     cancel_streaming(app);
     let was_working = session.working.swap(false, Ordering::SeqCst);
@@ -907,7 +924,7 @@ fn discard(app: &AppHandle) {
 pub fn busy(app: &AppHandle) -> bool {
     let session = app.state::<Session>();
     let recording = session.recorder.lock().unwrap().is_some();
-    recording || session.working.load(Ordering::SeqCst)
+    recording || session.working.load(Ordering::SeqCst) || claude_live::control(&session).is_some()
 }
 
 /// Recognises a WAV file, asking the user to pick one when none is given. The text is shown, never inserted.
@@ -918,7 +935,11 @@ fn import(app: &AppHandle, chosen: Option<std::path::PathBuf>) {
     let app = app.clone();
     std::thread::spawn(move || {
         let prefs = Settings::load();
-        if prefs.engine() == Engine::Claude { return show(&app, "error", recognise::CLAUDE_UNAVAILABLE, "", false); }
+        if prefs.engine() == Engine::Claude {
+            if let Some(reason) = recognise::claude::problem(recognise::claude::Action::Wav, &prefs.claude_dictation) {
+                return show(&app, "error", reason, "", false);
+            }
+        }
         let Some(file) = chosen.or_else(|| dialogs::pick(0, dialogs::Kind::Wav, None)) else { return };
         let local_wav = file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("wav")) && !file.to_string_lossy().starts_with(r"\\");
         if !local_wav {
@@ -1314,7 +1335,13 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 fn transcribe_files(arguments: &[String]) -> i32 {
     let prefs = Settings::load();
     let (engine, files) = match arguments.first().map(String::as_str) {
-        Some("--claude") => { eprintln!("{}", recognise::CLAUDE_UNAVAILABLE); return 2; }
+        Some("--claude") => {
+            if let Some(reason) = recognise::claude::problem(recognise::claude::Action::Wav, &prefs.claude_dictation) {
+                eprintln!("{reason}");
+                return 2;
+            }
+            (Engine::Claude, &arguments[1..])
+        }
         Some("--local") => (Engine::Local, &arguments[1..]),
         Some("--api") => (Engine::Api, &arguments[1..]),
         Some("--codex") => (Engine::Codex, &arguments[1..]),

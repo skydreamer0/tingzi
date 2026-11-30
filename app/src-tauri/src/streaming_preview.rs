@@ -11,6 +11,8 @@ pub struct Preview {
 }
 
 impl Preview {
+    pub fn version(&self) -> u64 { self.version }
+
     pub fn begin(&mut self, recording_id: u64) {
         *self = Self {
             recording_id: Some(recording_id),
