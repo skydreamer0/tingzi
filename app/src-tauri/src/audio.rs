@@ -10,6 +10,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 pub(crate) mod b2;
+#[path = "audio/b2/native.rs"]
+pub(crate) mod b2_native;
 mod denoise;
 mod pcm;
 mod segments;
