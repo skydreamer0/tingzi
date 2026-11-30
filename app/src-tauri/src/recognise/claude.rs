@@ -125,10 +125,12 @@ impl RoundControl {
         self.0.store(CANCELLED, SeqCst);
     }
 
-    pub(crate) fn ready(&self) {
-        let _ = self
-            .0
-            .compare_exchange(CONNECTING, RECORDING, SeqCst, SeqCst);
+    fn ready_at(&self, observed: Instant, deadline: Instant) -> bool {
+        observed < deadline
+            && self
+                .0
+                .compare_exchange(CONNECTING, RECORDING, SeqCst, SeqCst)
+                .is_ok()
     }
 
     /// Before Ready a release aborts; after Ready it seals audio; after that it cancels.
@@ -173,19 +175,23 @@ impl Provider for WorkerProvider<'_> {
     type Round = Adapter<Box<dyn Transport>>;
 
     fn preflight(&self, _: &str) -> Result<(), Failure> {
-        if self.candidate.ctl.cancelled() {
+        if self.candidate.ctl.cancelled() || Instant::now() >= self.connect_by {
             return Err(Failure::Transport);
         }
         self.candidate
             .picked
             .service
             .readiness()
-            .map_err(|_| Failure::Transport)
+            .map_err(|_| Failure::Transport)?;
+        if self.candidate.ctl.cancelled() || Instant::now() >= self.connect_by {
+            return Err(Failure::Transport);
+        }
+        Ok(())
     }
 
     fn open(&self, run: NonZeroU64, language: &str) -> Result<Self::Round, Failure> {
         let deadline = self.connect_by;
-        if self.candidate.ctl.cancelled() {
+        if self.candidate.ctl.cancelled() || Instant::now() >= deadline {
             return Err(Failure::Transport);
         }
         let mut wire = self.candidate.picked.service.open(
@@ -242,16 +248,36 @@ mod tests {
 
     #[test]
     fn cancel_wins_against_late_ready_and_second_stop() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(2);
         let c = RoundControl::default();
         c.toggle();
-        c.ready();
+        assert!(!c.ready_at(now, deadline));
         assert!(c.cancelled() && !c.recording());
         let c = RoundControl::default();
-        c.ready();
+        assert!(c.ready_at(now, deadline));
         c.toggle();
         assert!(c.stopping() && !c.recording());
         c.toggle();
         assert!(c.cancelled());
+    }
+
+    #[test]
+    fn elapsed_ready_tick_cannot_activate_recording_after_start_deadline() {
+        let before_tick = Instant::now();
+        let deadline = before_tick + Duration::from_millis(1);
+        // The round was eligible before polling, but Ready processing (which can include
+        // a pre-roll write) returned at/after the deadline.
+        assert!(before_tick < deadline);
+        for observed in [deadline, deadline + Duration::from_millis(1)] {
+            let ctl = RoundControl::default();
+            assert!(!ctl.ready_at(observed, deadline));
+            ctl.toggle();
+            assert!(
+                ctl.cancelled(),
+                "the expired Ready must not enable graceful stop"
+            );
+        }
     }
 }
 
@@ -302,6 +328,10 @@ impl Admitted {
         if self.ctl.cancelled() {
             owner.cancel(id);
             return emit(Update::Cancelled);
+        }
+        if Instant::now() >= connect_by {
+            owner.cancel(id);
+            return emit(Update::Error("Claude 連線逾時，未開始辨識。".into()));
         }
         match started {
             Ok(_) => {}
@@ -356,10 +386,17 @@ impl Admitted {
                 Ok((step, None)) => {
                     let ui = owner.controls();
                     if ui.status == Status::Recording && status != Status::Recording {
-                        self.ctl.ready();
-                        if !self.ctl.cancelled() {
-                            emit(Update::Ready);
+                        // Even a nonblocking read may be followed by the Adapter's bounded
+                        // pre-roll write. Check again before publishing Ready to the desktop.
+                        if !self.ctl.ready_at(Instant::now(), connect_by) {
+                            owner.cancel(id);
+                            return emit(if self.ctl.cancelled() {
+                                Update::Cancelled
+                            } else {
+                                Update::Error("Claude 連線逾時，未開始辨識。".into())
+                            });
                         }
+                        emit(Update::Ready);
                     }
                     status = ui.status;
                     if ui.preview.version() != version {
