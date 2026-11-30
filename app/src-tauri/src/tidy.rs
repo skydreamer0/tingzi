@@ -60,8 +60,14 @@ fn repair_punctuation(text: &str) -> Vec<char> {
             '!' => '！',
             ';' => '；',
             ':' => '：',
-            // A full stop between digits or letters is a decimal point or part of a name.
-            '.' if !source.get(at + 1).copied().is_some_and(word_character) => '。',
+            '.' => {
+                let next = source.get(at + 1).copied();
+                let token = |c| chinese(c) || word_character(c);
+                // A directly joined dot may be a decimal, version or domain separator,
+                // including wiki.台灣.tw. Only a real boundary makes a Chinese full stop.
+                let joined = at > 0 && token(source[at - 1]) && next.is_some_and(token);
+                if joined || next.is_some_and(word_character) { '.' } else { '。' }
+            }
             _ => c,
         };
         // An ASCII mark after an acronym or unit still belongs to a Chinese clause if
@@ -180,6 +186,26 @@ mod tests {
         assert_eq!(tidy("可先用 FDA. 接著確認"), "可先用FDA。接著確認");
         assert_eq!(tidy("使用 v3.0.1, beta build"), "使用v3.0.1, beta build");
         assert_eq!(tidy("資料庫 example.com:443，1,234.5"), "資料庫example.com:443，1,234.5。");
+    }
+
+    #[test]
+    fn embedded_dots_keep_ascii_unicode_domains_and_versions() {
+        for (heard, expected) in [
+            ("請開啟 docs.example.com 查詢", "請開啟docs.example.com查詢"),
+            ("請開啟 wiki.台灣.tw 查詢", "請開啟wiki.台灣.tw查詢"),
+            ("請開啟 café.台灣.tw 查詢", "請開啟café.台灣.tw查詢"),
+            ("請開啟 https://例子.台灣", "請開啟https://例子.台灣"),
+            ("請使用 1.25 mg 與 v3.0.1", "請使用1.25 mg與v3.0.1"),
+        ] {
+            assert_eq!(tidy(heard), expected);
+        }
+    }
+
+    #[test]
+    fn dots_at_clause_boundaries_still_widen() {
+        assert_eq!(tidy("可先用 FDA. 接著確認"), "可先用FDA。接著確認");
+        assert_eq!(tidy("先看設定. 再繼續."), "先看設定。再繼續。");
+        assert_eq!(tidy("先看設定 .再繼續"), "先看設定。再繼續");
     }
 
     #[test]
