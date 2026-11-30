@@ -48,7 +48,7 @@ impl Provider for LocalProvider {
             Err(Failure::Protocol)
         }
     }
-    fn open(&self, id: NonZeroU64, language: &str) -> Result<Self::Round, Failure> {
+    fn start_round(&self, id: NonZeroU64, language: &str) -> Result<Self::Round, Failure> {
         LoopbackRound::connect(self.0, id, language)
     }
 }
@@ -212,6 +212,147 @@ mod checks {
     use serde_json::Value;
     use std::{io::Cursor, net::TcpListener, thread};
     use tungstenite::{accept, Message};
+
+    #[test]
+    fn delayed_ready_keeps_the_entire_onset_and_a_short_release_tail() {
+        use std::{net::Ipv4Addr, sync::mpsc, time::Duration};
+        use tingzi_b2_loopback::LocalOpenSlot;
+        struct Deferred(u16);
+        impl Provider for Deferred {
+            type Round = LoopbackRound;
+            fn preflight(&self, _: &str) -> Result<(), Failure> {
+                Ok(())
+            }
+            fn start_round(
+                &self,
+                id: NonZeroU64,
+                language: &str,
+            ) -> Result<LoopbackRound, Failure> {
+                LoopbackRound::begin_connect(
+                    self.0,
+                    id,
+                    language,
+                    LocalOpenSlot::default(),
+                    Instant::now() + Duration::from_secs(2),
+                )
+            }
+        }
+        const RATE: u32 = 48_000;
+        const BLOCK: usize = 480;
+        const PRE_READY: usize = 75 * BLOCK; // 750 ms; more than the raw ring, less than the PCM gate.
+        const TAIL: usize = 99;
+        let source: Vec<_> = (0..PRE_READY + TAIL)
+            .flat_map(|i| {
+                // Keep both quiet and energetic sections. Neither is an endpoint.
+                let sample = if i < 15 * BLOCK {
+                    0.0
+                } else if i < 55 * BLOCK {
+                    ((i % 197) as f32 - 98.0) / 256.0
+                } else {
+                    ((i % 37) as f32 - 18.0) / 8192.0
+                };
+                [sample, sample * 0.5]
+            })
+            .collect();
+        let mono: Vec<_> = pcm::mono_frames(source.iter().copied(), 2).collect();
+        let expected: Vec<_> = pcm::resample_span(&mono, RATE, 0, 0..mono.len())
+            .into_iter()
+            .flat_map(pcm::s16le)
+            .collect();
+        assert_eq!(expected.len(), 24_066);
+        assert!(expected[..2_000].iter().all(|&b| b == 0));
+
+        let listening = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listening.local_addr().unwrap().port();
+        let (connected, tcp_open) = mpsc::sync_channel(1);
+        let (allow_upgrade, may_upgrade) = mpsc::sync_channel(1);
+        let peer = thread::spawn(move || {
+            let (tcp, _) = listening.accept().unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            connected.send(()).unwrap();
+            may_upgrade.recv_timeout(Duration::from_secs(3)).unwrap();
+            let mut ws = accept(tcp).unwrap();
+            let open: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(open, json!({"kind":"open","round":1,"language":"zh-TW"}));
+            ws.send(Message::text(json!({"kind":"ready","round":1}).to_string()))
+                .unwrap();
+            let mut received = Vec::with_capacity(expected.len());
+            let mut sizes = Vec::new();
+            loop {
+                match ws.read().unwrap() {
+                    Message::Binary(pcm) => {
+                        sizes.push(pcm.len());
+                        received.extend_from_slice(&pcm);
+                        assert!(received.len() <= expected.len());
+                    }
+                    Message::Text(control) => {
+                        let stop: Value = serde_json::from_str(&control).unwrap();
+                        assert_eq!(stop, json!({"kind":"stop","round":1}));
+                        break;
+                    }
+                    other => panic!("unexpected frame: {other:?}"),
+                }
+            }
+            assert_eq!(received, expected);
+            assert_eq!(sizes.last(), Some(&386), "final short PCM packet");
+            for msg in [
+                json!({"kind":"final","round":1,"text":"測試定稿。"}),
+                json!({"kind":"completed","round":1}),
+            ] {
+                ws.send(Message::text(msg.to_string())).unwrap();
+            }
+            assert!(matches!(ws.read(), Ok(Message::Close(_))));
+            let _ = ws.flush();
+        });
+
+        let mut owner = Coordinator::default();
+        let id = owner
+            .begin(
+                Some(&Deferred(port)),
+                "initial fixture target",
+                None,
+                "zh-TW",
+                || {
+                    let (feed, drain, control) = handoff(RATE, 2).unwrap();
+                    Ok((GeneratedInput(feed, control), drain))
+                },
+            )
+            .unwrap();
+        tcp_open.recv_timeout(Duration::from_secs(2)).unwrap();
+        for block in source[..PRE_READY * 2].chunks_exact(BLOCK * 2) {
+            owner.capture_mut(id).unwrap().0.callback(block, |x| x);
+            let result = owner.tick(id).unwrap();
+            assert_eq!(result.0, Step::Consumed(BLOCK));
+            assert!(result.1.is_none());
+            assert_eq!(owner.controls().status, controls::Status::Connecting);
+        }
+        allow_upgrade.send(()).unwrap();
+        assert!(owner.read(id, true).unwrap().is_none());
+        assert_eq!(owner.controls().status, controls::Status::Recording);
+        owner
+            .capture_mut(id)
+            .unwrap()
+            .0
+            .callback(&source[PRE_READY * 2..], |x| x);
+        owner.stop(id);
+        assert_eq!(owner.pump(id), Ok(Step::Consumed(TAIL)));
+        assert_eq!(owner.pump(id), Ok(Step::Finished));
+        assert_eq!(owner.controls().status, controls::Status::Finalizing);
+        assert!(owner.read(id, true).unwrap().is_none()); // Final is held.
+        let mut result = owner.read(id, true).unwrap().unwrap();
+        assert_eq!(
+            result
+                .delivery
+                .map(|(target, final_text)| (target, final_text.text)),
+            Some(("initial fixture target", "測試定稿。".into()))
+        );
+        assert_eq!(
+            result.round.finish_close().unwrap().outcome,
+            tingzi_b2_loopback::CloseOutcome::Peer { code: Some(1000) }
+        );
+        assert!(owner.read(id, true).unwrap().is_none());
+        peer.join().unwrap();
+    }
 
     #[test]
     fn absent_or_ineligible_provider_never_opens_capture() {

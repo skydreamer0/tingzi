@@ -6,6 +6,9 @@ use clocked_io::ClockedIo;
 use std::task::Poll;
 #[path = "../../../src/recognise/adapter.rs"]
 mod adapter;
+#[path = "../../../src/recognise/opening.rs"]
+mod opening;
+use opening::{OpenSlot, Opening};
 #[path = "../../../src/recognise/presentation.rs"]
 pub mod presentation;
 #[path = "../../../src/recognise/session.rs"]
@@ -20,8 +23,8 @@ use serde::Deserialize;
 use serde_json::json;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
+use std::{num::NonZeroU64, sync::Arc};
 use tungstenite::{
     client::client_with_config,
     error::ProtocolError,
@@ -87,7 +90,10 @@ pub enum CloseOutcome {
     Transport,
 }
 
-pub struct LoopbackRound(Adapter<LoopbackTransport>);
+pub struct LoopbackRound(Adapter<Opening<LoopbackTransport>>);
+
+#[derive(Clone, Default)]
+pub struct LocalOpenSlot(Arc<OpenSlot>);
 
 struct PendingClose {
     socket: WebSocket<ClockedIo>,
@@ -122,13 +128,55 @@ impl LoopbackRound {
         language: &str,
         abort: CancelHandle,
     ) -> Result<Self, Failure> {
-        let mut adapter = Adapter::new(id, language, LoopbackTransport::new(id))?;
-        adapter.transport().connect(port, language, abort)?;
+        let mut adapter = Adapter::new(
+            id,
+            language,
+            Opening::from_connected(LoopbackTransport::new(id)),
+        )?;
+        adapter.transport().connected().unwrap().connect(
+            port,
+            language,
+            abort,
+            Instant::now() + IO_WAIT,
+        )?;
         Ok(Self(adapter))
     }
 
-    fn active(&mut self) -> Result<&mut Adapter<LoopbackTransport>, Failure> {
-        if self.0.transport().closing.is_some() {
+    /// Same loopback protocol; only the blocking upgrade runs off the capture owner.
+    /// The release app does not link this crate or inherit its localhost URL.
+    pub fn begin_connect(
+        port: u16,
+        id: NonZeroU64,
+        language: &str,
+        slot: LocalOpenSlot,
+        deadline: Instant,
+    ) -> Result<Self, Failure> {
+        let requested = language.to_owned();
+        let abort = CancelHandle::new();
+        let wake = abort.clone();
+        let opening = Opening::start(
+            slot.0,
+            deadline,
+            move || wake.cancel(),
+            move |signal| {
+                if signal.cancelled() || Instant::now() >= signal.deadline() {
+                    return Err(Failure::Transport);
+                }
+                let mut wire = LoopbackTransport::new(id);
+                wire.connect(port, &requested, abort, signal.deadline())?;
+                Ok(wire)
+            },
+        )?;
+        Ok(Self(Adapter::new(id, language, opening)?))
+    }
+
+    fn active(&mut self) -> Result<&mut Adapter<Opening<LoopbackTransport>>, Failure> {
+        if self
+            .0
+            .transport()
+            .connected()
+            .is_some_and(|wire| wire.closing.is_some())
+        {
             // Legacy callers may probe after Completed; never abort the independent close path.
             return Err(Failure::Transport);
         }
@@ -136,7 +184,10 @@ impl LoopbackRound {
     }
 
     pub fn heartbeat(&mut self) -> Result<bool, Failure> {
-        let result = self.active()?.transport().heartbeat();
+        let Some(wire) = self.active()?.transport().connected() else {
+            return Ok(false);
+        };
+        let result = wire.heartbeat();
         if result.is_err() {
             self.0.cancel();
         }
@@ -152,7 +203,9 @@ impl LoopbackRound {
     }
 
     pub fn cancel(&mut self) {
-        self.0.transport().mark_cancelled();
+        if let Some(wire) = self.0.transport().connected() {
+            wire.mark_cancelled();
+        }
         self.0.cancel();
     }
 
@@ -160,12 +213,12 @@ impl LoopbackRound {
     /// Before completion this does not touch a live socket. If the owner abandons the round,
     /// dropping the round releases its socket without waiting.
     pub fn finish_close(&mut self) -> Option<CloseEvidence> {
-        self.0.transport().finish_close()
+        self.0.transport().connected()?.finish_close()
     }
 
     /// The cached result, including known aborts before completion. No I/O or wait.
     pub fn close_evidence(&mut self) -> Option<CloseEvidence> {
-        self.0.transport().close_evidence
+        self.0.transport().connected()?.close_evidence
     }
 
     pub fn receive(&mut self) -> Result<Option<Notice>, Failure> {
@@ -216,11 +269,20 @@ impl LoopbackTransport {
         }
     }
 
-    fn connect(&mut self, port: u16, language: &str, abort: CancelHandle) -> Result<(), Failure> {
+    fn connect(
+        &mut self,
+        port: u16,
+        language: &str,
+        abort: CancelHandle,
+        phase_end: Instant,
+    ) -> Result<(), Failure> {
         abort.claim().map_err(|_| Failure::Transport)?;
-        let phase_end = Instant::now() + IO_WAIT;
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let stream = TcpStream::connect_timeout(&addr, IO_WAIT).map_err(|_| Failure::Transport)?;
+        let wait = phase_end.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            return Err(Failure::Transport);
+        }
+        let stream = TcpStream::connect_timeout(&addr, wait).map_err(|_| Failure::Transport)?;
         stream.set_nodelay(true).map_err(|_| Failure::Transport)?;
         let stream = ClockedIo::new(stream, abort, phase_end).map_err(|_| Failure::Transport)?;
         let config = WebSocketConfig::default()

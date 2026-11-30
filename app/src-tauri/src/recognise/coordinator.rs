@@ -23,7 +23,9 @@ pub trait Provider {
     type Round: ProviderRound;
     /// Validate local readiness/options without starting capture, a session or network I/O.
     fn preflight(&self, language: &str) -> Result<(), Failure>;
-    fn open(&self, generation: NonZeroU64, language: &str) -> Result<Self::Round, Failure>;
+    /// Return a pollable round promptly. Move any slow work to the bounded opener,
+    /// not the thread draining the 250 ms native input ring.
+    fn start_round(&self, generation: NonZeroU64, language: &str) -> Result<Self::Round, Failure>;
 }
 
 /// Provider implementations must pass events through the existing Adapter/Gate, including
@@ -81,10 +83,9 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
         &self.ui
     }
 
-    /// Confirm eligibility before capture or dial. Start capture before the handshake so
-    /// connection setup cannot silently drop the user's onset. The bounded source reports
-    /// overflow if the provider blocks too long; that round aborts rather than transcribing
-    /// a truncated utterance. Call on the owner worker, not the UI thread.
+    /// Confirm eligibility before capture or dial. Start capture before the handshake
+    /// returns Ready, then pump the native ring on this worker throughout connection setup.
+    /// Both native and canonical pre-roll caps fail closed instead of clipping an onset.
     pub(crate) fn begin<P: Provider<Round = R>>(
         &mut self,
         provider: Option<&P>,
@@ -122,7 +123,7 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
             self.ui.fail(id, why);
             StartError::Failed(why)
         })?;
-        let wire = match provider.open(id, language) {
+        let wire = match provider.start_round(id, language) {
             Ok(wire) => wire,
             Err(why) => {
                 source.cancel();

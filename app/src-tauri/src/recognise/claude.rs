@@ -3,6 +3,7 @@
 use super::{
     adapter::{Adapter, Transport, PRODUCT_UNAVAILABLE},
     coordinator::Provider,
+    opening::{OpenSignal, OpenSlot, Opening},
     session::Failure,
 };
 use crate::settings::ClaudeDictation;
@@ -10,7 +11,7 @@ use std::{
     num::NonZeroU64,
     sync::{
         atomic::{AtomicU8, Ordering::SeqCst},
-        Arc,
+        Arc, LazyLock,
     },
     time::{Duration, Instant},
 };
@@ -57,15 +58,17 @@ trait Approved: Sync {
     fn capabilities(&self) -> Capabilities;
     /// Check local eligibility only, with no network or new authentication flow.
     fn readiness(&self) -> Result<(), &'static str>;
-    /// A bounded open. It must reject expired/cancelled attempts during connection and I/O.
-    /// Settings are passed only here, after their provider support is confirmed.
+    /// Blocking DNS/auth/upgrade is allowed only here, on the single opener thread.
+    /// Use the OpenSignal for bounded operations and abort before vs. after I/O. Return a
+    /// movable wire; production polls it without blocking the capture thread. RoundControl
+    /// remains available for cancel-aware writes after the opener has handed off the wire.
     fn open(
         &self,
         run: NonZeroU64,
         options: &ClaudeDictation,
         cancel: RoundControl,
-        connect_by: Instant,
-    ) -> Result<Box<dyn Transport>, Failure>;
+        opening: OpenSignal,
+    ) -> Result<Box<dyn Transport + Send>, Failure>;
 }
 
 fn registered() -> Option<&'static dyn Approved> {
@@ -166,16 +169,21 @@ impl Admitted {
     }
 }
 
+static OPEN_SLOT: LazyLock<Arc<OpenSlot>> = LazyLock::new(Arc::default);
+
 struct WorkerProvider<'a> {
     candidate: &'a Admitted,
     connect_by: Instant,
 }
 
 impl Provider for WorkerProvider<'_> {
-    type Round = Adapter<Box<dyn Transport>>;
+    type Round = Adapter<Opening<Box<dyn Transport + Send>>>;
 
     fn preflight(&self, _: &str) -> Result<(), Failure> {
-        if self.candidate.ctl.cancelled() || Instant::now() >= self.connect_by {
+        if self.candidate.ctl.cancelled()
+            || Instant::now() >= self.connect_by
+            || !OPEN_SLOT.available()
+        {
             return Err(Failure::Transport);
         }
         self.candidate
@@ -189,21 +197,25 @@ impl Provider for WorkerProvider<'_> {
         Ok(())
     }
 
-    fn open(&self, run: NonZeroU64, language: &str) -> Result<Self::Round, Failure> {
+    fn start_round(&self, run: NonZeroU64, language: &str) -> Result<Self::Round, Failure> {
         let deadline = self.connect_by;
         if self.candidate.ctl.cancelled() || Instant::now() >= deadline {
             return Err(Failure::Transport);
         }
-        let mut wire = self.candidate.picked.service.open(
-            run,
-            &self.candidate.picked.options,
-            self.candidate.ctl.clone(),
+        let service = self.candidate.picked.service;
+        let options = self.candidate.picked.options.clone();
+        let cancel = self.candidate.ctl.clone();
+        let wire = Opening::start(
+            OPEN_SLOT.clone(),
             deadline,
+            || {},
+            move |opening| {
+                if cancel.cancelled() {
+                    return Err(Failure::Transport);
+                }
+                service.open(run, &options, cancel, opening)
+            },
         )?;
-        if self.candidate.ctl.cancelled() || Instant::now() >= deadline {
-            wire.close();
-            return Err(Failure::Transport);
-        }
         Adapter::new(run, language, wire)
     }
 }
