@@ -2,6 +2,7 @@
 //! or through a transcription service the user chose and holds a key for.
 
 mod adapter;
+pub(crate) mod coordinator;
 pub(crate) mod presentation;
 pub(crate) mod controls;
 pub(crate) mod session;
@@ -14,6 +15,16 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 pub(crate) use adapter::PRODUCT_UNAVAILABLE as CLAUDE_UNAVAILABLE;
+
+// Every product transport uses Adapter's existing gate, never raw wire text/EOF.
+impl<T: adapter::Transport> coordinator::ProviderRound for adapter::Adapter<T> {
+    fn audio(&mut self, pcm: &[u8]) -> Result<(), session::Failure> { self.audio(pcm) }
+    fn stop_after_tail(&mut self) -> Result<(), session::Failure> { self.stop_after_tail() }
+    fn next(&mut self, wait: bool) -> Result<std::task::Poll<Option<session::Notice>>, session::Failure> {
+        if wait { self.receive().map(std::task::Poll::Ready) } else { self.poll() }
+    }
+    fn cancel(&mut self) { self.cancel() }
+}
 
 const NOT_READY: &str = "本機語音模型尚未就緒，請到設定的「語音」頁下載模型";
 

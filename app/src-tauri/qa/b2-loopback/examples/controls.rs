@@ -13,12 +13,20 @@ mod session {
 mod controls;
 #[path = "../../../src/record_gesture.rs"]
 mod record_gesture;
-use controls::{Controls, Status};
+use controls::Status;
+#[path = "../../../src/recognise/coordinator.rs"]
+mod coordinator;
+mod audio {
+    pub(crate) use crate::b2;
+}
+use coordinator::{Capture, Coordinator, Provider, ProviderRound, StartError};
+use session::Notice;
+use std::{num::NonZeroU64, task::Poll};
 #[path = "../../../src/audio/b2.rs"]
 mod b2;
 #[path = "../../../src/audio/pcm.rs"]
 mod pcm;
-use b2::B2Audio;
+use b2::source::{handoff, Control, Feed, Step};
 
 const DEVICE_RATE: u32 = 48_000;
 const DEVICE_FRAMES: usize = 999; // 333 output samples: one 320-sample packet and a 13-sample tail.
@@ -28,30 +36,50 @@ fn pulse() -> [f32; DEVICE_FRAMES * 2] {
     std::array::from_fn(|i| ((i % 487) as f32 - 240.0) / 512.0)
 }
 
-fn audio_error(e: b2::Error<Failure>) -> Failure {
-    match e {
-        b2::Error::Sink(why) => why,
-        _ => Failure::Protocol,
+// The harness supplies a fixed local transport and generated frames. The worker,
+// focus/round binding, tail order, cancellation and delivery are the product coordinator.
+struct LocalProvider(u16);
+impl Provider for LocalProvider {
+    type Round = LoopbackRound;
+    fn preflight(&self, language: &str) -> Result<(), Failure> {
+        if self.0 != 0 && matches!(language, "zh-TW" | "en") {
+            Ok(())
+        } else {
+            Err(Failure::Protocol)
+        }
+    }
+    fn open(&self, id: NonZeroU64, language: &str) -> Result<Self::Round, Failure> {
+        LoopbackRound::connect(self.0, id, language)
     }
 }
 
-fn stop(
-    ui: &mut Controls<&str>,
-    id: std::num::NonZeroU64,
-    capture: &mut Option<B2Audio>,
-    wire: &mut LoopbackRound,
-) -> Result<(), Failure> {
-    if let Some(mut capture) = capture.take() {
-        if ui.status == Status::Recording {
-            capture
-                .finish(|tail| wire.audio(tail))
-                .map_err(audio_error)?;
+impl ProviderRound for LoopbackRound {
+    fn audio(&mut self, bytes: &[u8]) -> Result<(), Failure> {
+        self.audio(bytes)
+    }
+    fn stop_after_tail(&mut self) -> Result<(), Failure> {
+        self.stop()
+    }
+    fn next(&mut self, wait: bool) -> Result<Poll<Option<Notice>>, Failure> {
+        if wait {
+            self.receive().map(Poll::Ready)
         } else {
-            capture.cancel();
+            self.poll()
         }
     }
-    ui.stop(id);
-    wire.stop()
+    fn cancel(&mut self) {
+        self.cancel()
+    }
+}
+
+struct GeneratedInput(Feed, Control);
+impl Capture for GeneratedInput {
+    fn stop(self) {
+        self.1.request_stop()
+    }
+    fn cancel(self) {
+        self.1.cancel()
+    }
 }
 
 fn main() {
@@ -70,9 +98,8 @@ fn main() {
 }
 
 fn run(mut input: impl BufRead, mut out: impl Write, port: u16) -> io::Result<()> {
-    let mut ui = Controls::default();
-    let mut wire: Option<LoopbackRound> = None;
-    let mut capture = None;
+    let mut worker = Coordinator::<_, GeneratedInput, LoopbackRound>::default();
+    let provider = LocalProvider(port);
     // Fixed-size commands only: this is not an audio-file path or a text/transcript input.
     loop {
         let mut line = Vec::new();
@@ -89,58 +116,63 @@ fn run(mut input: impl BufRead, mut out: impl Write, port: u16) -> io::Result<()
             break;
         }
         let mut delivery = None;
-        let before = ui.active();
-        let result: Result<(), Failure> = match (command, before, wire.as_mut()) {
-            ("down", None, _) => {
-                let id = ui
-                    .begin("stdout", Some(Instant::now()))
-                    .ok_or(io::ErrorKind::InvalidData)?;
-                LoopbackRound::connect(port, id, "zh-TW").map(|round| {
-                    capture = B2Audio::new(DEVICE_RATE);
-                    wire = Some(round);
-                })
-            }
-            ("down", Some(id), Some(round)) => stop(&mut ui, id, &mut capture, round),
-            ("up", Some(id), Some(round)) if ui.release_stops(Instant::now()) => {
-                stop(&mut ui, id, &mut capture, round)
-            }
-            ("up", _, _) => Ok(()),
-            ("cancel", Some(id), Some(round)) => {
-                ui.cancel(id);
-                round.cancel();
+        let active = worker.controls().active();
+        let result = match (command, active) {
+            ("down", None) => worker
+                .begin(
+                    Some(&provider),
+                    "stdout",
+                    Some(Instant::now()),
+                    "zh-TW",
+                    || {
+                        let (feed, drain, control) =
+                            handoff(DEVICE_RATE, 2).ok_or(Failure::Protocol)?;
+                        Ok((GeneratedInput(feed, control), drain))
+                    },
+                )
+                .map(|_| ())
+                .map_err(|e| match e {
+                    StartError::Failed(why) => why,
+                    _ => Failure::Protocol,
+                }),
+            ("down", Some(id)) => {
+                worker.stop(id);
                 Ok(())
             }
-            ("pulse", Some(_), Some(round))
-                if matches!(ui.status, Status::Connecting | Status::Recording) =>
-            {
-                capture.as_mut().ok_or(Failure::Protocol).and_then(|c| {
-                    c.push_interleaved(&pulse(), 2, |pcm| round.audio(pcm))
-                        .map_err(audio_error)
-                })
+            ("up", Some(id)) if worker.release_stops(id, Instant::now()) => {
+                worker.stop(id);
+                Ok(())
             }
-            ("poll", Some(_), Some(round)) => round.poll().map(|event| {
-                if let std::task::Poll::Ready(Some(notice)) = event {
-                    delivery = ui.observe(notice);
-                }
-            }),
-            ("next", Some(_), Some(round)) => round.receive().map(|notice| {
-                if let Some(notice) = notice {
-                    delivery = ui.observe(notice);
+            ("up", _) => Ok(()),
+            ("cancel", Some(id)) => {
+                worker.cancel(id);
+                Ok(())
+            }
+            ("pulse", Some(id)) => {
+                worker
+                    .capture_mut(id)
+                    .ok_or(io::ErrorKind::InvalidInput)?
+                    .0
+                    .callback(&pulse(), |v| v);
+                Ok(())
+            }
+            ("next" | "poll", Some(id)) => worker.read(id, command == "next").map(|done| {
+                if let Some(mut done) = done {
+                    delivery = done.delivery;
+                    // Completion does not depend on this independent, bounded close receipt.
+                    let _ = done.round.finish_close();
                 }
             }),
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
-        if let Err(why) = result {
-            if let Some(id) = ui.active().or(before) {
-                ui.fail(id, why);
+        // Generated input is clocked by commands. A real worker interleaves bounded pump and
+        // nonblocking read, rather than waiting for a network event while capture is live.
+        if result.is_ok() {
+            if let Some(id) = worker.controls().active() {
+                while let Ok(Step::Consumed(_)) = worker.pump(id) {}
             }
         }
-        if ui.active().is_none() {
-            if let Some(mut ended) = capture.take() {
-                ended.cancel();
-            }
-            wire = None;
-        }
+        let ui = worker.controls();
         let status = match ui.status {
             Status::Idle => "idle",
             Status::Connecting => "connecting",
@@ -170,6 +202,90 @@ mod checks {
     use serde_json::Value;
     use std::{io::Cursor, net::TcpListener, thread};
     use tungstenite::{accept, Message};
+
+    #[test]
+    fn absent_or_ineligible_provider_never_opens_capture() {
+        let mut worker = Coordinator::<_, GeneratedInput, LoopbackRound>::default();
+        assert_eq!(
+            worker.begin(None::<&LocalProvider>, (), None, "zh-TW", || panic!(
+                "capture"
+            )),
+            Err(StartError::Unavailable)
+        );
+        assert_eq!(worker.controls().status, Status::Idle);
+        assert_eq!(
+            worker.begin(Some(&LocalProvider(0)), (), None, "zh-TW", || panic!(
+                "capture"
+            )),
+            Err(StartError::Failed(Failure::Protocol))
+        );
+        assert!(worker.controls().active().is_none());
+    }
+
+    #[test]
+    fn failed_dial_releases_capture_and_discards_queued_onset() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = thread::spawn(move || {
+            // TCP opens, but upgrade fails before Ready.
+            drop(listener.accept().unwrap());
+        });
+        let mut worker = Coordinator::<_, GeneratedInput, LoopbackRound>::default();
+        let mut original_control = None;
+        assert!(matches!(
+            worker.begin(Some(&LocalProvider(port)), (), None, "en", || {
+                let (mut feed, drain, control) = handoff(DEVICE_RATE, 2).unwrap();
+                feed.callback(&pulse(), |v| v);
+                original_control = Some(control.clone());
+                Ok((GeneratedInput(feed, control), drain))
+            }),
+            Err(StartError::Failed(_))
+        ));
+        assert!(original_control.is_some());
+        assert!(worker.controls().active().is_none());
+        assert!(!worker.controls().preview.visible());
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn old_release_and_audio_cannot_stop_or_replace_a_new_source() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let provider = LocalProvider(listener.local_addr().unwrap().port());
+        let peer = thread::spawn(move || {
+            for _ in 0..2 {
+                let mut ws = accept(listener.accept().unwrap().0).unwrap();
+                let _open = ws.read().unwrap();
+                // The client ends both rounds before Ready, with no Stop or binary frame.
+                assert!(!matches!(
+                    ws.read(),
+                    Ok(Message::Text(_) | Message::Binary(_))
+                ));
+            }
+        });
+        let mut worker = Coordinator::<_, GeneratedInput, LoopbackRound>::default();
+        let source = || {
+            let (feed, drain, ctrl) = handoff(DEVICE_RATE, 2).unwrap();
+            Ok((GeneratedInput(feed, ctrl), drain))
+        };
+        let old = worker
+            .begin(Some(&provider), 1, None, "en", source)
+            .unwrap();
+        worker.stop(old);
+        assert_eq!(worker.controls().status, Status::Cancelled);
+        let new = worker
+            .begin(Some(&provider), 2, None, "en", source)
+            .unwrap();
+        assert_ne!(old, new);
+        worker.stop(old);
+        worker.cancel(old);
+        assert!(worker.read(old, true).unwrap().is_none());
+        assert_eq!(worker.pump(old), Ok(Step::Closed));
+        assert!(worker.capture_mut(old).is_none());
+        assert!(worker.capture_mut(new).is_some());
+        assert_eq!(worker.controls().active(), Some(new));
+        drop(worker);
+        peer.join().unwrap();
+    }
 
     #[test]
     fn local_shortcut_to_streaming_preview_and_bound_stdout_delivers_once() {
