@@ -270,3 +270,101 @@ fn an_old_socket_cannot_clear_or_deliver_to_a_new_recording_preview() {
     assert_eq!(view.sentences, vec!["新一輪".to_string()]);
     peer.join().unwrap();
 }
+
+#[test]
+fn committed_preview_survives_tail_revisions_and_is_never_a_delivery() {
+    use tingzi_b2_loopback::streaming_preview::Preview;
+    let (mut round, peer) = setup(|mut peer| {
+        ready(&mut peer);
+        for event in [
+            json!({"kind":"interim","round":ID,"text":"明天"}),
+            json!({"kind":"interim","round":ID,"text":"明天開會"}),
+            json!({"kind":"segment","round":ID,"sequence":1,"text":"明天開會。"}),
+            json!({"kind":"segment","round":ID,"sequence":1,"text":"不能改寫首段"}),
+            json!({"kind":"segment","round":ID - 1,"sequence":2,"text":"上一輪段落"}),
+            json!({"kind":"segment","round":ID,"sequence":3,"text":"不能跳號"}),
+            json!({"kind":"interim","round":ID,"text":"看 ECG"}),
+            json!({"kind":"interim","round":ID,"text":"看 ECG 與 MRI"}),
+            json!({"kind":"interim","round":ID,"text":""}),
+            json!({"kind":"segment","round":ID,"sequence":2,"text":"準備報告。"}),
+        ] {
+            send(&mut peer, event);
+        }
+        finish(&mut peer);
+        send(
+            &mut peer,
+            json!({"kind":"final","round":ID,"text":"明天開會，請準備報告。"}),
+        );
+        // Once the definitive text arrives, later preview messages cannot revise anything.
+        send(
+            &mut peer,
+            json!({"kind":"segment","round":ID,"sequence":3,"text":"晚到的段落"}),
+        );
+        send(&mut peer, json!({"kind":"completed","round":ID}));
+    });
+    let mut preview = Preview::default();
+    preview.begin(ID);
+    for (dirty, version, stable, lines) in [
+        (false, 1, 0, vec![]),
+        (true, 2, 0, vec!["明天"]),
+        (true, 3, 0, vec!["明天開會"]),
+        (true, 4, 1, vec!["明天開會。"]),
+        (false, 4, 1, vec!["明天開會。"]),
+        (false, 4, 1, vec!["明天開會。"]),
+        (false, 4, 1, vec!["明天開會。"]),
+        (true, 5, 1, vec!["明天開會。", "看 ECG"]),
+        (true, 6, 1, vec!["明天開會。", "看 ECG 與 MRI"]),
+        (true, 7, 1, vec!["明天開會。"]),
+        (true, 8, 2, vec!["明天開會。", "準備報告。"]),
+    ] {
+        let (changed, delivery) = round.receive_into(&mut preview).unwrap();
+        assert_eq!(changed, dirty);
+        assert!(delivery.is_none());
+        assert_eq!(
+            serde_json::to_value(&preview).unwrap(),
+            json!({
+                "recording_id":ID, "version":version, "segments":stable, "sentences":lines,
+                "pending":0, "fallback":false,
+            })
+        );
+    }
+    round.stop().unwrap();
+    for _ in 0..2 {
+        let (changed, delivery) = round.receive_into(&mut preview).unwrap();
+        assert!(!changed && delivery.is_none());
+    }
+    let (changed, delivery) = round.receive_into(&mut preview).unwrap();
+    assert!(changed && !preview.visible());
+    let delivery = delivery.unwrap();
+    assert_eq!(delivery.round.get(), ID);
+    assert_eq!(delivery.text, "明天開會，請準備報告。");
+    assert!(round.receive_into(&mut preview).is_err());
+    peer.join().unwrap();
+}
+
+#[test]
+fn cancelling_after_a_stable_segment_clears_only_that_round() {
+    use tingzi_b2_loopback::streaming_preview::Preview;
+    let (mut round, peer) = setup(|mut peer| {
+        ready(&mut peer);
+        send(
+            &mut peer,
+            json!({"kind":"segment","round":ID,"sequence":1,"text":"不可貼上"}),
+        );
+        assert!(peer.read().is_err());
+    });
+    let mut preview = Preview::default();
+    preview.begin(ID);
+    assert!(round.receive_into(&mut preview).unwrap().1.is_none());
+    assert!(round.receive_into(&mut preview).unwrap().1.is_none());
+    assert_eq!(preview.sentences, ["不可貼上"]);
+    assert!(round.cancel_preview(&mut preview));
+    assert!(!preview.visible());
+    preview.begin(ID + 1);
+    assert!(round.receive_into(&mut preview).is_err());
+    assert_eq!(
+        serde_json::to_value(&preview).unwrap()["recording_id"],
+        ID + 1
+    );
+    peer.join().unwrap();
+}

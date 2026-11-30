@@ -39,11 +39,28 @@ const PING_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Reply {
-    Ready { round: NonZeroU64 },
-    Interim { round: NonZeroU64, text: String },
-    Final { round: NonZeroU64, text: String },
-    Completed { round: NonZeroU64 },
-    Error { round: NonZeroU64 },
+    Ready {
+        round: NonZeroU64,
+    },
+    Interim {
+        round: NonZeroU64,
+        text: String,
+    },
+    Segment {
+        round: NonZeroU64,
+        sequence: usize,
+        text: String,
+    },
+    Final {
+        round: NonZeroU64,
+        text: String,
+    },
+    Completed {
+        round: NonZeroU64,
+    },
+    Error {
+        round: NonZeroU64,
+    },
 }
 
 /// RFC 6455 wire evidence, not transcription success. No close reason or user text is recorded.
@@ -415,6 +432,11 @@ impl LoopbackTransport {
         let (round, event) = match reply {
             Reply::Ready { round } => (round, Event::Ready),
             Reply::Interim { round, text } => (round, Event::Interim(text)),
+            Reply::Segment {
+                round,
+                sequence,
+                text,
+            } => (round, Event::Segment { sequence, text }),
             Reply::Final { round, text } => (round, Event::Final(text)),
             Reply::Completed { round } => (round, Event::Completed),
             Reply::Error { round } => (round, Event::Error(Failure::Transport)),
