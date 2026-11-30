@@ -204,7 +204,49 @@ impl Write for ClockedIo {
         self.io(|tcp| tcp.write(bytes))
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.remaining()?;
+        // Plain TcpStream has no user-space write buffer. A cancellation or timeout
+        // here cannot revoke bytes already accepted by write(). Writes and waits stay
+        // fenced, and the close reader still checks cancellation after the send.
         self.tcp.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, TcpListener};
+
+    #[test]
+    fn late_cancel_or_timeout_does_not_revoke_written_bytes_or_admit_more() {
+        for cancelled in [true, false] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let abort = CancelHandle::new();
+            let mut io =
+                ClockedIo::new(tcp, abort.clone(), Instant::now() + Duration::from_secs(5))
+                    .unwrap();
+            io.write_all(b"accepted").unwrap();
+            let mut wire = [0; 8];
+            peer.read_exact(&mut wire).unwrap();
+            assert_eq!(&wire, b"accepted");
+
+            // Put the stop exactly between the accepted write and TcpStream::flush().
+            // A peer receiving a complete Close can wake cancellation in this window.
+            let expected = if cancelled {
+                abort.cancel();
+                io::ErrorKind::NotConnected
+            } else {
+                io.deadline = Instant::now();
+                io::ErrorKind::TimedOut
+            };
+            io.flush()
+                .expect("plain TCP flush must not revoke a completed write");
+            assert_eq!(io.write_all(b"remaining").unwrap_err().kind(), expected);
+            assert_eq!(io.wait().unwrap_err().kind(), expected);
+            drop(io);
+            assert_eq!(peer.read(&mut wire).unwrap(), 0); // no retransmit or partial remainder
+        }
     }
 }
