@@ -1,6 +1,7 @@
 """Write the third-party notices that go inside Tingzi.app, from the output of `cargo metadata`."""
 import json
 from pathlib import Path
+import re
 import sys
 
 # The Windows packager already knows which licences have been reviewed and where each package keeps its text.
@@ -22,8 +23,19 @@ def notices(metadata_paths, destination):
     entries = {}
     dependencies = dependency_notices(metadata, entries)
     combined = ['Third-party notices for Tingzi on macOS\n',
-                'The app is built from the Rust packages below, each unmodified from crates.io; packages under MPL-2.0 are available in source form there.\n',
+                'Rust packages and Git revisions are pinned in Cargo.lock. For packages distributed by crates.io under MPL-2.0, the source is available there.\n',
                 'Online recognition uses the third-party codex-asr library: https://github.com/wangnov/codex-asr\n']
+    # Only display a reviewed public origin and the revision Cargo actually resolved.
+    # Never echo arbitrary metadata URLs (which can include local paths or credentials).
+    cpal_revisions = set()
+    for item in metadata['packages']:
+        if item['name'] == 'cpal':
+            pinned = re.fullmatch(r'git\+https://github\.com/RustAudio/cpal(?:\.git)?(?:\?[^#]*)?#([0-9a-f]{40})',
+                                  item.get('source') or '')
+            if pinned:
+                cpal_revisions.add(pinned[1])
+    for revision in sorted(cpal_revisions):
+        combined.append('macOS audio uses upstream CPAL: https://github.com/RustAudio/cpal/tree/' + revision + '\n')
     for item in dependencies:
         combined.append('\n===== Rust dependency ' + item['name'] + ' ' + item['version'] + ' (' + item['license'] + ') =====\n')
         for name in sorted(item['notices']):

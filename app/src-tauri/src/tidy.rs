@@ -7,6 +7,21 @@ fn chinese(c: char) -> bool {
     matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}')
 }
 
+/// Text in an embedded word/number (e.g. café, β blocker, 5 µg).
+/// Han characters delimit an embedded word even when there is no space.
+pub(crate) fn word_character(c: char) -> bool {
+    !chinese(c) && (c.is_alphanumeric() || matches!(c, '\u{0300}'..='\u{036f}'))
+}
+
+/// Retain spaces in an embedded Latin clause without carrying them across a Han boundary.
+fn after_word(out: &[char]) -> bool {
+    out.iter()
+        .rev()
+        .copied()
+        .find(|c| !matches!(c, ',' | '.' | '!' | '?' | ';' | ':'))
+        .is_some_and(word_character)
+}
+
 /// Punctuation that ends a clause; the next characters start a new one.
 fn breaks(c: char) -> bool {
     matches!(c, '，' | '。' | '！' | '？' | '；' | '、' | '：' | '…')
@@ -32,7 +47,7 @@ fn repair_punctuation(text: &str) -> Vec<char> {
             let next = source[at..].iter().copied().find(|c| !c.is_whitespace());
             match (before, next) {
                 (Some(left), Some(right)) if chinese(left) && chinese(right) => out.push('，'),
-                (Some(left), Some(right)) if left.is_ascii_alphanumeric() && right.is_ascii_alphanumeric() => out.push(' '),
+                (_, Some(right)) if word_character(right) && after_word(&out) => out.push(' '),
                 _ => {}
             }
             while at < source.len() && source[at].is_whitespace() {
@@ -46,11 +61,24 @@ fn repair_punctuation(text: &str) -> Vec<char> {
             '!' => '！',
             ';' => '；',
             ':' => '：',
-            // A full stop between digits or letters is a decimal point or part of a name.
-            '.' if !source.get(at + 1).is_some_and(|next| next.is_ascii_alphanumeric()) => '。',
+            '.' => {
+                let next = source.get(at + 1).copied();
+                let token = |c| chinese(c) || word_character(c);
+                // A directly joined dot may be a decimal, version or domain separator,
+                // including wiki.台灣.tw. Only a real boundary makes a Chinese full stop.
+                let joined = at > 0 && token(source[at - 1]) && next.is_some_and(token);
+                if joined || next.is_some_and(word_character) { '.' } else { '。' }
+            }
             _ => c,
         };
-        out.push(if wide != c && before.is_some_and(chinese) { wide } else { c });
+        // An ASCII mark after an acronym or unit still belongs to a Chinese clause if
+        // the next nonspace character is Han. Leave v3.1, 1,234 and "foo, bar" intact.
+        let chinese_context = || {
+            before.is_some_and(chinese)
+                || (before.is_some_and(word_character)
+                    && source[at + 1..].iter().copied().find(|c| !c.is_whitespace()).is_some_and(chinese))
+        };
+        out.push(if wide != c && chinese_context() { wide } else { c });
         at += 1;
     }
     out
@@ -114,7 +142,7 @@ pub fn tidy(text: &str) -> String {
     }
     // A sentence of several clauses gets its full stop; a short phrase, such as a name or a search, does not.
     let clauses = chars.iter().any(|c| matches!(c, '，' | '；'));
-    if clauses && chars.last().is_some_and(|last| chinese(*last) || last.is_ascii_alphanumeric()) {
+    if clauses && chars.last().is_some_and(|last| chinese(*last) || word_character(*last)) {
         chars.push('。');
     }
     chars.into_iter().collect()
@@ -144,6 +172,41 @@ mod tests {
         assert_eq!(tidy("今天下午三點開會 請先準備報告"), "今天下午三點開會，請先準備報告。");
         assert_eq!(tidy("好的,沒問題!"), "好的，沒問題！");
         assert_eq!(tidy("版本是 3.5，用 GitHub Actions 跑"), "版本是3.5，用GitHub Actions跑。");
+    }
+
+    #[test]
+    fn accented_words_and_medication_units_keep_word_spaces() {
+        assert_eq!(tidy("請註記 café au lait 並開 β blocker"), "請註記café au lait並開β blocker");
+        assert_eq!(tidy("調整劑量 5 µg, spaced 6 h apart"), "調整劑量5 µg, spaced 6 h apart");
+        assert_eq!(tidy("註記 cafe\u{301} au lait"), "註記cafe\u{301} au lait");
+    }
+
+    #[test]
+    fn punctuation_at_a_chinese_clause_after_a_latin_term() {
+        assert_eq!(tidy("先做 ECG, 再記錄血壓."), "先做ECG，再記錄血壓。");
+        assert_eq!(tidy("可先用 FDA. 接著確認"), "可先用FDA。接著確認");
+        assert_eq!(tidy("使用 v3.0.1, beta build"), "使用v3.0.1, beta build");
+        assert_eq!(tidy("資料庫 example.com:443，1,234.5"), "資料庫example.com:443，1,234.5。");
+    }
+
+    #[test]
+    fn embedded_dots_keep_ascii_unicode_domains_and_versions() {
+        for (heard, expected) in [
+            ("請開啟 docs.example.com 查詢", "請開啟docs.example.com查詢"),
+            ("請開啟 wiki.台灣.tw 查詢", "請開啟wiki.台灣.tw查詢"),
+            ("請開啟 café.台灣.tw 查詢", "請開啟café.台灣.tw查詢"),
+            ("請開啟 https://例子.台灣", "請開啟https://例子.台灣"),
+            ("請使用 1.25 mg 與 v3.0.1", "請使用1.25 mg與v3.0.1"),
+        ] {
+            assert_eq!(tidy(heard), expected);
+        }
+    }
+
+    #[test]
+    fn dots_at_clause_boundaries_still_widen() {
+        assert_eq!(tidy("可先用 FDA. 接著確認"), "可先用FDA。接著確認");
+        assert_eq!(tidy("先看設定. 再繼續."), "先看設定。再繼續。");
+        assert_eq!(tidy("先看設定 .再繼續"), "先看設定。再繼續");
     }
 
     #[test]

@@ -10,7 +10,6 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
-pub const NO_FILE: &str = "Claude Code 只能在自己的視窗聽寫，不能匯入 WAV。";
 const LIMIT: usize = 64 * 1024;
 const WINDOW: Duration = Duration::from_secs(3 * 60);
 const TOKEN: &str = "TINGZI_DRAFT_TICKET";
@@ -23,11 +22,6 @@ fn cli() -> Option<PathBuf> {
     let home = sys::home();
     let path = home.join(".local").join("bin").join("claude.exe");
     (sys::PLATFORM == "windows" && home.is_absolute() && path.is_file()).then_some(path)
-}
-
-/// The supported editor callback is not evidence of programmatic voice readiness or finalization.
-pub fn problem() -> Option<String> {
-    Some("Claude 快捷鍵聽寫尚未可用。".into())
 }
 
 fn manual_problem() -> Option<String> {
@@ -387,8 +381,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn direct_claude_is_unavailable_even_when_the_manual_cli_exists() {
-        assert_eq!(problem().as_deref(), Some("Claude 快捷鍵聽寫尚未可用。"));
+    fn valid_manual_login_and_saved_choice_cannot_enable_direct_claude() {
+        use crate::settings::{Engine, Settings};
+
+        // A well-shaped login status is enough for the parked manual host check,
+        // but says nothing about product access to a direct speech provider.
+        assert!(auth_shape(br#"{"loggedIn":true,"authMethod":"claude.ai"}"#));
+        let prefs = Settings { engine: Some(Engine::Claude), ..Settings::default() };
+        assert_eq!(
+            crate::recognise::problem(prefs.engine(), &prefs).as_deref(),
+            Some(crate::recognise::CLAUDE_UNAVAILABLE)
+        );
     }
     #[test]
     fn inactive_or_expired_request_cannot_launch_the_voice_host() {

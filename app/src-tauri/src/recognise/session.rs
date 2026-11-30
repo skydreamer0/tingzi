@@ -9,6 +9,7 @@
 use std::num::NonZeroU64;
 
 const MAX_TEXT: usize = 64 * 1024;
+const MAX_SEGMENTS: usize = 1024;
 const MAX_PCM_CHUNK: usize = 2 * 16_000 * 2;
 // One second of canonical PCM. Losing the onset must not silently deliver a truncated result.
 const MAX_PREROLL: usize = 16_000 * 2;
@@ -18,11 +19,20 @@ pub enum Failure {
     Transport,
     Protocol,
     MissingFinal,
+    /// Device stop returned but its callback never sealed the last native block.
+    CaptureTimeout,
 }
 
 pub(super) enum Event {
     Ready,
+    /// A full snapshot of the current mutable tail (empty clears only that tail).
     Interim(String),
+    /// The next immutable preview segment, one-based. Replaces the current tail.
+    /// Not a whole-recording final and never eligible for insertion.
+    Segment {
+        sequence: usize,
+        text: String,
+    },
     /// The host's explicit whole-round result, not a segment endpoint or partial.
     Final(String),
     /// The host's explicit acknowledgement after the tail, never EOF or a timeout.
@@ -34,6 +44,10 @@ pub(super) enum Event {
 pub enum Output {
     Ready,
     Interim(String),
+    Segment {
+        sequence: usize,
+        text: String,
+    },
     /// The final is held; no text can leave the gate until Completed.
     Final,
     Completed(Option<String>),
@@ -83,6 +97,8 @@ pub(super) struct Gate {
     language: String,
     phase: Phase,
     final_text: Option<String>,
+    committed_segments: usize,
+    committed_bytes: usize,
     preroll: Vec<u8>,
 }
 
@@ -104,6 +120,8 @@ impl Gate {
             language: language.into(),
             phase: Phase::Connecting,
             final_text: None,
+            committed_segments: 0,
+            committed_bytes: 0,
             preroll: Vec::new(),
         })
     }
@@ -170,6 +188,8 @@ impl Gate {
     fn close(&mut self) {
         self.phase = Phase::Closed;
         self.final_text = None;
+        self.committed_segments = 0;
+        self.committed_bytes = 0;
         self.preroll = Vec::new();
     }
 
@@ -194,10 +214,28 @@ impl Gate {
             (Phase::Recording | Phase::Draining, Event::Interim(text))
                 if self.final_text.is_none() =>
             {
-                if text.len() > MAX_TEXT {
+                if text.len() > MAX_TEXT - self.committed_bytes {
                     return self.fail(Failure::Protocol);
                 }
                 Some(Output::Interim(text))
+            }
+            (Phase::Recording | Phase::Draining, Event::Segment { sequence, text })
+                if self.final_text.is_none() =>
+            {
+                // Never rewrite a published prefix, nor invent a missing segment. The host
+                // may still provide the next exact sequence and an independent whole final.
+                if sequence != self.committed_segments + 1 {
+                    return None;
+                }
+                if sequence > MAX_SEGMENTS
+                    || text.len() > MAX_TEXT - self.committed_bytes
+                    || text.trim().is_empty()
+                {
+                    return self.fail(Failure::Protocol);
+                }
+                self.committed_segments = sequence;
+                self.committed_bytes += text.len();
+                Some(Output::Segment { sequence, text })
             }
             (Phase::Draining, Event::Final(text)) => {
                 if text.len() > MAX_TEXT || self.final_text.as_ref().is_some_and(|old| *old != text)
@@ -405,6 +443,62 @@ mod tests {
         assert_eq!(
             early.observed(id(1), Event::Completed),
             Some(Output::Error(Failure::Protocol))
+        );
+    }
+
+    #[test]
+    fn bounds_stable_preview_count_and_shared_bytes() {
+        let event = |sequence, text: &str| Event::Segment {
+            sequence,
+            text: text.into(),
+        };
+        let mut ready = gate();
+        ready.observed(id(1), Event::Ready);
+        for sequence in 1..=MAX_SEGMENTS {
+            assert!(matches!(
+                ready.observed(id(1), event(sequence, "x")),
+                Some(Output::Segment { sequence: got, .. }) if got == sequence
+            ));
+        }
+        assert_eq!(
+            ready.observed(id(1), event(MAX_SEGMENTS + 1, "x")),
+            Some(Output::Error(Failure::Protocol))
+        );
+
+        let mut ready = gate();
+        ready.observed(id(1), Event::Ready);
+        let prefix = "x".repeat(MAX_TEXT - 3);
+        assert!(matches!(
+            ready.observed(id(1), event(1, &prefix)),
+            Some(Output::Segment { .. })
+        ));
+        assert_eq!(
+            ready.observed(id(1), Event::Interim("聽".into())),
+            Some(Output::Interim("聽".into()))
+        );
+        assert_eq!(
+            ready.observed(id(1), Event::Interim("聽字".into())),
+            Some(Output::Error(Failure::Protocol))
+        );
+        assert_eq!(ready.observed(id(1), Event::Completed), None);
+    }
+
+    #[test]
+    fn a_stable_segment_never_substitutes_for_the_whole_final() {
+        let mut ready = gate();
+        ready.observed(id(1), Event::Ready);
+        let stable = ready.observed(
+            id(1),
+            Event::Segment {
+                sequence: 1,
+                text: "僅有段落".into(),
+            },
+        );
+        assert!(matches!(stable, Some(Output::Segment { .. })));
+        assert_eq!(ready.finish(id(1)), Some(Finish::Drain));
+        assert_eq!(
+            ready.observed(id(1), Event::Completed),
+            Some(Output::Error(Failure::MissingFinal))
         );
     }
 }

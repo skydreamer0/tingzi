@@ -42,6 +42,11 @@ impl Spot {
         crate::sys::spot()
     }
 
+    /// Process- or window-level identity alone cannot distinguish two input fields.
+    fn matches_field(self, current: Self) -> bool {
+        self.window != 0 && self.process != 0 && self.focus != 0 && self == current
+    }
+
     pub fn ours(&self) -> bool {
         self.process == std::process::id()
     }
@@ -205,6 +210,8 @@ pub trait Desk {
     fn clipboard_holds(&mut self, text: &str) -> bool;
     /// Whether the keyboard is still where recording started.
     fn still_there(&mut self) -> bool;
+    /// A final owned by a background recording must never bring an old window back to the front.
+    fn confirmed_target_current(&mut self) -> bool { self.still_there() }
     /// Writes straight into a standard text box, without the clipboard. False when the field is not one.
     fn write_directly(&mut self, text: &str) -> bool;
     /// Native B2 delivery. Once claimed, refusal or uncertain delivery never falls through to paste.
@@ -284,7 +291,7 @@ fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn
     // check the generation after each potentially blocking focus probe. Other engines keep
     // their existing copy-first behavior.
     let may_write = || !generation_bound || !cancelled();
-    let initially_aimed = !generation_bound || mode != Mode::Insert || desk.still_there();
+    let initially_aimed = !generation_bound || mode != Mode::Insert || desk.confirmed_target_current();
     if !may_write() { return Outcome::cancelled(); }
     if generation_bound && mode == Mode::Insert {
         if !initially_aimed {
@@ -398,14 +405,18 @@ impl Desk for Desktop {
         now.window == self.target.window && now.process == self.target.process && (self.target.focus == 0 || now.focus == self.target.focus)
     }
 
-    #[cfg(windows)]
+    fn confirmed_target_current(&mut self) -> bool {
+        self.target.focus != 0 && !(self.watched && left_target()) && self.target.matches_field(Spot::current())
+    }
+
     fn write_confirmed(&mut self, text: &str, cancelled: &dyn Fn() -> bool) -> Option<ConfirmedWrite> {
+        // Only the native writer can attest that this is the original editable field.
+        // A browser's shared window handle or macOS frontmost PID is not that proof.
         let target = self.target;
-        crate::sys::write_confirmed_edit(&target, text, &|| {
-            let current = Spot::current();
-            !cancelled() && !(self.watched && left_target()) && current.window == target.window
-                && current.process == target.process && current.focus == target.focus
-        })
+        let result = crate::sys::write_confirmed_edit(&target, text, &|| {
+            !cancelled() && !(self.watched && left_target()) && target.matches_field(Spot::current())
+        });
+        Some(result.unwrap_or(ConfirmedWrite::Refused))
     }
 
     fn write_directly(&mut self, text: &str) -> bool {
@@ -550,6 +561,27 @@ mod tests {
                 assert!(desk.copies.is_empty() && desk.written.is_none());
             }
         }
+    }
+
+    #[test]
+    fn b2_requires_the_same_nonzero_process_window_and_input_control() {
+        let original = Spot { window: 10, process: 20, focus: 30 };
+        assert!(original.matches_field(original));
+        for other in [Spot { window: 11, ..original }, Spot { process: 21, ..original },
+            Spot { focus: 31, ..original }, Spot { focus: 0, ..original }] {
+            assert!(!original.matches_field(other));
+        }
+        for unproven in [Spot { window: 0, ..original }, Spot { process: 0, ..original }, Spot { focus: 0, ..original }] {
+            assert!(!unproven.matches_field(unproven));
+        }
+    }
+
+    #[test]
+    fn unverified_desktop_fields_refuse_b2_without_touching_the_pasteboard() {
+        // No live app is probed: a missing control cannot prove the target even on an active PID.
+        let mut desk = Desktop::new(Spot { window: 10, process: 20, focus: 0 });
+        assert!(!desk.confirmed_target_current());
+        assert!(matches!(desk.write_confirmed("姓名🙂", &never), Some(ConfirmedWrite::Refused)));
     }
 
     #[test]

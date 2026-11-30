@@ -332,17 +332,11 @@ byId('settings').addEventListener('click', () => invoke('open_settings'));
 editor.addEventListener('input', () => { round++; voice.text = editor.value; invoke('set_preview', { text: editor.value }); });
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && capsule.dataset.layout === 'editor') goHome(); });
 
-listen('voice', event => receive(event.payload));
-const previewListening = listen('voice-preview', event => receiveStreamingPreview(event.payload));
 listen('settle', event => { settleMs = Number(event.payload) * 1000; settleLater(); });
 listen('notice', event => notice(event.payload));
 listen('microphone', event => { substitute = event.payload; render(); });
-listen('layout', event => setLayout(event.payload));
-listen('side', event => setSide(event.payload));
 listen('closing', () => fold('docked'));
 listen('shorten', event => shorten(Number(event.payload)));
-listen('look', event => applyLook(event.payload));
-listen('mode', event => { mode = event.payload; render(); });
 // Square root keeps quiet speech visible on the meter.
 listen('level', event => {
   heard = Math.sqrt(Math.min(1, Math.max(0, Number(event.payload) || 0)));
@@ -362,12 +356,27 @@ function applyLook(look) {
   render();
 }
 
-previewListening.then(() => invoke('facts')).then(facts => {
-  if (facts.platform === 'macos') document.getElementById('paste-last-hint').textContent = 'Option+Shift+Z 再貼上一則';
-  mode = facts.mode;
-  applyLook(facts);
-  setSide(facts.side);
-  setLayout(facts.layout);
-  receive({ state: facts.state, message: facts.message, text: facts.text });
-  receiveStreamingPreview(facts.streaming_preview);
+// Install the live listeners before requesting the first snapshot. A delayed response must not
+// overwrite a more recent event in any field, especially a completed transcript or its editor.
+const liveFields = new Set();
+const initialListener = (name, apply) => listen(name, ({ payload }) => {
+  liveFields.add(name);
+  apply(payload);
+});
+const setMode = next => { mode = next; render(); };
+Promise.all([
+  initialListener('voice', receive),
+  initialListener('layout', setLayout),
+  initialListener('side', setSide),
+  initialListener('look', applyLook),
+  initialListener('mode', setMode),
+  listen('voice-preview', ({ payload }) => receiveStreamingPreview(payload)),
+]).then(() => invoke('facts')).then(facts => {
+  if (facts.platform === 'macos') byId('paste-last-hint').textContent = 'Option+Shift+Z 再貼上一則';
+  if (!liveFields.has('mode')) setMode(facts.mode);
+  if (!liveFields.has('look')) applyLook(facts);
+  if (!liveFields.has('side')) setSide(facts.side);
+  if (!liveFields.has('layout')) setLayout(facts.layout);
+  if (!liveFields.has('voice')) receive({ state: facts.state, message: facts.message, text: facts.text });
+  receiveStreamingPreview(facts.streaming_preview); // It already rejects snapshots older than its event version.
 });

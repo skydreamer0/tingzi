@@ -169,7 +169,7 @@ fn merged(records: &[String], count: usize) -> Vec<String> {
 
 fn engine_name(engine: Engine) -> &'static str {
     match engine {
-        Engine::Claude => "Claude Code 手動聽寫",
+        Engine::Claude => "Claude",
         Engine::Local => "本機 Whisper",
         Engine::Codex => "Codex 線上辨識",
         Engine::Api => "自選雲端服務",
@@ -189,7 +189,14 @@ fn choices(prefs: &Settings) -> Vec<String> {
     let usual = |url: &str| if url.trim_end_matches('/') == crate::settings::DEFAULT_API_URL { "OpenAI" } else { "自訂網址" };
     let mut lines = vec![format!("辨識方式：{}", engine_name(prefs.engine()))];
     match prefs.engine() {
-        Engine::Claude => lines.push("在 Claude Code 終端口述，不從聽字上傳錄音。".into()),
+        Engine::Claude => {
+            let state = if crate::recognise::problem(Engine::Claude, prefs).is_some() {
+                "尚未接通"
+            } else {
+                "可用"
+            };
+            lines.push(format!("Claude 辨識：{state}"));
+        }
         Engine::Local => {
             lines.push(format!("本機模型：{}・顯示卡加速：{}", prefs.local_model.as_deref().unwrap_or("預設"), on(prefs.gpu)))
         }
@@ -271,6 +278,15 @@ pub fn version_line() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_report_uses_product_provider_without_a_terminal_instruction() {
+        let prefs = Settings { engine: Some(Engine::Claude), ..Settings::default() };
+        let lines = choices(&prefs);
+        assert_eq!(lines[0], "辨識方式：Claude");
+        assert!(matches!(lines[1].as_str(), "Claude 辨識：尚未接通" | "Claude 辨識：可用"));
+        assert!(lines.iter().all(|line| !line.contains("Claude Code")));
+    }
 
     #[test]
     fn stamps_read_as_dates() {

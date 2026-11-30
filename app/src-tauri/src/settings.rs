@@ -5,6 +5,45 @@ use crate::hotkey::Hotkey;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
 
+/// Local preferences only. Keeping a choice never connects a provider, selects an engine,
+/// or sends a word list. Provider support must be checked separately before use.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClaudeDictation {
+    pub language: String,
+    pub keyterms: Vec<String>,
+}
+
+impl ClaudeDictation {
+    pub fn checked(self) -> Result<Self, &'static str> {
+        if !matches!(self.language.as_str(), "" | "zh-TW" | "en") {
+            return Err("請選擇清單中的辨識語言。");
+        }
+        let mut result = Vec::new();
+        let mut bytes = 0;
+        for line in &self.keyterms {
+            let term = line.trim();
+            if term.is_empty() { continue; }
+            if term.chars().any(char::is_control) || term.chars().count() > 80 {
+                return Err("每個詞彙請寫在一行，最多 80 個字。");
+            }
+            if result.iter().any(|saved| saved == term) { continue; }
+            bytes += term.len();
+            if result.len() == 32 || bytes > 4096 {
+                return Err("最多可儲存 32 個詞彙，合計不超過 4 KiB。");
+            }
+            result.push(term.to_owned());
+        }
+        Ok(Self { language: self.language, keyterms: result })
+    }
+}
+
+// A future or malformed optional preference must not reset the rest of the installed user's settings.
+fn read_claude_dictation<'de, D: Deserializer<'de>>(source: D) -> Result<ClaudeDictation, D::Error> {
+    let value = serde_json::Value::deserialize(source)?;
+    Ok(serde_json::from_value::<ClaudeDictation>(value).ok().and_then(|saved| saved.checked().ok()).unwrap_or_default())
+}
+
 /// Where recordings are recognised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -15,7 +54,7 @@ pub enum Engine {
     Codex,
     /// A transcription service that speaks the OpenAI API, with the user's own key.
     Api,
-    /// User-mediated dictation in a dedicated, signed-in Claude Code terminal.
+    /// Direct Claude dictation; selecting or storing a preference does not establish availability.
     Claude,
 }
 
@@ -67,6 +106,8 @@ pub struct Settings {
     /// Where recordings are recognised; None in files from before there was a choice of three.
     #[serde(deserialize_with = "lenient_engine")]
     pub engine: Option<Engine>,
+    #[serde(deserialize_with = "read_claude_dictation")]
+    pub claude_dictation: ClaudeDictation,
     pub streaming_asr: bool,
     /// The service's address, up to and including the version, such as `https://api.openai.com/v1`.
     pub api_url: String,
@@ -134,6 +175,7 @@ impl Default for Settings {
         Self {
             online: false,
             engine: None,
+            claude_dictation: ClaudeDictation::default(),
             streaming_asr: false,
             api_url: DEFAULT_API_URL.into(),
             api_model: DEFAULT_API_MODEL.into(),
@@ -236,6 +278,27 @@ impl Settings {
     }
 
     fn store_engine_at(file: &std::path::Path, engine: Engine) -> std::io::Result<Self> {
+        Self::patch_at(file, |object| {
+            object.insert("Engine".into(), serde_json::to_value(engine)?);
+            object.insert("Online".into(), (engine == Engine::Codex).into());
+            Ok(())
+        })
+    }
+
+    pub fn store_claude_dictation(choices: ClaudeDictation) -> Result<ClaudeDictation, String> {
+        Self::store_claude_dictation_at(&Self::file(), choices)
+    }
+
+    fn store_claude_dictation_at(file: &std::path::Path, choices: ClaudeDictation) -> Result<ClaudeDictation, String> {
+        let choices = choices.checked()?;
+        let saved = Self::patch_at(file, |object| {
+            object.insert("ClaudeDictation".into(), serde_json::to_value(choices)?);
+            Ok(())
+        }).map_err(|_| "無法儲存 Claude 辨識偏好；原有設定未變更。")?;
+        Ok(saved.claude_dictation)
+    }
+
+    fn patch_at(file: &std::path::Path, patch: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> std::io::Result<()>) -> std::io::Result<Self> {
         use std::io::{Error, ErrorKind, Write};
         let bad = || Error::new(ErrorKind::InvalidData, "invalid existing settings");
         let mut doc: serde_json::Value = match std::fs::read(file) {
@@ -243,9 +306,7 @@ impl Settings {
             Err(e) if e.kind() == ErrorKind::NotFound => serde_json::json!({}),
             Err(e) => return Err(e),
         };
-        let object = doc.as_object_mut().ok_or_else(bad)?;
-        object.insert("Engine".into(), serde_json::to_value(engine)?);
-        object.insert("Online".into(), (engine == Engine::Codex).into());
+        patch(doc.as_object_mut().ok_or_else(bad)?)?;
         let prefs: Self = serde_json::from_value(doc.clone()).map_err(|_| bad())?;
         if prefs.problem().is_some() { return Err(bad()); }
         let parent = file.parent().ok_or_else(bad)?;
@@ -337,6 +398,41 @@ mod tests {
         std::fs::write(&file,b"broken").unwrap();
         assert!(Settings::store_engine_at(&file,Engine::Codex).is_err());
         assert_eq!(std::fs::read(&file).unwrap(),b"broken");
+    }
+
+    #[test]
+    fn saving_claude_preferences_preserves_other_settings_and_the_current_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let old = serde_json::json!({"Engine":"codex","Online":true,"FutureKey":[3],"RefineLanguage":"en"});
+        std::fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
+        let choices = ClaudeDictation { language: "zh-TW".into(), keyterms: [" 台大醫院 ", "TNF-α inhibitor", "台大醫院", "", "🧪"]
+            .into_iter().map(str::to_owned).collect() };
+        let saved = Settings::store_claude_dictation_at(&file, choices).unwrap();
+        assert_eq!(saved.keyterms, ["台大醫院", "TNF-α inhibitor", "🧪"]);
+        let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(serde_json::from_value::<Settings>(raw.clone()).unwrap().claude_dictation, saved);
+        raw.as_object_mut().unwrap().remove("ClaudeDictation");
+        assert_eq!(raw, old);
+    }
+
+    #[test]
+    fn invalid_claude_preferences_do_not_change_the_file_or_reset_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let old = br#"{"Engine":"codex","ClaudeDictation":{"keyterms":false}}"#;
+        std::fs::write(&file, old).unwrap();
+        let prefs: Settings = serde_json::from_slice(old).unwrap();
+        assert_eq!(prefs.engine(), Engine::Codex);
+        assert_eq!(prefs.claude_dictation, ClaudeDictation::default());
+        for (lang, terms) in [
+            ("auto?", vec![]), ("", vec!["ab\ncd".into()]),
+            ("", vec!["字".repeat(81)]), ("", (0..33).map(|n| n.to_string()).collect()),
+            ("", (0..20).map(|n| format!("{n}{}", "字".repeat(78))).collect()),
+        ] {
+            assert!(Settings::store_claude_dictation_at(&file, ClaudeDictation { language: lang.into(), keyterms: terms }).is_err());
+            assert_eq!(std::fs::read(&file).unwrap(), old);
+        }
     }
 
     #[test]

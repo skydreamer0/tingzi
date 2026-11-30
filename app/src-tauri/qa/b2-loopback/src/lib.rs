@@ -4,23 +4,33 @@ mod clocked_io;
 pub use clocked_io::CancelHandle;
 use clocked_io::ClockedIo;
 use std::task::Poll;
+#[path = "../../../src/recognise/adapter.rs"]
+mod adapter;
 #[path = "../../../src/recognise/presentation.rs"]
 pub mod presentation;
 #[path = "../../../src/recognise/session.rs"]
 mod session;
 #[path = "../../../src/streaming_preview.rs"]
 pub mod streaming_preview;
-use session::{Event, Finish, Gate, Pcm16Le};
+use adapter::{Adapter, Transport};
+use session::Event;
 pub use session::{Failure, Notice, Output};
 
 use serde::Deserialize;
 use serde_json::json;
+use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
-use tungstenite::{client::client_with_config, protocol::WebSocketConfig, Message, WebSocket};
+use tungstenite::{
+    client::client_with_config,
+    error::ProtocolError,
+    protocol::{frame::coding::CloseCode, CloseFrame, WebSocketConfig},
+    Error as WsError, Message, WebSocket,
+};
 
 const IO_WAIT: Duration = Duration::from_secs(2);
+const CLOSE_WAIT: Duration = Duration::from_millis(450);
 // JSON escaping can expand a 64 KiB string; independently cap wire input before allocation.
 const MAX_WIRE: usize = 128 * 1024;
 const MAX_RECORDING: Duration = Duration::from_secs(20 * 60);
@@ -29,17 +39,66 @@ const PING_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Reply {
-    Ready { round: NonZeroU64 },
-    Interim { round: NonZeroU64, text: String },
-    Final { round: NonZeroU64, text: String },
-    Completed { round: NonZeroU64 },
-    Error { round: NonZeroU64 },
+    Ready {
+        round: NonZeroU64,
+    },
+    Interim {
+        round: NonZeroU64,
+        text: String,
+    },
+    Segment {
+        round: NonZeroU64,
+        sequence: usize,
+        text: String,
+    },
+    Final {
+        round: NonZeroU64,
+        text: String,
+    },
+    Completed {
+        round: NonZeroU64,
+    },
+    Error {
+        round: NonZeroU64,
+    },
 }
 
-pub struct LoopbackRound {
+/// RFC 6455 wire evidence, not transcription success. No close reason or user text is recorded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CloseEvidence {
+    /// The local Close was successfully flushed to the socket, not necessarily read by the peer.
+    pub sent: bool,
+    pub outcome: CloseOutcome,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CloseOutcome {
+    /// A valid peer Close was read after application completion. An empty frame has no code.
+    /// A non-1000 status is still real peer evidence, not an assertion of normal closure.
+    Peer {
+        code: Option<u16>,
+    },
+    /// The peer closed before application completion. Receipt never substitutes for Completed.
+    PeerBeforeCompleted,
+    TimedOut,
+    Disconnected,
+    Protocol,
+    Cancelled,
+    Transport,
+}
+
+pub struct LoopbackRound(Adapter<LoopbackTransport>);
+
+struct PendingClose {
+    socket: WebSocket<ClockedIo>,
+    deadline: Instant,
+}
+
+struct LoopbackTransport {
     id: NonZeroU64,
-    gate: Gate,
     socket: Option<WebSocket<ClockedIo>>,
+    closing: Option<PendingClose>,
+    close_evidence: Option<CloseEvidence>,
     phase_end: Instant,
     fragment_end: Option<Instant>,
     unaccounted_bytes: u64,
@@ -63,7 +122,101 @@ impl LoopbackRound {
         language: &str,
         abort: CancelHandle,
     ) -> Result<Self, Failure> {
-        let gate = Gate::start(id, language).ok_or(Failure::Protocol)?;
+        let mut adapter = Adapter::new(id, language, LoopbackTransport::new(id))?;
+        adapter.transport().connect(port, language, abort)?;
+        Ok(Self(adapter))
+    }
+
+    fn active(&mut self) -> Result<&mut Adapter<LoopbackTransport>, Failure> {
+        if self.0.transport().closing.is_some() {
+            // Legacy callers may probe after Completed; never abort the independent close path.
+            return Err(Failure::Transport);
+        }
+        Ok(&mut self.0)
+    }
+
+    pub fn heartbeat(&mut self) -> Result<bool, Failure> {
+        let result = self.active()?.transport().heartbeat();
+        if result.is_err() {
+            self.0.cancel();
+        }
+        result
+    }
+
+    pub fn audio(&mut self, bytes: &[u8]) -> Result<(), Failure> {
+        self.active()?.audio(bytes)
+    }
+
+    pub fn stop(&mut self) -> Result<(), Failure> {
+        self.0.stop_after_tail()
+    }
+
+    pub fn cancel(&mut self) {
+        self.0.transport().mark_cancelled();
+        self.0.cancel();
+    }
+
+    /// Drive the bounded closing handshake after emitting the application's Completed notice.
+    /// Before completion this does not touch a live socket. If the owner abandons the round,
+    /// dropping the round releases its socket without waiting.
+    pub fn finish_close(&mut self) -> Option<CloseEvidence> {
+        self.0.transport().finish_close()
+    }
+
+    /// The cached result, including known aborts before completion. No I/O or wait.
+    pub fn close_evidence(&mut self) -> Option<CloseEvidence> {
+        self.0.transport().close_evidence
+    }
+
+    pub fn receive(&mut self) -> Result<Option<Notice>, Failure> {
+        self.active()?.receive()
+    }
+
+    pub fn poll(&mut self) -> Result<Poll<Option<Notice>>, Failure> {
+        self.active()?.poll()
+    }
+
+    /// The same preview object the app serializes, without touching a desktop or clipboard.
+    pub fn receive_into(
+        &mut self,
+        view: &mut streaming_preview::Preview,
+    ) -> Result<(bool, Option<presentation::ConfirmedText>), Failure> {
+        match self.receive() {
+            Ok(Some(notice)) => Ok(presentation::project(view, notice)),
+            Ok(None) => Ok((false, None)),
+            Err(why) => {
+                view.clear_recording(self.0.id().get());
+                Err(why)
+            }
+        }
+    }
+
+    pub fn cancel_preview(&mut self, view: &mut streaming_preview::Preview) -> bool {
+        let id = self.0.id().get();
+        self.cancel();
+        view.clear_recording(id)
+    }
+}
+
+impl LoopbackTransport {
+    fn new(id: NonZeroU64) -> Self {
+        Self {
+            id,
+            socket: None,
+            closing: None,
+            close_evidence: None,
+            phase_end: Instant::now(),
+            fragment_end: None,
+            unaccounted_bytes: 0,
+            last_ping: None,
+            pong_due: None,
+            ping_sequence: 0,
+            incoming_ping_window: Instant::now(),
+            incoming_pings: 0,
+        }
+    }
+
+    fn connect(&mut self, port: u16, language: &str, abort: CancelHandle) -> Result<(), Failure> {
         abort.claim().map_err(|_| Failure::Transport)?;
         let phase_end = Instant::now() + IO_WAIT;
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -80,29 +233,59 @@ impl LoopbackRound {
             client_with_config(format!("ws://{addr}/round"), stream, Some(config))
                 .map_err(|_| Failure::Transport)?;
         socket.get_mut().upgrade_finished();
-        let mut this = Self {
-            id,
-            gate,
-            socket: Some(socket),
-            phase_end,
-            fragment_end: None,
-            unaccounted_bytes: 0,
-            last_ping: None,
-            pong_due: None,
-            ping_sequence: 0,
-            incoming_ping_window: Instant::now(),
-            incoming_pings: 0,
-        };
-        this.send(Message::text(
-            json!({"kind":"open","round":id,"language":language}).to_string(),
-        ))?;
-        Ok(this)
+        self.socket = Some(socket);
+        self.phase_end = phase_end;
+        self.send(Message::text(
+            json!({"kind":"open","round":self.id,"language":language}).to_string(),
+        ))
     }
 
-    fn fail(&mut self, why: Failure) -> Failure {
-        self.gate.cancel(self.id);
-        self.socket.take();
-        why
+    fn mark_cancelled(&mut self) {
+        if self.socket.is_some() || self.closing.is_some() {
+            self.close_evidence = Some(CloseEvidence {
+                sent: false,
+                outcome: CloseOutcome::Cancelled,
+            });
+        }
+    }
+
+    fn finish_close(&mut self) -> Option<CloseEvidence> {
+        if let Some(PendingClose {
+            mut socket,
+            deadline,
+        }) = self.closing.take()
+        {
+            socket.get_mut().deadline = deadline;
+            let mut evidence = match socket.get_ref().remaining() {
+                Err(err) => CloseEvidence {
+                    sent: false,
+                    outcome: close_error(socket.get_ref(), WsError::Io(err)),
+                },
+                Ok(_) => match socket.close(Some(CloseFrame {
+                    code: CloseCode::Normal,
+                    reason: "".into(),
+                })) {
+                    Ok(()) => CloseEvidence {
+                        sent: true,
+                        outcome: wait_peer_close(&mut socket),
+                    },
+                    Err(err) => CloseEvidence {
+                        sent: false,
+                        outcome: close_error(socket.get_ref(), err),
+                    },
+                },
+            };
+            // Do not claim an on-time peer receipt that was only taken from a buffered read
+            // after the absolute bound or after this round's cancellation.
+            if matches!(evidence.outcome, CloseOutcome::Peer { .. }) {
+                if let Err(err) = socket.get_ref().remaining() {
+                    evidence.outcome = close_error(socket.get_ref(), WsError::Io(err));
+                }
+            }
+            drop(socket);
+            self.close_evidence = Some(evidence);
+        }
+        self.close_evidence
     }
 
     fn phase_deadline(&self) -> Instant {
@@ -116,8 +299,12 @@ impl LoopbackRound {
         let deadline = self.phase_deadline().min(Instant::now() + IO_WAIT);
         let io = self.socket.as_mut().ok_or(Failure::Transport)?.get_mut();
         io.deadline = deadline;
-        if io.remaining().is_err() {
-            return Err(self.fail(Failure::Transport));
+        if let Err(err) = io.remaining() {
+            self.close_evidence = Some(CloseEvidence {
+                sent: false,
+                outcome: close_error(io, WsError::Io(err)),
+            });
+            return Err(Failure::Transport);
         }
         Ok(())
     }
@@ -128,12 +315,12 @@ impl LoopbackRound {
             .as_mut()
             .unwrap()
             .send(msg)
-            .map_err(|_| self.fail(Failure::Transport))
+            .map_err(|_| Failure::Transport)
     }
 
     /// At most one outstanding ping per socket, at most once per second. Repeated requests
     /// never renew an unanswered heartbeat's deadline. The owning worker drives this while idle.
-    pub fn heartbeat(&mut self) -> Result<bool, Failure> {
+    fn heartbeat(&mut self) -> Result<bool, Failure> {
         self.arm()?;
         let now = Instant::now();
         if self.pong_due.is_some()
@@ -152,90 +339,6 @@ impl LoopbackRound {
         Ok(true)
     }
 
-    /// Canonical 16 kHz mono PCM16LE. An overfull pre-roll fails closed, never discards the onset.
-    pub fn audio(&mut self, bytes: &[u8]) -> Result<(), Failure> {
-        self.arm()?;
-        let pcm = Pcm16Le::new(bytes).ok_or_else(|| self.fail(Failure::Protocol))?;
-        match self.gate.buffer_connecting(self.id, &pcm) {
-            Ok(true) => return Ok(()),
-            Err(why) => return Err(self.fail(why)),
-            Ok(false) => {}
-        }
-        let accepted = self
-            .gate
-            .push_audio(self.id, pcm)
-            .ok_or_else(|| self.fail(Failure::Protocol))?;
-        self.send(Message::Binary(accepted.to_vec().into()))
-    }
-
-    /// Stop only after the caller has sent the final capture chunk. Stopping before Ready aborts locally.
-    pub fn stop(&mut self) -> Result<(), Failure> {
-        match self.gate.finish(self.id) {
-            Some(Finish::Drain) => {
-                self.phase_end = self.phase_end.min(Instant::now() + IO_WAIT);
-                self.send(Message::text(
-                    json!({"kind":"stop","round":self.id}).to_string(),
-                ))
-            }
-            Some(Finish::Abort) => {
-                self.socket.take();
-                Ok(())
-            }
-            None => Ok(()),
-        }
-    }
-
-    /// The socket is exclusive to the round. Dropping it cancels without exchanging any final text.
-    pub fn cancel(&mut self) {
-        self.gate.cancel(self.id);
-        self.socket.take();
-    }
-
-    /// The same preview object the app serializes, without touching a desktop or clipboard.
-    pub fn receive_into(
-        &mut self,
-        view: &mut streaming_preview::Preview,
-    ) -> Result<(bool, Option<presentation::ConfirmedText>), Failure> {
-        match self.receive() {
-            Ok(Some(notice)) => Ok(presentation::project(view, notice)),
-            Ok(None) => Ok((false, None)),
-            Err(why) => {
-                view.clear_recording(self.id.get());
-                Err(why)
-            }
-        }
-    }
-
-    pub fn cancel_preview(&mut self, view: &mut streaming_preview::Preview) -> bool {
-        self.cancel();
-        view.clear_recording(self.id.get())
-    }
-
-    /// Read one frame. Control frames, other rounds and duplicates cannot deliver text.
-    /// EOF/timeout is an error even after a Final; only a matching explicit Completed can release it.
-    pub fn receive(&mut self) -> Result<Option<Notice>, Failure> {
-        // Silence while Recording is not a failed I/O operation. Poll any buffered frame
-        // first, then sleep on the same OS waker until new data, cancellation or a real
-        // Ready/fragment/heartbeat/finalization deadline. No polling timer or extra thread.
-        loop {
-            if let Poll::Ready(value) = self.poll()? {
-                return Ok(value);
-            }
-            let deadline = self.phase_deadline();
-            let io = self.socket.as_mut().ok_or(Failure::Transport)?.get_mut();
-            io.deadline = deadline;
-            if io.wait().is_err() {
-                return Err(self.fail(Failure::Transport));
-            }
-        }
-    }
-
-    /// Nonblocking when there are no frames; one owner may interleave audio, polling and stop.
-    /// Pending is not an error and never discards a partially received message.
-    pub fn poll(&mut self) -> Result<Poll<Option<Notice>>, Failure> {
-        self.read_one()
-    }
-
     // Server control frames are unmasked and never fragmented (2-byte RFC6455 header + payload).
     // A TCP-split ping by itself is not a stalled data message. Interleaved pings do not renew
     // the oldest unresolved read when additional bytes were consumed.
@@ -250,7 +353,7 @@ impl LoopbackRound {
         }
     }
 
-    fn read_one(&mut self) -> Result<Poll<Option<Notice>>, Failure> {
+    fn read_one(&mut self) -> Result<Poll<Option<(NonZeroU64, Event)>>, Failure> {
         self.arm()?;
         let socket = self.socket.as_mut().unwrap();
         let before = socket.get_ref().bytes;
@@ -260,8 +363,12 @@ impl LoopbackRound {
         let received_bytes = socket.get_ref().bytes - before;
         self.unaccounted_bytes = self.unaccounted_bytes.saturating_add(received_bytes);
         socket.get_mut().polling(false);
-        if socket.get_ref().remaining().is_err() {
-            return Err(self.fail(Failure::Transport));
+        if let Err(err) = socket.get_ref().remaining() {
+            self.close_evidence = Some(CloseEvidence {
+                sent: false,
+                outcome: close_error(socket.get_ref(), WsError::Io(err)),
+            });
+            return Err(Failure::Transport);
         }
         let msg = match result {
             Err(tungstenite::Error::Io(ref err))
@@ -273,12 +380,16 @@ impl LoopbackRound {
                 return Ok(Poll::Pending);
             }
             Ok(msg) => msg,
-            Err(_) => return Err(self.fail(Failure::Transport)),
+            Err(err) => {
+                self.close_evidence = Some(CloseEvidence {
+                    sent: false,
+                    outcome: close_error(socket.get_ref(), err),
+                });
+                return Err(Failure::Transport);
+            }
         };
         let reply = match msg {
-            Message::Text(s) => {
-                serde_json::from_str::<Reply>(&s).map_err(|_| self.fail(Failure::Protocol))?
-            }
+            Message::Text(s) => serde_json::from_str::<Reply>(&s).map_err(|_| Failure::Protocol)?,
             Message::Ping(payload) => {
                 self.account_control(payload.len(), start);
                 if self.incoming_ping_window.elapsed() >= PING_INTERVAL {
@@ -287,13 +398,13 @@ impl LoopbackRound {
                 }
                 self.incoming_pings += 1;
                 if self.incoming_pings > 16 {
-                    return Err(self.fail(Failure::Protocol));
+                    return Err(Failure::Protocol);
                 }
                 self.socket
                     .as_mut()
                     .unwrap()
                     .flush()
-                    .map_err(|_| self.fail(Failure::Transport))?;
+                    .map_err(|_| Failure::Transport)?;
                 return Ok(Poll::Ready(None));
             }
             Message::Pong(bytes) => {
@@ -303,32 +414,130 @@ impl LoopbackRound {
                 }
                 return Ok(Poll::Ready(None));
             }
-            Message::Close(_) => return Err(self.fail(Failure::Transport)),
-            _ => return Err(self.fail(Failure::Protocol)),
+            Message::Close(_) => {
+                // Tungstenite queued the RFC 6455 reply. Echo it promptly, with an absolute
+                // bound, then report a premature application disconnect regardless of code.
+                socket.get_mut().deadline =
+                    socket.get_ref().deadline.min(Instant::now() + CLOSE_WAIT);
+                self.close_evidence = Some(CloseEvidence {
+                    sent: socket.flush().is_ok(),
+                    outcome: CloseOutcome::PeerBeforeCompleted,
+                });
+                return Err(Failure::Transport);
+            }
+            _ => return Err(Failure::Protocol),
         };
         self.fragment_end = None;
         self.unaccounted_bytes = 0;
         let (round, event) = match reply {
             Reply::Ready { round } => (round, Event::Ready),
             Reply::Interim { round, text } => (round, Event::Interim(text)),
+            Reply::Segment {
+                round,
+                sequence,
+                text,
+            } => (round, Event::Segment { sequence, text }),
             Reply::Final { round, text } => (round, Event::Final(text)),
             Reply::Completed { round } => (round, Event::Completed),
             Reply::Error { round } => (round, Event::Error(Failure::Transport)),
         };
-        let notice = self.gate.event(round, event);
-        match notice.as_ref().map(|n| &n.output) {
-            Some(Output::Ready) => {
-                self.phase_end = Instant::now() + MAX_RECORDING;
-                if let Some(bytes) = self.gate.take_preroll(round) {
-                    self.send(Message::Binary(bytes.into()))?;
-                }
-            }
-            Some(Output::Error(why)) => return Err(self.fail(*why)),
-            Some(Output::Completed(_)) => {
-                self.socket.take();
-            }
-            _ => {}
+        Ok(Poll::Ready(Some((round, event))))
+    }
+}
+
+impl Transport for LoopbackTransport {
+    fn check(&mut self) -> Result<(), Failure> {
+        self.arm()
+    }
+
+    fn poll(&mut self) -> Result<Poll<Option<(NonZeroU64, Event)>>, Failure> {
+        self.read_one()
+    }
+
+    fn wait(&mut self) -> Result<(), Failure> {
+        let deadline = self.phase_deadline();
+        let io = self.socket.as_mut().ok_or(Failure::Transport)?.get_mut();
+        io.deadline = deadline;
+        io.wait().map_err(|err| {
+            self.close_evidence = Some(CloseEvidence {
+                sent: false,
+                outcome: close_error(io, WsError::Io(err)),
+            });
+            Failure::Transport
+        })
+    }
+
+    fn ready(&mut self) {
+        self.phase_end = Instant::now() + MAX_RECORDING;
+    }
+
+    fn send_pcm(&mut self, bytes: &[u8]) -> Result<(), Failure> {
+        self.send(Message::Binary(bytes.to_vec().into()))
+    }
+
+    fn end_audio(&mut self) -> Result<(), Failure> {
+        self.phase_end = self.phase_end.min(Instant::now() + IO_WAIT);
+        self.send(Message::text(
+            json!({"kind":"stop","round":self.id}).to_string(),
+        ))
+    }
+
+    fn completed(&mut self) {
+        self.closing = self.socket.take().map(|socket| PendingClose {
+            socket,
+            deadline: Instant::now() + CLOSE_WAIT,
+        });
+    }
+
+    fn close(&mut self) {
+        self.socket.take();
+        self.closing.take();
+    }
+}
+
+fn close_error(io: &ClockedIo, err: WsError) -> CloseOutcome {
+    if io.abort.is_cancelled() {
+        return CloseOutcome::Cancelled;
+    }
+    match err {
+        WsError::ConnectionClosed
+        | WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
+            CloseOutcome::Disconnected
         }
-        Ok(Poll::Ready(notice))
+        WsError::Io(err) => match err.kind() {
+            ErrorKind::TimedOut => CloseOutcome::TimedOut,
+            ErrorKind::BrokenPipe
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionReset
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::NotConnected => CloseOutcome::Disconnected,
+            ErrorKind::InvalidData => CloseOutcome::Protocol,
+            _ => CloseOutcome::Transport,
+        },
+        WsError::Protocol(_) | WsError::Utf8(_) | WsError::Capacity(_) => CloseOutcome::Protocol,
+        _ => CloseOutcome::Transport,
+    }
+}
+
+fn wait_peer_close(socket: &mut WebSocket<ClockedIo>) -> CloseOutcome {
+    loop {
+        if let Err(err) = socket.get_ref().remaining() {
+            return close_error(socket.get_ref(), WsError::Io(err));
+        }
+        match socket.read() {
+            Ok(Message::Close(frame)) => {
+                return match frame {
+                    Some(frame) if !frame.code.is_allowed() => CloseOutcome::Protocol,
+                    Some(frame) => CloseOutcome::Peer {
+                        code: Some(frame.code.into()),
+                    },
+                    None => CloseOutcome::Peer { code: None },
+                };
+            }
+            // In-flight messages or control frames do not alter the absolute bound,
+            // reenter the application parser, or become another output.
+            Ok(_) => {}
+            Err(err) => return close_error(socket.get_ref(), err),
+        }
     }
 }

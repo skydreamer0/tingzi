@@ -1,6 +1,9 @@
 //! Speech recognition: with the Whisper program on this computer, through Codex built into the app,
 //! or through a transcription service the user chose and holds a key for.
 
+mod adapter;
+pub(crate) mod coordinator;
+pub(crate) mod native_coordinator;
 pub(crate) mod presentation;
 pub(crate) mod controls;
 pub(crate) mod session;
@@ -12,6 +15,18 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
+pub(crate) use adapter::PRODUCT_UNAVAILABLE as CLAUDE_UNAVAILABLE;
+
+// Every product transport uses Adapter's existing gate, never raw wire text/EOF.
+impl<T: adapter::Transport> coordinator::ProviderRound for adapter::Adapter<T> {
+    fn audio(&mut self, pcm: &[u8]) -> Result<(), session::Failure> { self.audio(pcm) }
+    fn stop_after_tail(&mut self) -> Result<(), session::Failure> { self.stop_after_tail() }
+    fn next(&mut self, wait: bool) -> Result<std::task::Poll<Option<session::Notice>>, session::Failure> {
+        if wait { self.receive().map(std::task::Poll::Ready) } else { self.poll() }
+    }
+    fn cancel(&mut self) { self.cancel() }
+}
+
 const NOT_READY: &str = "本機語音模型尚未就緒，請到設定的「語音」頁下載模型";
 
 /// Why `engine` cannot be used with these choices right now; None when it can be tried.
@@ -19,7 +34,7 @@ pub fn problem(engine: Engine, prefs: &Settings) -> Option<String> {
     match engine {
         Engine::Local => local_parts(prefs.local_model.as_deref(), prefs.gpu).is_none().then(|| NOT_READY.into()),
         Engine::Codex => None,
-        Engine::Claude => crate::native_draft::problem(),
+        Engine::Claude => Some(CLAUDE_UNAVAILABLE.into()),
         Engine::Api => crate::api::problem(&prefs.api_url, &prefs.api_model, crate::secret::exists()),
     }
 }
@@ -27,7 +42,7 @@ pub fn problem(engine: Engine, prefs: &Settings) -> Option<String> {
 /// What the window says while `engine` works; a service on this computer counts as local.
 pub fn working_label(engine: Engine, prefs: &Settings) -> &'static str {
     match engine {
-        Engine::Claude => "等待 Claude Code 草稿",
+        Engine::Claude => CLAUDE_UNAVAILABLE,
         Engine::Local => "本機辨識中・再點一下取消",
         Engine::Codex => "Codex 線上辨識中・再點一下取消",
         Engine::Api if destination(engine, prefs).is_none() => "本機服務辨識中・再點一下取消",
@@ -63,7 +78,7 @@ static CODEX_REQUEST: Mutex<()> = Mutex::new(());
 /// Recognises 16 kHz mono WAV bytes with `engine`. Blocks; call it off the UI thread.
 pub fn run(engine: Engine, prefs: &Settings, wav: Vec<u8>, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
     match engine {
-        Engine::Claude => Err(crate::native_draft::NO_FILE.into()),
+        Engine::Claude => Err(CLAUDE_UNAVAILABLE.into()),
         Engine::Local => local(prefs.local_model.as_deref(), prefs.gpu, &wav, cancelled),
         Engine::Codex => {
             if cancelled() {
@@ -105,11 +120,16 @@ fn hint_from(words: impl Iterator<Item = String>) -> String {
         if size < 2 || chosen.contains(&word) {
             continue;
         }
-        if length + size + 1 > LONGEST_HINT {
+        let with_separator = size + usize::from(!chosen.is_empty());
+        // A large note should not hide the next, shorter terms.
+        if length + with_separator > LONGEST_HINT {
+            continue;
+        }
+        length += with_separator;
+        chosen.push(word);
+        if length == LONGEST_HINT {
             break;
         }
-        length += size + 1;
-        chosen.push(word);
     }
     chosen.join("、")
 }
@@ -486,6 +506,14 @@ mod tests {
         let many = (0..100).map(|n| format!("詞語{n:03}"));
         assert!(hint_from(many).chars().count() <= LONGEST_HINT);
         assert_eq!(hint_from(std::iter::empty()), "");
+    }
+
+    #[test]
+    fn huge_utf8_hint_does_not_starve_later_terms() {
+        let terms = ["用藥劑量".repeat(50), "臺大醫院".into(), "β blocker".into(), "café au lait".into(), "臺大醫院".into()];
+        assert_eq!(hint_from(terms.into_iter()), "臺大醫院、β blocker、café au lait");
+        let exactly = "藥".repeat(LONGEST_HINT);
+        assert_eq!(hint_from([exactly.clone(), "新詞".into()].into_iter()), exactly);
     }
 
     #[test]

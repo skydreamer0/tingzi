@@ -17,15 +17,27 @@ pub fn project(view: &mut Preview, notice: Notice) -> (bool, Option<ConfirmedTex
     match notice.output {
         Output::Interim(text) => {
             let changed = view.update(id, |p| {
-                if (text.is_empty() && p.sentences.is_empty())
-                    || (p.sentences.len() == 1 && p.sentences[0] == text)
-                {
+                let previous_tail = p.sentences.get(p.segments).map_or("", String::as_str);
+                if previous_tail == text {
                     return false;
                 }
-                p.sentences.clear();
+                // The first segments items are append-only. Only the last line is mutable.
+                p.sentences.truncate(p.segments);
                 if !text.is_empty() {
                     p.sentences.push(text);
                 }
+                true
+            });
+            (changed, None)
+        }
+        Output::Segment { sequence, text } => {
+            let changed = view.update(id, |p| {
+                if p.segments.checked_add(1) != Some(sequence) {
+                    return false;
+                }
+                p.sentences.truncate(p.segments);
+                p.sentences.push(text);
+                p.segments = sequence;
                 true
             });
             (changed, None)

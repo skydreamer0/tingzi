@@ -80,6 +80,8 @@ function fill() {
   byId('noise-suppression').checked = Boolean(prefs.NoiseSuppression);
   byId('engine').value = prefs.Engine || (prefs.Online ? 'codex' : 'local');
   byId('streaming-asr').checked = Boolean(prefs.StreamingAsr);
+  byId('claude-language').value = prefs.ClaudeDictation?.language ?? '';
+  byId('claude-terms').value = (prefs.ClaudeDictation?.keyterms ?? []).join('\n');
   showLocal();
   byId('api-url').value = prefs.ApiUrl;
   byId('api-model').value = prefs.ApiModel;
@@ -174,25 +176,31 @@ function collect(engineFromPage) {
 
 // Recognition engine
 const engineNotes = {
-  claude: () => '', // The unavailable reason is shown once, below the engine buttons.
+  claude: () => claudeProblem() ? '' : '在聽字錄音，語音會送到 Claude 辨識。',
   local: () => local.ready ? '在這台電腦辨識，錄音不會離開電腦。' : '這台電腦還沒有模型，請在下面下載一個；下載後錄音不會離開電腦。',
   api: () => '錄音會傳到你填的服務，費用依該服務計算；網址是 localhost 時錄音留在這台電腦。',
   codex: () => '錄音會經第三方的 codex-asr 傳到 ChatGPT，需要這台電腦上有效的 Codex 登入。',
 };
 const engineButtons = [...document.querySelectorAll('.engine-grid [data-engine]')];
 let voiceBusy = null;
+let choosingEngine = false;
+// null is the Rust provider's explicit ready signal. A missing field is not proof of readiness.
+const claudeProblem = () => panel.claude_problem === null
+  ? null
+  : panel.claude_problem || '目前版本尚未接通 Claude 語音辨識。';
 function renderEngineChoice() {
   if (!panel) return;
   const active = savedEngine();
   const busy = voiceBusy ?? panel.engine_busy;
+  const problem = claudeProblem();
   for (const button of engineButtons) {
     button.setAttribute('aria-pressed', String(button.dataset.engine === active));
-    button.disabled = Boolean(busy || (button.dataset.engine === 'claude' && panel.claude_problem));
+    button.disabled = Boolean(busy || choosingEngine || (button.dataset.engine === 'claude' && problem));
   }
-  byId('claude-reason').textContent = panel.claude_problem || '';
-  byId('claude-reason').hidden = !panel.claude_problem;
-  byId('engine-current').textContent = active === 'claude' && panel.claude_problem
-    ? '已儲存：' + engineNames[active] + '（尚未可用）'
+  byId('claude-reason').textContent = problem || '';
+  byId('claude-reason').hidden = !problem;
+  byId('engine-current').textContent = active === 'claude' && problem
+    ? '已儲存：Claude（尚未可用，請手動選擇其他辨識方式）'
     : '使用中：' + engineNames[active] + (busy ? '（錄音或辨識中，暫停切換）' : '');
 }
 listen('voice', ({ payload: { state } }) => {
@@ -202,9 +210,13 @@ listen('voice', ({ payload: { state } }) => {
 for (const button of engineButtons) {
   button.addEventListener('click', () => {
     if (!panel || button.disabled || !Object.hasOwn(engineNotes, button.dataset.engine)) return;
+    choosingEngine = true;
     byId('engine').value = button.dataset.engine;
     showEngine();
-    store(byId('engine'));
+    store(byId('engine')).finally(() => {
+      choosingEngine = false;
+      renderEngineChoice();
+    });
   });
 }
 function showEngine() {
@@ -368,7 +380,7 @@ byId('api-key-clear').addEventListener('click', async () => {
 
 // Every choice is stored as soon as it is made; there is no separate save step.
 const engineIds = ['engine', 'api-url', 'api-model', 'api-key'];
-const engineNames = { local: '本機 Whisper', api: '自選線上服務', codex: 'Codex 線上辨識', claude: 'Claude Code（手動交回草稿）' };
+const engineNames = { local: '本機 Whisper', api: '自選線上服務', codex: 'Codex 線上辨識', claude: 'Claude' };
 const valueOf = control => control.type === 'checkbox' ? control.checked : control.value;
 // What each control showed when the app last accepted it, to go back to when a change is refused.
 const accepted = new Map();
@@ -399,7 +411,14 @@ function store(control) {
       if (engineChange) engineWaiting = '';
       say(engineWaiting || '已套用。', !engineWaiting);
     } catch (reason) {
-      if (engineChange) {
+      if (control.id === 'engine' && selected === 'claude') {
+        // Claude has no editable URL or key on this page. A denied choice must not look active,
+        // open a terminal, or retry a recording with a different engine.
+        byId('engine').value = savedEngine();
+        engineWaiting = '';
+        showEngine();
+        say(String(reason));
+      } else if (engineChange) {
         // The fields to complete only show while this engine is chosen, so the page keeps it.
         engineWaiting = `${String(reason).replace(/。$/, '')}。補齊之前仍使用「${engineNames[savedEngine()]}」。`;
         say(engineWaiting);
@@ -410,6 +429,7 @@ function store(control) {
       }
     }
   });
+  return storing;
 }
 
 byId('api-key').addEventListener('change', () => {
@@ -482,6 +502,27 @@ refineTest.addEventListener('click', async () => {
   // Disabling the button drops keyboard focus; give it back.
   if (document.activeElement === document.body) refineTest.focus();
 });
+byId('claude-preferences').addEventListener('change', event => {
+  if (['claude-language', 'claude-terms'].includes(event.target.id)) {
+    event.stopPropagation(); // This card moves between the page and the first-run wizard.
+    // Queue with other preference writes but never choose Claude or submit the entire settings form.
+    const language = byId('claude-language').value;
+    const terms = byId('claude-terms');
+    const draft = terms.value;
+    storing = storing.then(async () => {
+      const note = byId('claude-pref-status');
+      try {
+        const choices = await invoke('save_claude_dictation', { choices: { language, keyterms: draft.split('\n') } });
+        panel.prefs.ClaudeDictation = choices;
+        if (terms.value === draft) terms.value = choices.keyterms.join('\n');
+        note.textContent = '已儲存在這台電腦。';
+      } catch (reason) {
+        note.textContent = String(reason);
+      }
+    });
+  }
+});
+
 document.querySelector('.pages').addEventListener('change', event => {
   // Local learning is switched by its own tool, and the refinement key is stored by its own command.
   if (event.target.id !== 'learning' && event.target.id !== 'refine-key') store(event.target);

@@ -687,6 +687,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpal"
+version = "0.15.3"
+source = "git+https://github.com/RustAudio/cpal.git?rev=02b454c02cc42910192739db03de7b384f50b9cf#02b454c02cc42910192739db03de7b384f50b9cf"
+dependencies = [
+ "alsa",
+ "core-foundation-sys",
+ "coreaudio-rs",
+ "dasp_sample",
+ "jni",
+ "js-sys",
+ "libc",
+ "mach2",
+ "ndk 0.8.0",
+ "ndk-context",
+ "oboe",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "windows 0.54.0",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4472,7 +4494,8 @@ dependencies = [
  "arboard",
  "codex-asr",
  "core-foundation",
- "cpal",
+ "cpal 0.15.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "cpal 0.15.3 (git+https://github.com/RustAudio/cpal.git?rev=02b454c02cc42910192739db03de7b384f50b9cf)",
  "getrandom 0.2.17",
  "libc",
  "objc2",

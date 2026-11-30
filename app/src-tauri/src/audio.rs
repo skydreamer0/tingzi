@@ -1,5 +1,7 @@
 //! Microphone capture: records the chosen input and hands back 16 kHz mono WAV bytes.
 
+#[cfg(target_os = "macos")]
+use cpal_coreaudio as cpal;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::borrow::Cow;
 use std::ops::Range;
@@ -10,6 +12,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 pub(crate) mod b2;
+#[path = "audio/b2/native.rs"]
+pub(crate) mod b2_native;
 mod denoise;
 mod pcm;
 mod segments;

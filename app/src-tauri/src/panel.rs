@@ -107,7 +107,7 @@ pub fn load_settings(app: AppHandle) -> Panel {
     let prefs = Settings::load();
     let keys = app.state::<crate::Keys>();
     Panel {
-        claude_problem: crate::native_draft::problem(),
+        claude_problem: crate::recognise::problem(crate::settings::Engine::Claude, &prefs),
         engine_busy: matches!(*app.state::<crate::Session>().state.lock().unwrap(), "recording" | "working"),
         zhuyin: Zhuyin::load(),
         startup: starts_at_login(),
@@ -144,6 +144,12 @@ fn check_engine_change(app: &AppHandle, engine: crate::settings::Engine, prefs: 
         return Err("請先在 Codex 登入，再重新選擇。".into());
     }
     Ok(())
+}
+
+/// Store B2 dictation preferences without touching the active engine, microphone, keys, or TSF.
+#[tauri::command]
+pub fn save_claude_dictation(choices: crate::settings::ClaudeDictation) -> Result<crate::settings::ClaudeDictation, String> {
+    Settings::store_claude_dictation(choices)
 }
 
 #[tauri::command]
