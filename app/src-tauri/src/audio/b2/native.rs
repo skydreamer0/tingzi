@@ -7,6 +7,8 @@
 )]
 
 use super::b2::source::{handoff, Control, Drain, Feed};
+#[cfg(target_os = "macos")]
+use super::cpal;
 use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     FromSample, SampleFormat, SizedSample,
