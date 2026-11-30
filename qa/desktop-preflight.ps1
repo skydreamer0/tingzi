@@ -11,10 +11,18 @@ $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $language = $null
 $bopomofo = $null
 try {
-    $zhTw = @(Get-WinUserLanguageList | Where-Object LanguageTag -eq 'zh-TW')
-    $language = $zhTw.Count -gt 0
+    # Windows PowerShell can emit the List as one object rather than stream its entries.
+    $profiles = Get-WinUserLanguageList -ErrorAction Stop
     $stockTip = '0404:{B115690A-EA02-48D5-A231-E3578D2FDF80}{B2F9C502-1742-11D4-9790-0080C882687E}'
-    $bopomofo = @($zhTw | ForEach-Object InputMethodTips) -contains $stockTip
+    $foundLanguage = $false
+    $foundTip = $false
+    foreach ($profile in $profiles) {
+        if ($profile.LanguageTag -notin @('zh-TW', 'zh-Hant-TW')) { continue }
+        $foundLanguage = $true
+        if ($profile.InputMethodTips -contains $stockTip) { $foundTip = $true }
+    }
+    $language = $foundLanguage
+    $bopomofo = $foundTip
 } catch {}
 $vm = 'unknown'
 try {

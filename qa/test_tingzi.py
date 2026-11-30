@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,6 +56,14 @@ class QaTests(unittest.TestCase):
             self.assertEqual(result["state"], "BLOCKED")
             self.assertFalse(result["snapshot_verified"])
             self.assertEqual(result["desktop_matrix"], "NOT_RUN")
+
+    @unittest.skipUnless(q.WINDOWS, "native Windows PowerShell 5.1 fixture")
+    def test_desktop_preflight_handles_wrapped_language_profiles(self):
+        shell = Path(q.os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-File", "qa/test-desktop-language.ps1"],
+                                cwd=q.ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sum(line.startswith("PASS ") for line in result.stdout.splitlines()), 5)
 
     def test_stale_and_unrun_remain_visible(self):
         rev = dict(commit="c", dirty=False, platform="Windows", arch="AMD64", runner_class="local")
