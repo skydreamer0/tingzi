@@ -8,7 +8,8 @@ fn chinese(c: char) -> bool {
 }
 
 /// Text in an embedded word/number (e.g. café, β blocker, 5 µg).
-fn word_character(c: char) -> bool {
+/// Han characters delimit an embedded word even when there is no space.
+pub(crate) fn word_character(c: char) -> bool {
     !chinese(c) && (c.is_alphanumeric() || matches!(c, '\u{0300}'..='\u{036f}'))
 }
 
