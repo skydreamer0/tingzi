@@ -502,8 +502,9 @@ refineTest.addEventListener('click', async () => {
   // Disabling the button drops keyboard focus; give it back.
   if (document.activeElement === document.body) refineTest.focus();
 });
-document.querySelector('.pages').addEventListener('change', event => {
+byId('claude-preferences').addEventListener('change', event => {
   if (['claude-language', 'claude-terms'].includes(event.target.id)) {
+    event.stopPropagation(); // This card moves between the page and the first-run wizard.
     // Queue with other preference writes but never choose Claude or submit the entire settings form.
     const language = byId('claude-language').value;
     const terms = byId('claude-terms');
@@ -519,8 +520,10 @@ document.querySelector('.pages').addEventListener('change', event => {
         note.textContent = String(reason);
       }
     });
-    return;
   }
+});
+
+document.querySelector('.pages').addEventListener('change', event => {
   // Local learning is switched by its own tool, and the refinement key is stored by its own command.
   if (event.target.id !== 'learning' && event.target.id !== 'refine-key') store(event.target);
 });

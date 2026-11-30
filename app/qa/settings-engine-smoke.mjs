@@ -75,6 +75,17 @@ const verify = injected`
     check(node('claude-pref-status').textContent.includes('詞彙未儲存') &&
       node('claude-terms').value === '拒絕測試' && !panel.prefs.ClaudeDictation.keyterms.includes('拒絕測試'), 'refused change keeps the editable draft but not a false success');
     fill();
+    // The wizard moves the same engine card outside .pages.
+    borrow(node('engine-card'));
+    try {
+      node('claude-language').value = 'en';
+      node('claude-language').dispatchEvent(new Event('change', { bubbles: true }));
+      await flush();
+      check(seed.prefs.ClaudeDictation.language === 'en' &&
+        calls.every(([name]) => name !== 'save_settings'), 'first-run wizard saves the same local preferences');
+      check(calls.filter(([name]) => name === 'save_claude_dictation').length === 4,
+        'borrowed card must not double-submit');
+    } finally { giveBack(); }
     delete panel.claude_problem;
     renderEngineChoice();
     check(engine('claude').disabled && !node('claude-reason').hidden, 'missing capability must fail closed');
