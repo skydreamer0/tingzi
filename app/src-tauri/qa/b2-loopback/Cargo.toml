@@ -8,6 +8,8 @@ license = "MIT"
 description = "Exercise Tingzi's B2 session gate over loopback, outside the installed app"
 
 [dependencies]
+# Wait-free, preallocated native-frame handoff; no transitive dependencies.
+rtrb = "=0.4.1"
 # Same OS readiness adapter as the desktop lock; only this isolated target is changed.
 mio = { version = "=1.2.5", default-features = false, features = ["net", "os-poll"] }
 serde = { version = "1", features = ["derive"] }

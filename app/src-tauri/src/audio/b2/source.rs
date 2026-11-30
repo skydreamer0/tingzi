@@ -2,9 +2,9 @@
 
 use super::super::pcm::mono_frames;
 use super::{B2Audio, Error as PcmError};
+use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::{
     atomic::{AtomicU8, Ordering::SeqCst},
-    mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError},
     Arc,
 };
 
@@ -68,7 +68,7 @@ impl Control {
     }
 
     fn source_closed(&self) {
-        // Linearize before SyncSender::drop, so a late Stop cannot turn a lost source
+        // Linearize before Producer::drop, so a late Stop cannot turn a lost source
         // into an expected EOF even if the worker hasn't polled the queue yet.
         let mut state = self.0.load(SeqCst);
         loop {
@@ -94,14 +94,9 @@ impl Control {
     }
 }
 
-struct Block {
-    samples: [f32; FRAMES],
-    len: usize,
-}
-
 pub(crate) struct Feed {
     channels: usize,
-    send: SyncSender<Block>,
+    send: Producer<f32>,
     control: Control,
 }
 
@@ -112,20 +107,20 @@ impl Drop for Feed {
 }
 
 pub(crate) struct Drain {
-    receive: Option<Receiver<Block>>,
+    receive: Option<Consumer<f32>>,
     audio: B2Audio,
     control: Control,
 }
 
-/// At most 250 ms in full blocks (one extra rounding block); small callbacks can reach the
-/// slot limit earlier. Both socket writes and resampling stay off the capture callback.
+/// Capacity is 250 ms of native mono frames (rounded up), independent of callback size.
+/// Both socket writes and resampling stay off the capture callback.
 pub(crate) fn handoff(rate: u32, channels: u16) -> Option<(Feed, Drain, Control)> {
     if channels == 0 {
         return None;
     }
     let audio = B2Audio::new(rate)?;
     let control = Control(Arc::new(AtomicU8::new(CAPTURING)));
-    let (send, receive) = sync_channel((rate as usize).div_ceil(4 * FRAMES));
+    let (send, receive) = RingBuffer::new((rate as usize).div_ceil(4));
     Some((
         Feed {
             channels: usize::from(channels),
@@ -152,26 +147,23 @@ impl Feed {
             self.control.fail(SourceFailure::Format);
             return;
         }
-        for part in input.chunks(FRAMES * self.channels) {
-            let len = part.len() / self.channels;
-            let mut block = Block {
-                samples: [0.0; FRAMES],
-                len,
-            };
-            for (out, sample) in block.samples.iter_mut().zip(mono_frames(
-                part.iter().copied().map(&normalize),
-                self.channels,
-            )) {
-                *out = sample;
-            }
-            if let Err(why) = self.send.try_send(block) {
-                self.control.fail(match why {
-                    TrySendError::Full(_) => SourceFailure::Backpressure,
-                    TrySendError::Disconnected(_) => SourceFailure::MissingStop,
-                });
-                return;
-            }
+        if input.is_empty() {
+            return;
         }
+        if self.send.is_abandoned() {
+            self.control.fail(SourceFailure::MissingStop);
+            return;
+        }
+        let count = input.len() / self.channels;
+        let Ok(chunk) = self.send.write_chunk_uninit(count) else {
+            self.control.fail(SourceFailure::Backpressure);
+            return;
+        };
+        // Publish the whole callback at once: no wait, padding, or delayed partial block.
+        chunk.fill_from_iter(mono_frames(
+            input.iter().copied().map(normalize),
+            self.channels,
+        ));
     }
 }
 
@@ -206,7 +198,7 @@ impl Drain {
         &mut self,
         mut emit: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<Step, DrainError<E>> {
-        let Some(receive) = &self.receive else {
+        let Some(receive) = &mut self.receive else {
             return Ok(Step::Closed);
         };
         if let Some(failure) = self.control.failure() {
@@ -220,24 +212,24 @@ impl Drain {
             }
             emit(packet).map_err(DrainError::Sink)
         };
-        let result = match receive.try_recv() {
-            Ok(block) => self
-                .audio
-                .push_mono(&block.samples[..block.len], guarded)
-                .map(|()| Step::Consumed(block.len))
-                .map_err(DrainError::from),
-            Err(TryRecvError::Empty) => Ok(Step::Waiting),
-            Err(TryRecvError::Disconnected) if self.control.0.load(SeqCst) == SEALED => self
-                .audio
+        // Observe closure before polling. A producer sealing concurrently can cause
+        // one extra Waiting; its last publication cannot be skipped.
+        let sealed = control.0.load(SeqCst) == SEALED;
+        let mut samples = [0.0; FRAMES];
+        let (available, _) = receive.pop_partial_slice(&mut samples);
+        let result = if !available.is_empty() {
+            self.audio
+                .push_mono(available, guarded)
+                .map(|()| Step::Consumed(available.len()))
+                .map_err(DrainError::from)
+        } else if sealed {
+            self.audio
                 .finish(&mut guarded)
                 .map_err(DrainError::from)
                 .and_then(|()| control.complete().map_err(DrainError::Source))
-                .map(|()| Step::Finished),
-            Err(TryRecvError::Disconnected) => {
-                let failure = self.control.failure().unwrap_or(SourceFailure::MissingStop);
-                self.control.fail(failure);
-                Err(DrainError::Source(failure))
-            }
+                .map(|()| Step::Finished)
+        } else {
+            Ok(Step::Waiting)
         };
         if result.is_err() {
             // Preserve any specific source failure; otherwise stop feeding a failed worker.

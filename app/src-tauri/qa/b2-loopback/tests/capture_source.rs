@@ -26,8 +26,8 @@ fn closes_only_after_the_source_drops_then_flushes_one_tail() {
     feed.callback(&unsigned[1000..], pcm::normalized_u16);
     control.request_stop();
     feed.callback(&[32767, 32767], pcm::normalized_i16);
-    assert_eq!(drain.step(&mut emit), Ok(Step::Consumed(500)));
-    assert_eq!(drain.step(&mut emit), Ok(Step::Consumed(143)));
+    assert_eq!(drain.step(&mut emit), Ok(Step::Consumed(512)));
+    assert_eq!(drain.step(&mut emit), Ok(Step::Consumed(131)));
     assert_eq!(drain.step(&mut emit), Ok(Step::Waiting));
     drop(feed);
     assert_eq!(drain.step(&mut emit), Ok(Step::Finished));
@@ -142,4 +142,103 @@ fn cancellation_during_tail_send_cannot_report_completion() {
     );
     assert_eq!(drain.step(cancel_while_sending), Ok(Step::Closed));
     assert_eq!(attempts, 1);
+}
+
+#[test]
+fn a_short_worker_pause_is_safe_even_with_small_device_callbacks() {
+    // Both callback shapes carry exactly 100 ms at 48 kHz; the handoff's
+    // 250 ms native-audio budget must not depend on the driver's callback size.
+    for callback_len in [32usize, 64, 128, 480, 960] {
+        let (mut feed, mut drain, control) = handoff(48_000, 1).unwrap();
+        let input: Vec<f32> = (0..4800).map(|i| ((i % 97) as f32 - 48.0) / 64.0).collect();
+        for block in input.chunks(callback_len) {
+            feed.callback(block, |n| n);
+        }
+        control.request_stop();
+        drop(feed);
+        let expected: Vec<_> = pcm::resample_span(&input, 48_000, 0, 0..input.len())
+            .into_iter()
+            .flat_map(pcm::s16le)
+            .collect();
+        let mut bytes = Vec::new();
+        let mut native = 0;
+        loop {
+            match drain.step(|p| {
+                bytes.extend_from_slice(p);
+                Ok::<_, ()>(())
+            }) {
+                Ok(Step::Consumed(n)) => native += n,
+                Ok(Step::Finished) => break,
+                other => panic!("{callback_len}-frame callback: {other:?}"),
+            }
+        }
+        assert_eq!(native, 4800);
+        assert_eq!(bytes, expected);
+    }
+}
+#[test]
+fn frame_budget_is_exact_and_a_consumed_slot_can_be_reused() {
+    for rate in [8_000u32, 16_000, 44_101, 48_000, 192_000] {
+        let budget = rate.div_ceil(4) as usize;
+        let (mut feed, mut drain, control) = handoff(rate, 1).unwrap();
+        let signal: Vec<f32> = (0..budget + 512)
+            .map(|i| ((i % 127) as f32 - 63.0) / 64.0)
+            .collect();
+        for chunk in signal[..budget].chunks(32) {
+            feed.callback(chunk, |x| x);
+        }
+        let mut out = Vec::new();
+        let mut emit = |p: &[u8]| {
+            out.extend_from_slice(p);
+            Ok::<_, ()>(())
+        };
+        assert_eq!(drain.step(&mut emit), Ok(Step::Consumed(512)));
+        feed.callback(&signal[budget..], |x| x);
+        control.request_stop();
+        drop(feed);
+        let mut read = 512;
+        loop {
+            match drain.step(&mut emit).unwrap() {
+                Step::Consumed(n) => read += n,
+                Step::Finished => break,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(read, signal.len());
+        let reference: Vec<u8> = pcm::resample_span(&signal, rate, 0, 0..signal.len())
+            .into_iter()
+            .flat_map(pcm::s16le)
+            .collect();
+        assert_eq!(out, reference, "ring wrap changed PCM at {rate}");
+    }
+}
+#[test]
+fn one_more_frame_poison_and_cancel_keep_first_failure() {
+    let budget = 4000;
+    for cancelled_first in [false, true] {
+        let (mut feed, mut drain, control) = handoff(16_000, 1).unwrap();
+        // No partial block is held on the capture thread, even for one frame.
+        feed.callback(&[0.125], |x| x);
+        let never = |_: &[u8]| -> Result<(), ()> { panic!("failed source emitted PCM") };
+        assert_eq!(drain.step(never), Ok(Step::Consumed(1)));
+        assert_eq!(drain.step(never), Ok(Step::Waiting));
+        let audio = vec![0.25; budget];
+        for chunk in audio.chunks(1) {
+            feed.callback(chunk, |x| x);
+        }
+        if cancelled_first {
+            control.cancel();
+        }
+        feed.callback(&[0.5], |x| x);
+        control.cancel();
+        control.request_stop();
+        drop(feed);
+        let why = if cancelled_first {
+            SourceFailure::Cancelled
+        } else {
+            SourceFailure::Backpressure
+        };
+        assert_eq!(drain.step(never), Err(DrainError::Source(why)));
+        assert_eq!(drain.step(never), Ok(Step::Closed));
+    }
 }
