@@ -34,10 +34,10 @@ Lab 事件皆帶 `session:"lab-session"`。此固定字串是規約測試資料�
 
 | Claudio 固定版的分工 | Lab 的對應與理由 |
 |---|---|
-| [Swift 音訊轉換](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L130-L162)：裝置回呼的浮點音訊轉為取樣率、聲道與位元序一致的資料 | 使用固定格式合成音訊。實驗不增加 Swift、CPAL 或第二套麥克風，也不重驗產品已存在的硬體路徑。 |
-| [宿主持有子程序、緩衝與事件管道](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L165-L195)：主程式處理錄音及畫面，Helper 擁有服務連線 | 客戶端與伺服器是獨立 Rust 程序。WebSocket 二進位用於 PCM，文字 JSON 用於狀態，不混同 Claudio 的宿主／Helper 本機 IPC 與遠端協定。 |
-| [停止與資源清理](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L577-L613)：停止與回稿分開，主程式另做逾時收尾 | 客戶端須等 finish 證據才交稿；服務沉默時只會結束本地等待，不會將逾時升格為辨識定稿。 |
-| [即時顯示](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L614-L659)：已穩定文字與可修改尾段分開 | 用三種本機原創事件分類：interim 是暫態、segment 是段落、final 是這次錄音的整輪文字，最後還需 completed。CLI 不注入任何外部應用程式。 |
+| [Swift 音訊轉換](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L141-L174)：裝置回呼的浮點音訊轉為取樣率、聲道與位元序一致的資料 | 使用固定格式合成音訊。實驗不增加 Swift、CPAL 或第二套麥克風，也不重驗產品已存在的硬體路徑。 |
+| [宿主持有子程序、緩衝與事件管道](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L458-L532)：主程式處理錄音及畫面，Helper 擁有服務連線 | 客戶端與伺服器是獨立 Rust 程序。WebSocket 二進位用於 PCM，文字 JSON 用於狀態，不混同 Claudio 的宿主／Helper 本機 IPC 與遠端協定。 |
+| [停止與資源清理](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L609-L659)：停止與回稿分開，主程式另做逾時收尾 | 客戶端須等 finish 證據才交稿；服務沉默時只會結束本地等待，不會將逾時升格為辨識定稿。 |
+| [即時顯示](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L662-L722)：已穩定文字與可修改尾段分開 | 用三種本機原創事件分類：interim 是暫態、segment 是段落、final 是這次錄音的整輪文字，最後還需 completed。CLI 不注入任何外部應用程式。 |
 
 本機路徑與事件格式是獨立設計，不是第三方私有服務的複刻。沒有打包 Bun、Swift 或第三方 Helper，亦未使用任何私有服務常數、產品登入資料或轉寫日誌。
 

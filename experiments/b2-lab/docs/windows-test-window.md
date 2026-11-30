@@ -18,4 +18,4 @@ $p = Start-Process .\target\release\B2Lab.exe -ArgumentList '--ui-smoke' -PassTh
 if ($p.ExitCode -ne 0) { throw "B2Lab GUI smoke failed: $($p.ExitCode)" }
 ```
 
-`--ui-smoke` 建立真正的 Win32 控制項，但不顯示視窗，透過同一個事件處理驗證暫定、提早停止、整輪定稿、取消及切換 Cloud 的狀態隔離。人工可操作性與真人語音另驗。CLI 與 GUI 共用 `src/client.rs`、`src/server.rs`，之後合進聽字的是 `src/session.rs` 等測試核心，不是這個獨立測試視窗。
+`--ui-smoke` 建立真正的 Win32 控制項，但不顯示視窗，透過同一個事件處理驗證暫定、提早停止、整輪定稿、取消及切換 Cloud 的狀態隔離。人工可操作性與真人語音另驗。CLI 與 GUI 共用 Lab 的本機客戶端及測試伺服器；客戶端直接編譯聽字的[定稿規則](../../../app/src-tauri/src/recognise/session.rs)。Lab 內的 `src/session.rs` 只負責測試 WAV、控制按鍵與本機流程，不併入正式產品。
