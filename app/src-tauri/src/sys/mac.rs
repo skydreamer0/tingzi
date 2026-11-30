@@ -101,7 +101,13 @@ pub fn spot() -> Spot {
     Spot { window: process as isize, process, focus: 0 }
 }
 
-/// This Win32 edit control limitation does not apply to the macOS pasteboard route.
+/// There is no verified per-field native writer on this platform yet. B2 keeps the full
+/// result available for manual copying; ordinary paste operations are unchanged.
+pub fn write_confirmed_edit(
+    _spot: &Spot, _text: &str, _valid_focus_and_round: &dyn Fn() -> bool,
+) -> Option<crate::deliver::ConfirmedWrite> {
+    None
+}
 
 /// macOS has no text box that can be written to from outside; text always goes through the pasteboard.
 pub fn write_to_text_box(_spot: &Spot, _text: &str) -> bool {
