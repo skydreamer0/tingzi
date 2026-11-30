@@ -2,6 +2,7 @@
 //! or through a transcription service the user chose and holds a key for.
 
 mod adapter;
+pub(crate) mod claude;
 pub(crate) mod coordinator;
 pub(crate) mod native_coordinator;
 pub(crate) mod presentation;
@@ -34,7 +35,7 @@ pub fn problem(engine: Engine, prefs: &Settings) -> Option<String> {
     match engine {
         Engine::Local => local_parts(prefs.local_model.as_deref(), prefs.gpu).is_none().then(|| NOT_READY.into()),
         Engine::Codex => None,
-        Engine::Claude => Some(CLAUDE_UNAVAILABLE.into()),
+        Engine::Claude => claude::problem(claude::Action::Dictate, &prefs.claude_dictation).map(Into::into),
         Engine::Api => crate::api::problem(&prefs.api_url, &prefs.api_model, crate::secret::exists()),
     }
 }
@@ -78,7 +79,7 @@ static CODEX_REQUEST: Mutex<()> = Mutex::new(());
 /// Recognises 16 kHz mono WAV bytes with `engine`. Blocks; call it off the UI thread.
 pub fn run(engine: Engine, prefs: &Settings, wav: Vec<u8>, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
     match engine {
-        Engine::Claude => Err(CLAUDE_UNAVAILABLE.into()),
+        Engine::Claude => Err(claude::problem(claude::Action::Wav, &prefs.claude_dictation).unwrap_or(CLAUDE_UNAVAILABLE).into()),
         Engine::Local => local(prefs.local_model.as_deref(), prefs.gpu, &wav, cancelled),
         Engine::Codex => {
             if cancelled() {

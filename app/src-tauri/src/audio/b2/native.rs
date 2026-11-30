@@ -6,7 +6,7 @@
     reason = "The Claude provider is gated until supported service access exists."
 )]
 
-use super::b2::source::{handoff, Control, Drain, Feed};
+use super::b2::source::{native_handoff, Control, Drain, Feed};
 #[cfg(target_os = "macos")]
 use super::cpal;
 use cpal::{
@@ -108,7 +108,7 @@ pub(crate) fn open(selected: Option<&str>) -> Result<(Capture, Drain), String> {
         .map_err(|_| "無法讀取麥克風格式")?;
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
-    let (feed, drain, control) = handoff(config.sample_rate.0, config.channels)
+    let (feed, drain, control) = native_handoff(config.sample_rate.0, config.channels)
         .ok_or("B2 不支援此麥克風的取樣率或聲道數")?;
     let errors = control.clone();
     let stream = match format {
@@ -134,7 +134,7 @@ mod tests {
     use crate::audio::b2::source::{DrainError, SourceFailure, Step};
 
     fn round(s: &[i16]) -> (Capture<Feed>, Drain) {
-        let (mut feed, drain, control) = handoff(16_000, 1).unwrap();
+        let (mut feed, drain, control) = native_handoff(16_000, 1).unwrap();
         forward(&mut feed, s);
         (Capture::new(feed, control), drain)
     }
@@ -193,7 +193,7 @@ mod tests {
         where
             f32: cpal::FromSample<T>,
         {
-            let (mut feed, mut drain, control) = handoff(16_000, 1).unwrap();
+            let (mut feed, mut drain, control) = native_handoff(16_000, 1).unwrap();
             forward(&mut feed, samples);
             Capture::new(feed, control).stop();
             let mut output = Vec::new();
@@ -237,7 +237,7 @@ mod tests {
     #[test]
     #[ignore = "deterministic 60-second audio workload for opt-in resource measurement"]
     fn one_minute_native_stereo_keeps_every_frame_and_final_partial_packet() {
-        let (mut feed, mut drain, control) = handoff(48_000, 2).unwrap();
+        let (mut feed, mut drain, control) = native_handoff(48_000, 2).unwrap();
         let block: Vec<_> = (0..480)
             .flat_map(|i| {
                 let s = ((i * 17 % 255 - 127) as i32) << 21;

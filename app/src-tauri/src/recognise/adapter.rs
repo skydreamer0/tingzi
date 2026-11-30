@@ -36,6 +36,38 @@ pub(super) trait Transport {
     /// Must not drain on cancellation, try another engine, or cause redelivery.
     /// A provider's transport-level close receipt is separate from business Completed.
     fn close(&mut self);
+    /// Drive optional bounded peer-close I/O after handing off the result.
+    fn finish_close(&mut self) {}
+}
+
+impl<T: Transport + ?Sized> Transport for Box<T> {
+    fn check(&mut self) -> Result<(), Failure> {
+        (**self).check()
+    }
+    fn poll(&mut self) -> Result<Poll<Option<(NonZeroU64, Event)>>, Failure> {
+        (**self).poll()
+    }
+    fn wait(&mut self) -> Result<(), Failure> {
+        (**self).wait()
+    }
+    fn ready(&mut self) {
+        (**self).ready()
+    }
+    fn send_pcm(&mut self, bytes: &[u8]) -> Result<(), Failure> {
+        (**self).send_pcm(bytes)
+    }
+    fn end_audio(&mut self) -> Result<(), Failure> {
+        (**self).end_audio()
+    }
+    fn completed(&mut self) {
+        (**self).completed()
+    }
+    fn close(&mut self) {
+        (**self).close()
+    }
+    fn finish_close(&mut self) {
+        (**self).finish_close()
+    }
 }
 
 /// An input-side owner combines an already authorized transport with the single shared Gate.
@@ -61,6 +93,10 @@ impl<T: Transport> Adapter<T> {
 
     pub(super) fn transport(&mut self) -> &mut T {
         &mut self.transport
+    }
+
+    pub(crate) fn finish_close(&mut self) {
+        self.transport.finish_close();
     }
 
     fn fail(&mut self, why: Failure) -> Failure {
