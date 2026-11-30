@@ -3,7 +3,7 @@
 use serde_json::json;
 use std::io::{self, BufRead, Read, Write};
 use std::time::Instant;
-use tingzi_b2_loopback::{Failure, LoopbackRound};
+use tingzi_b2_loopback::{CloseEvidence, Failure, LoopbackRound};
 
 use tingzi_b2_loopback::{presentation, streaming_preview};
 mod session {
@@ -97,9 +97,14 @@ fn main() {
     }
 }
 
-fn run(mut input: impl BufRead, mut out: impl Write, port: u16) -> io::Result<()> {
+fn run(
+    mut input: impl BufRead,
+    mut out: impl Write,
+    port: u16,
+) -> io::Result<Option<CloseEvidence>> {
     let mut worker = Coordinator::<_, GeneratedInput, LoopbackRound>::default();
     let provider = LocalProvider(port);
+    let mut last_close = None;
     // Fixed-size commands only: this is not an audio-file path or a text/transcript input.
     loop {
         let mut line = Vec::new();
@@ -116,6 +121,7 @@ fn run(mut input: impl BufRead, mut out: impl Write, port: u16) -> io::Result<()
             break;
         }
         let mut delivery = None;
+        let mut closing = None;
         let active = worker.controls().active();
         let result = match (command, active) {
             ("down", None) => worker
@@ -157,10 +163,9 @@ fn run(mut input: impl BufRead, mut out: impl Write, port: u16) -> io::Result<()
                 Ok(())
             }
             ("next" | "poll", Some(id)) => worker.read(id, command == "next").map(|done| {
-                if let Some(mut done) = done {
+                if let Some(done) = done {
                     delivery = done.delivery;
-                    // Completion does not depend on this independent, bounded close receipt.
-                    let _ = done.round.finish_close();
+                    closing = Some(done.round);
                 }
             }),
             _ => return Err(io::ErrorKind::InvalidInput.into()),
@@ -192,8 +197,12 @@ fn run(mut input: impl BufRead, mut out: impl Write, port: u16) -> io::Result<()
             json!({"source":"local_qa","state":status,"voice-preview":ui.preview,"delivery":delivered})
         )?;
         out.flush()?;
+        // Business completion is externally visible before the independent close wait.
+        if let Some(mut round) = closing {
+            last_close = round.finish_close();
+        }
     }
-    Ok(())
+    Ok(last_close)
 }
 
 #[cfg(test)]
@@ -291,6 +300,26 @@ mod checks {
     fn local_shortcut_to_streaming_preview_and_bound_stdout_delivers_once() {
         let s = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = s.local_addr().unwrap().port();
+        // The peer deliberately withholds the close receipt until a final is *published*.
+        // A client that waits for the receipt before flushing will time out deterministically.
+        let (published, wait_for_delivery) = std::sync::mpsc::sync_channel(1);
+        struct ObservedOutput<'a>(&'a mut Vec<u8>, Option<std::sync::mpsc::SyncSender<()>>);
+        impl Write for ObservedOutput<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.write(bytes)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                let line = self
+                    .0
+                    .split(|&b| b == b'\n')
+                    .rfind(|l| !l.is_empty())
+                    .unwrap();
+                if !serde_json::from_slice::<Value>(line).unwrap()["delivery"].is_null() {
+                    self.1.take().unwrap().send(()).unwrap();
+                }
+                Ok(())
+            }
+        }
         let worker = thread::spawn(move || {
             let mut ws = accept(s.accept().unwrap().0).unwrap();
             let open: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
@@ -331,16 +360,28 @@ mod checks {
             ] {
                 ws.send(Message::text(e.to_string())).unwrap();
             }
+            wait_for_delivery
+                .recv_timeout(std::time::Duration::from_secs(4))
+                .unwrap();
+            assert!(matches!(ws.read().unwrap(), Message::Close(_)));
+            let _ = ws.flush();
         });
         let mut out = Vec::new();
         // Short release latches; the next press stops the same recording.
-        run(
+        let evidence = run(
             Cursor::new(b"down\nup\nnext\npulse\nnext\ndown\nnext\nnext\nquit\n"),
-            &mut out,
+            ObservedOutput(&mut out, Some(published)),
             port,
         )
         .unwrap();
         worker.join().unwrap();
+        assert_eq!(
+            evidence,
+            Some(CloseEvidence {
+                sent: true,
+                outcome: tingzi_b2_loopback::CloseOutcome::Peer { code: Some(1000) }
+            })
+        );
         let frames: Vec<Value> = String::from_utf8(out)
             .unwrap()
             .lines()
