@@ -64,7 +64,7 @@ pub(crate) fn start(app: &AppHandle, prefs: &Settings) {
                     }
                     let terminal = if let Some((spot, mut confirmed)) = result {
                         let raw = std::mem::take(&mut confirmed.text);
-                        confirmed.text = crate::correct(&crate::clean(&raw, &here), &here);
+                        confirmed.text = format_final(&raw, &here, rule.as_ref());
                         let visible = confirmed.text.clone();
                         let accepted =
                             confirmed.deliver(here.mode(), &mut Desktop::new(spot), || {
@@ -86,6 +86,10 @@ pub(crate) fn start(app: &AppHandle, prefs: &Settings) {
             }
         });
     });
+}
+
+fn format_final(heard: &str, prefs: &Settings, rule: Option<&crate::apps::AppRule>) -> String {
+    crate::apps::finish(&crate::correct(&crate::clean(heard, prefs), prefs), rule)
 }
 
 enum Terminal {
@@ -186,6 +190,29 @@ mod tests {
             expand: true,
             message: "完成",
         }
+    }
+
+    #[test]
+    fn final_respects_the_original_apps_punctuation_preference() {
+        let rules = crate::apps::AppRule {
+            drop_final_stop: true,
+            ..Default::default()
+        };
+        let prefs = Settings {
+            tidy: false,
+            use_phrases: false,
+            learn_fixes: false,
+            use_replacements: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_final("臺大醫院 ECG。", &prefs, Some(&rules)),
+            "臺大醫院 ECG"
+        );
+        assert_eq!(
+            format_final("臺大醫院 ECG。", &prefs, None),
+            "臺大醫院 ECG。"
+        );
     }
 
     #[test]
