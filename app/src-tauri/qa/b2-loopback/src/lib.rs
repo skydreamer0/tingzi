@@ -133,11 +133,12 @@ impl LoopbackRound {
             language,
             Opening::from_connected(LoopbackTransport::new(id)),
         )?;
-        adapter
-            .transport()
-            .connected()
-            .unwrap()
-            .connect(port, language, abort)?;
+        adapter.transport().connected().unwrap().connect(
+            port,
+            language,
+            abort,
+            Instant::now() + IO_WAIT,
+        )?;
         Ok(Self(adapter))
     }
 
@@ -162,7 +163,7 @@ impl LoopbackRound {
                     return Err(Failure::Transport);
                 }
                 let mut wire = LoopbackTransport::new(id);
-                wire.connect(port, &requested, abort)?;
+                wire.connect(port, &requested, abort, signal.deadline())?;
                 Ok(wire)
             },
         )?;
@@ -268,11 +269,20 @@ impl LoopbackTransport {
         }
     }
 
-    fn connect(&mut self, port: u16, language: &str, abort: CancelHandle) -> Result<(), Failure> {
+    fn connect(
+        &mut self,
+        port: u16,
+        language: &str,
+        abort: CancelHandle,
+        phase_end: Instant,
+    ) -> Result<(), Failure> {
         abort.claim().map_err(|_| Failure::Transport)?;
-        let phase_end = Instant::now() + IO_WAIT;
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let stream = TcpStream::connect_timeout(&addr, IO_WAIT).map_err(|_| Failure::Transport)?;
+        let wait = phase_end.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            return Err(Failure::Transport);
+        }
+        let stream = TcpStream::connect_timeout(&addr, wait).map_err(|_| Failure::Transport)?;
         stream.set_nodelay(true).map_err(|_| Failure::Transport)?;
         let stream = ClockedIo::new(stream, abort, phase_end).map_err(|_| Failure::Transport)?;
         let config = WebSocketConfig::default()

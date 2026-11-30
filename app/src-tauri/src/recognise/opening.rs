@@ -79,6 +79,7 @@ struct Pending<T: Transport> {
 pub(super) struct Opening<T: Transport> {
     pending: Option<Pending<T>>,
     wire: Option<T>,
+    closed: bool,
 }
 
 impl<T: Transport> Opening<T> {
@@ -86,6 +87,7 @@ impl<T: Transport> Opening<T> {
         Self {
             wire: Some(wire),
             pending: None,
+            closed: false,
         }
     }
 
@@ -143,12 +145,16 @@ impl<T: Transport + Send + 'static> Opening<T> {
                 wake_on_cancel: Box::new(wake_on_cancel),
             }),
             wire: None,
+            closed: false,
         })
     }
 }
 
 impl<T: Transport> Transport for Opening<T> {
     fn check(&mut self) -> Result<(), Failure> {
+        if self.closed {
+            return Err(Failure::Transport);
+        }
         if let Some(pending) = &self.pending {
             return pending.signal.check();
         }
@@ -156,6 +162,9 @@ impl<T: Transport> Transport for Opening<T> {
     }
 
     fn poll(&mut self) -> Result<Poll<Option<(NonZeroU64, Event)>>, Failure> {
+        if self.closed {
+            return Err(Failure::Transport);
+        }
         if let Some(pending) = &self.pending {
             pending.signal.check()?;
             match pending.result.try_recv() {
@@ -168,6 +177,9 @@ impl<T: Transport> Transport for Opening<T> {
     }
 
     fn wait(&mut self) -> Result<(), Failure> {
+        if self.closed {
+            return Err(Failure::Transport);
+        }
         if let Some(pending) = &self.pending {
             pending.signal.check()?;
             // Desktop uses poll, not wait. Preserve bounded waiting for the isolated wire harness.
@@ -192,6 +204,9 @@ impl<T: Transport> Transport for Opening<T> {
     }
 
     fn send_pcm(&mut self, bytes: &[u8]) -> Result<(), Failure> {
+        if self.closed {
+            return Err(Failure::Transport);
+        }
         self.wire
             .as_mut()
             .ok_or(Failure::Transport)?
@@ -199,6 +214,9 @@ impl<T: Transport> Transport for Opening<T> {
     }
 
     fn end_audio(&mut self) -> Result<(), Failure> {
+        if self.closed {
+            return Err(Failure::Transport);
+        }
         self.wire.as_mut().ok_or(Failure::Transport)?.end_audio()
     }
 
@@ -209,6 +227,11 @@ impl<T: Transport> Transport for Opening<T> {
     }
 
     fn close(&mut self) {
+        // Both Adapter and its owner may cancel a failed round, and Drop is a final
+        // safety net. Report cleanup evidence without asking the transport to close twice.
+        if std::mem::replace(&mut self.closed, true) {
+            return;
+        }
         if let Some(pending) = self.pending.take() {
             pending.signal.cancelled.store(true, SeqCst);
             (pending.wake_on_cancel)();

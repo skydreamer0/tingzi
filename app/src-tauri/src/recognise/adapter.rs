@@ -29,11 +29,10 @@ pub(super) trait Transport {
     fn end_audio(&mut self) -> Result<(), Failure>;
     /// Business completion and wire closure are different. A transport with a closing handshake
     /// should arm it here without blocking text delivery and let its owner drive it afterwards.
-    fn completed(&mut self) {
-        self.close();
-    }
-    /// Releases local resources for this one round; does not imply a peer close receipt.
-    /// Must not drain on cancellation, try another engine, or cause redelivery.
+    fn completed(&mut self) {}
+    /// Releases local resources promptly without network I/O; does not imply a peer close receipt.
+    /// Must also be safe after an already finished close handshake. Must not drain on
+    /// cancellation, try another engine, or cause redelivery.
     /// A provider's transport-level close receipt is separate from business Completed.
     fn close(&mut self);
     /// Drive optional bounded peer-close I/O after handing off the result.
