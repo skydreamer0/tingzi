@@ -53,10 +53,7 @@ pub(crate) fn start(app: &AppHandle, prefs: &Settings) {
                     crate::show(app, "working", "Claude 定稿中・再點一下取消", "", false);
                 }),
                 Update::Preview(value) => post_live(&app, id, &control, move |app| {
-                    crate::change_streaming_preview(app, |preview| {
-                        *preview = value;
-                        true
-                    });
+                    crate::change_streaming_preview(app, |preview| preview.adopt(id.get(), value));
                 }),
                 Update::Done(result) => {
                     if control.cancelled() {
