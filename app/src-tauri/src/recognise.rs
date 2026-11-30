@@ -1,6 +1,7 @@
 //! Speech recognition: with the Whisper program on this computer, through Codex built into the app,
 //! or through a transcription service the user chose and holds a key for.
 
+mod adapter;
 pub(crate) mod presentation;
 pub(crate) mod controls;
 pub(crate) mod session;
@@ -12,6 +13,8 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
+pub(crate) use adapter::PRODUCT_UNAVAILABLE as CLAUDE_UNAVAILABLE;
+
 const NOT_READY: &str = "本機語音模型尚未就緒，請到設定的「語音」頁下載模型";
 
 /// Why `engine` cannot be used with these choices right now; None when it can be tried.
@@ -19,7 +22,7 @@ pub fn problem(engine: Engine, prefs: &Settings) -> Option<String> {
     match engine {
         Engine::Local => local_parts(prefs.local_model.as_deref(), prefs.gpu).is_none().then(|| NOT_READY.into()),
         Engine::Codex => None,
-        Engine::Claude => crate::native_draft::problem(),
+        Engine::Claude => Some(CLAUDE_UNAVAILABLE.into()),
         Engine::Api => crate::api::problem(&prefs.api_url, &prefs.api_model, crate::secret::exists()),
     }
 }
@@ -27,7 +30,7 @@ pub fn problem(engine: Engine, prefs: &Settings) -> Option<String> {
 /// What the window says while `engine` works; a service on this computer counts as local.
 pub fn working_label(engine: Engine, prefs: &Settings) -> &'static str {
     match engine {
-        Engine::Claude => "等待 Claude Code 草稿",
+        Engine::Claude => CLAUDE_UNAVAILABLE,
         Engine::Local => "本機辨識中・再點一下取消",
         Engine::Codex => "Codex 線上辨識中・再點一下取消",
         Engine::Api if destination(engine, prefs).is_none() => "本機服務辨識中・再點一下取消",
@@ -63,7 +66,7 @@ static CODEX_REQUEST: Mutex<()> = Mutex::new(());
 /// Recognises 16 kHz mono WAV bytes with `engine`. Blocks; call it off the UI thread.
 pub fn run(engine: Engine, prefs: &Settings, wav: Vec<u8>, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
     match engine {
-        Engine::Claude => Err(crate::native_draft::NO_FILE.into()),
+        Engine::Claude => Err(CLAUDE_UNAVAILABLE.into()),
         Engine::Local => local(prefs.local_model.as_deref(), prefs.gpu, &wav, cancelled),
         Engine::Codex => {
             if cancelled() {

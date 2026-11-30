@@ -394,7 +394,7 @@ fn note_trigger(app: &AppHandle, source: &str) {
 /// The recogniser's name in the problem report's record.
 fn report_engine(engine: Engine) -> &'static str {
     match engine {
-        Engine::Claude => "Claude Code 手動聽寫",
+        Engine::Claude => "Claude 語音直連",
         Engine::Local => "本機辨識",
         Engine::Codex => "Codex 辨識",
         Engine::Api => "雲端辨識",
@@ -721,7 +721,7 @@ fn rewrite_key(app: &AppHandle) {
     }
     let prefs = Settings::load();
     if prefs.engine() == Engine::Claude {
-        return show(app, "error", "Claude Code 手動聽寫不支援改寫選取內容。", "", false);
+        return show(app, "error", recognise::CLAUDE_UNAVAILABLE, "", false);
     }
     if !prefs.rewrite_selection || refine::problem(&prefs.refine_url, &prefs.refine_model, secret::refine_exists()).is_some() {
         return show(app, "error", "用語音改寫選取的文字，要先在設定的「語音」頁填好 AI 潤稿服務", "", false);
@@ -767,9 +767,9 @@ fn toggle(app: &AppHandle) {
     }
     let prefs = Settings::load();
     if prefs.engine() == Engine::Claude {
-        // A saved Claude choice is not permission to start a host, activate the microphone,
-        // or consume an earlier engine's retained audio.
-        return show(app, "error", native_draft::problem().unwrap_or_default(), "", false);
+        // Fail before starting the mic or consuming another engine's retained audio.
+        // There is no production B2 transport to start, and no B1 or QA fallback.
+        return show(app, "error", recognise::CLAUDE_UNAVAILABLE, "", false);
     }
     if let Some(wav) = session.kept.lock().unwrap().take() {
         recognise(app, Sound::Wav(wav), Engine::Local, Some(deliver::target()));
@@ -915,7 +915,7 @@ fn import(app: &AppHandle, chosen: Option<std::path::PathBuf>) {
     let app = app.clone();
     std::thread::spawn(move || {
         let prefs = Settings::load();
-        if prefs.engine() == Engine::Claude { return show(&app, "error", native_draft::NO_FILE, "", false); }
+        if prefs.engine() == Engine::Claude { return show(&app, "error", recognise::CLAUDE_UNAVAILABLE, "", false); }
         let Some(file) = chosen.or_else(|| dialogs::pick(0, dialogs::Kind::Wav, None)) else { return };
         let local_wav = file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("wav")) && !file.to_string_lossy().starts_with(r"\\");
         if !local_wav {
@@ -1282,7 +1282,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 fn transcribe_files(arguments: &[String]) -> i32 {
     let prefs = Settings::load();
     let (engine, files) = match arguments.first().map(String::as_str) {
-        Some("--claude") => { eprintln!("{}", native_draft::NO_FILE); return 2; }
+        Some("--claude") => { eprintln!("{}", recognise::CLAUDE_UNAVAILABLE); return 2; }
         Some("--local") => (Engine::Local, &arguments[1..]),
         Some("--api") => (Engine::Api, &arguments[1..]),
         Some("--codex") => (Engine::Codex, &arguments[1..]),

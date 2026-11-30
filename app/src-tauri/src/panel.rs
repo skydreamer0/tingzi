@@ -107,7 +107,7 @@ pub fn load_settings(app: AppHandle) -> Panel {
     let prefs = Settings::load();
     let keys = app.state::<crate::Keys>();
     Panel {
-        claude_problem: crate::native_draft::problem(),
+        claude_problem: crate::recognise::problem(crate::settings::Engine::Claude, &prefs),
         engine_busy: matches!(*app.state::<crate::Session>().state.lock().unwrap(), "recording" | "working"),
         zhuyin: Zhuyin::load(),
         startup: starts_at_login(),

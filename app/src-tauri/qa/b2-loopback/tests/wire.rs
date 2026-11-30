@@ -70,6 +70,7 @@ fn buffered_onset_live_preview_tail_and_single_confirmed_delivery() {
                 json!({"kind":"final","round":ID,"text":"測 Bluetooth。"}),
             );
         }
+        send(&mut peer, json!({"kind":"completed","round":ID-1}));
         send(&mut peer, json!({"kind":"completed","round":ID}));
     });
     local.audio(&[2, 0]).unwrap();
@@ -82,7 +83,8 @@ fn buffered_onset_live_preview_tail_and_single_confirmed_delivery() {
     local.stop().unwrap();
     assert_eq!(local.receive(), Ok(None));
     assert_eq!(out(&mut local), Output::Final);
-    assert_eq!(local.receive(), Ok(None));
+    assert_eq!(local.receive(), Ok(None)); // duplicate Final
+    assert_eq!(local.receive(), Ok(None)); // other round's Completed
     assert_eq!(
         out(&mut local),
         Output::Completed(Some("測 Bluetooth。".into()))
