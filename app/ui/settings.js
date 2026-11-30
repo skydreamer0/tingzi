@@ -80,6 +80,8 @@ function fill() {
   byId('noise-suppression').checked = Boolean(prefs.NoiseSuppression);
   byId('engine').value = prefs.Engine || (prefs.Online ? 'codex' : 'local');
   byId('streaming-asr').checked = Boolean(prefs.StreamingAsr);
+  byId('claude-language').value = prefs.ClaudeDictation?.language ?? '';
+  byId('claude-terms').value = (prefs.ClaudeDictation?.keyterms ?? []).join('\n');
   showLocal();
   byId('api-url').value = prefs.ApiUrl;
   byId('api-model').value = prefs.ApiModel;
@@ -501,6 +503,24 @@ refineTest.addEventListener('click', async () => {
   if (document.activeElement === document.body) refineTest.focus();
 });
 document.querySelector('.pages').addEventListener('change', event => {
+  if (['claude-language', 'claude-terms'].includes(event.target.id)) {
+    // Queue with other preference writes but never choose Claude or submit the entire settings form.
+    const language = byId('claude-language').value;
+    const terms = byId('claude-terms');
+    const draft = terms.value;
+    storing = storing.then(async () => {
+      const note = byId('claude-pref-status');
+      try {
+        const choices = await invoke('save_claude_dictation', { choices: { language, keyterms: draft.split('\n') } });
+        panel.prefs.ClaudeDictation = choices;
+        if (terms.value === draft) terms.value = choices.keyterms.join('\n');
+        note.textContent = '已儲存在這台電腦。';
+      } catch (reason) {
+        note.textContent = String(reason);
+      }
+    });
+    return;
+  }
   // Local learning is switched by its own tool, and the refinement key is stored by its own command.
   if (event.target.id !== 'learning' && event.target.id !== 'refine-key') store(event.target);
 });

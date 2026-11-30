@@ -146,6 +146,12 @@ fn check_engine_change(app: &AppHandle, engine: crate::settings::Engine, prefs: 
     Ok(())
 }
 
+/// Store B2 dictation preferences without touching the active engine, microphone, keys, or TSF.
+#[tauri::command]
+pub fn save_claude_dictation(choices: crate::settings::ClaudeDictation) -> Result<crate::settings::ClaudeDictation, String> {
+    Settings::store_claude_dictation(choices)
+}
+
 #[tauri::command]
 pub fn choose_engine(app: AppHandle, engine: crate::settings::Engine) -> Result<Settings,String> {
     let before=Settings::load();

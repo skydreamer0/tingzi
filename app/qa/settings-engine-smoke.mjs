@@ -24,6 +24,10 @@ window.__TAURI__ = {
     if (name === 'update_state') return { current: 'test' };
     if (name === 'take_welcome' || name === 'take_report') return false;
     if (name === 'save_settings') { seed.prefs = args.prefs; seed.zhuyin = args.zhuyin; return; }
+    if (name === 'save_claude_dictation') {
+      if (args.choices.keyterms.includes('拒絕測試')) throw '詞彙未儲存';
+      return seed.prefs.ClaudeDictation = structuredClone(args.choices);
+    }
     if (name === 'choose_engine') {
       if (defer) await new Promise(resolve => pending = resolve);
       if (args.engine === 'claude' && reject) throw 'Claude 尚未接通';
@@ -51,6 +55,26 @@ const verify = injected`
     engine('claude').click();
     check(choose().length === 0 && active('local') && !node('local-model-row').hidden, 'blocked click must not invoke IPC or change engine');
     check(!node('claude-reason').hidden && node('claude-reason').textContent === seed.claude_problem, 'Rust reason visible');
+    check(!node('claude-preferences').open, 'Claude preferences do not expand the ordinary engine picker');
+    node('claude-preferences').open = true;
+    node('claude-language').value = 'zh-TW';
+    node('claude-language').dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+    node('claude-terms').value = '台大醫院\nTNF-α inhibitor\nEmoji🧪';
+    node('claude-terms').dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+    check(seed.prefs.ClaudeDictation.language === 'zh-TW' &&
+      seed.prefs.ClaudeDictation.keyterms.join('|') === '台大醫院|TNF-α inhibitor|Emoji🧪', 'store multilingual preferences locally');
+    check(active('local') && engine('claude').disabled && choose().length === 0 &&
+      calls.every(([name]) => name !== 'save_settings'), 'saving B2 preferences cannot switch engine, record or apply unrelated settings');
+    fill();
+    check(node('claude-language').value === 'zh-TW' && node('claude-terms').value.endsWith('🧪'), 'read back saved preferences');
+    node('claude-terms').value = '拒絕測試';
+    node('claude-terms').dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+    check(node('claude-pref-status').textContent.includes('詞彙未儲存') &&
+      node('claude-terms').value === '拒絕測試' && !panel.prefs.ClaudeDictation.keyterms.includes('拒絕測試'), 'refused change keeps the editable draft but not a false success');
+    fill();
     delete panel.claude_problem;
     renderEngineChoice();
     check(engine('claude').disabled && !node('claude-reason').hidden, 'missing capability must fail closed');
