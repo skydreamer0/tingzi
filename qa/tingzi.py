@@ -36,7 +36,9 @@ def git(*args):
 def revision():
     return {"commit": git("rev-parse", "HEAD"),
             "dirty": bool(git("status", "--porcelain", "--untracked-files=normal")),
-            "platform": platform.system(), "arch": platform.machine()}
+            "platform": platform.system(), "arch": platform.machine(),
+            "runner_class": "github-hosted" if os.environ.get("GITHUB_ACTIONS") == "true" and
+            os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" else "local"}
 
 
 def vswhere():
@@ -203,7 +205,7 @@ def main(argv=None):
                 continue
             row = json.loads(f.read_text(encoding="utf-8"))
             row["current_clean_candidate"] = not rev["dirty"] and (
-                not row["dirty"] and all(row[k] == rev[k] for k in ("commit", "platform", "arch")))
+                not row["dirty"] and all(row.get(k) == rev[k] for k in ("commit", "platform", "arch", "runner_class")))
             reports[lane] = row
         if args.action == "status":
             for name, row in reports.items():

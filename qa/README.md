@@ -18,12 +18,12 @@ python qa/tingzi.py report
 | `run` | Windows 依序執行以上三層；macOS/Linux 只跑可攜的音訊層。CI 仍另跑完整桌面 Rust 測試，不重複執行 `apps`。 |
 | `fixtures` | 使用本機 **已安裝** Windows WinRT 語音靜默生成原創句子；不安裝語音、不使用麥克風。逐檔記錄寫出器、SHA-256，核對 16 kHz 單聲道 PCM16 波形，再經實際 Rust B2 分包、沖尾與逐樣本比對。某語系缺少即列 BLOCKED，不拿英文語音冒充繁中。 |
 | `install` / `rollback` | 只在原有 GitHub-hosted Windows lifecycle jobs 接上 `windows/test_installer.ps1`；必須是未裝聽字的乾淨環境，回退重用 workflow_dispatch 載入的固定版本及 SHA-256。一般 4070 一律 BLOCKED，不傳入 EXE、不改登錄、不覆蓋日用版。 |
-| `status` / `report` | 僅讀 `.build/qa` 中每項最新 JSON，列出 commit、平台、是否為當前乾淨版本、耗時、狀態與忽略數；沒有證據就是 NOT_RUN。傳回碼：實際執行的 suite 通過 0、前提不足 1、測試失敗 2。 |
+| `status` / `report` | 僅讀 `.build/qa` 中每項最新 JSON，列出 commit、平台、是否為當前乾淨版本、耗時、狀態與忽略數；沒有證據就是 NOT_RUN。收據區分本機與 GitHub-hosted，但不紀錄主機身分；另一台機器的收據不證明這台也通過。傳回碼：實際執行的 suite 通過 0、前提不足 1、測試失敗 2。 |
 
 固定輸入語料見 `qa/speech_cases.json`（繁中、英文、混合、非敏感醫藥詞彙、語速和音量），不使用語音紀錄。要比辨識準確度，必須再由有授權的**指定**引擎辨識相同 WAV，比對該句；生成語音或逐樣本比對都不算辨識。缺虛擬裝置、實體設備或服務時分別列 NOT_RUN。目標應用程式、語言設定、DPI、剪貼簿及 TSF 真實選取測試應用一次性互動桌面，不要在日用桌面送全域按鍵。需要完整回退的 Windows 11 消費者環境須有可還原快照；另存測前後版本、註冊及設定保存證據。Mac 只測語音產品，不存在本產品的 macOS 注音模組。
 
 ## 測到誰：輸入法來源與升級診斷
-- Windows 的 `windows/engine.h`（Dictionary、Input）處理按鍵、組字、候選及語句選擇；`service.cpp` 透過 Windows TSF 向編輯欄交付。TSF 是系統框架，不是微軟注音引擎。`windows/editor.cpp` 是字詞及學習資料的管理工具，不是模擬按鍵的測試執行器。
+- Windows 的 `windows/engine.h`（Dictionary、Input）處理按鍵、組字、候選及語句選擇；`service.cpp` 透過 Windows TSF 向編輯欄交付。TSF 是系統框架，不是微軟注音引擎。`windows/editor.cpp` 是直接使用自家引擎的開發用注音打字板，不是測試執行器；不隨預設建置或安裝包發行。
 - `windows/standalone-data/provenance.json` 固定小麥來源 `1cb01763f09dd72290021b7d880e668c59d02f82`：公開 BPMFBase 轉製、去重及調序的 CIN，以及詞組資料，附 MIT notices。`pairs.txt` 是中文維基詞對統計，另有 CC BY-SA 4.0 聲明。均不等同採用它們的整套輸入引擎。
 - 最早 [0.6.0 的 D1](https://github.com/skydreamer0/tingzi/blob/d3b6f73/docs/specs/general-user-experience.md) 確實提及**已自行安裝**的自然輸入法 V12 可選擇交接，且不得散布其程式或詞庫。[0.6.1](https://github.com/skydreamer0/tingzi/commit/e341f1c) 移除選擇與交接，改為只使用內建引擎。這證明歷史角色，不證明現在的演算法來自自然輸入法。
 - 已發布 [v0.10.0 的 setup.cpp](https://github.com/skydreamer0/tingzi/blob/916b298aaa21713bf19aa82d37f49dba656dfc8d/windows/setup.cpp) 在 status 對 0x0404 取 **Tingzi** 的 serviceId/profileId，再分別嘗試 COM 啟用。現有 `windows.yml` 只唯讀列出 stock Bopomofo 的 profile 作環境對照，`continue-on-error`，沒有要求切換它。舊版 first install 在取得自身 TSF 設定檔時 E_FAIL，後續 upgrade/rollback 尚未跑，**不代表「缺微軟注音」已是根因，也不能忽略／放行**。微軟注音是跨 IME 相容性樣本，不是引擎基準的測前動作。

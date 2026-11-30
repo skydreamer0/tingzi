@@ -26,7 +26,7 @@ class QaTests(unittest.TestCase):
             self.assertEqual(q.execute([], witness="rust")["passed"], 2)
 
     def test_stale_and_unrun_remain_visible(self):
-        rev = dict(commit="c", dirty=False, platform="Windows", arch="AMD64")
+        rev = dict(commit="c", dirty=False, platform="Windows", arch="AMD64", runner_class="local")
         with tempfile.TemporaryDirectory() as tmp, patch.object(q, "OUT", Path(tmp)), patch.object(q, "revision", return_value=rev):
             q.save(q.OUT / "audio.json", {**rev, "commit":"old", "state":"PASS"})
             out=io.StringIO()
