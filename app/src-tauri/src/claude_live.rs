@@ -60,11 +60,9 @@ pub(crate) fn start(app: &AppHandle, prefs: &Settings) {
                 }),
                 Update::Done(result) => {
                     if control.cancelled() {
-                        return post(&app, id, |app| {
-                            finish(app, "idle", "已取消", String::new(), false)
-                        });
+                        return post_terminal(&app, id, &control, Terminal::Cancelled);
                     }
-                    if let Some((spot, mut confirmed)) = result {
+                    let terminal = if let Some((spot, mut confirmed)) = result {
                         let raw = std::mem::take(&mut confirmed.text);
                         confirmed.text = crate::correct(&crate::clean(&raw, &here), &here);
                         let visible = confirmed.text.clone();
@@ -77,28 +75,62 @@ pub(crate) fn start(app: &AppHandle, prefs: &Settings) {
                                 }
                             });
                         let text = accepted.preview.unwrap_or(visible);
-                        let result = accepted.outcome;
-                        post(&app, id, move |app| {
-                            if result.cancelled {
-                                finish(app, "idle", "已取消", String::new(), false);
-                            } else {
-                                finish(app, "done", result.message, text, result.expand);
-                            }
-                        });
+                        Terminal::from_delivery(accepted.outcome, text)
                     } else {
-                        post(&app, id, |app| {
-                            finish(app, "error", "Claude 未辨識到文字。", String::new(), false)
-                        });
-                    }
+                        Terminal::Error("Claude 未辨識到文字。".into())
+                    };
+                    post_terminal(&app, id, &control, terminal);
                 }
-                Update::Cancelled => post(&app, id, |app| {
-                    finish(app, "idle", "已取消", String::new(), false)
-                }),
-                Update::Error(reason) => post(&app, id, move |app| {
-                    finish(app, "error", reason, String::new(), false)
-                }),
+                Update::Cancelled => post_terminal(&app, id, &control, Terminal::Cancelled),
+                Update::Error(reason) => post_terminal(&app, id, &control, Terminal::Error(reason)),
             }
         });
+    });
+}
+
+enum Terminal {
+    Cancelled,
+    Error(String),
+    Done {
+        outcome: deliver::Outcome,
+        text: String,
+    },
+}
+
+impl Terminal {
+    fn from_delivery(outcome: deliver::Outcome, text: String) -> Self {
+        if !outcome.cancelled || outcome.inserted || outcome.copied {
+            Self::Done { outcome, text }
+        } else {
+            Self::Cancelled
+        }
+    }
+
+    // Recheck *at main-thread application*, not just posting. Escape may clear the
+    // view after a completion/error was already queued. Report a confirmed earlier
+    // side effect honestly, but do not reopen editable text or errors on cancel.
+    fn apply(self, control: &RoundControl) -> (&'static str, String, String, bool) {
+        if control.cancelled() {
+            match self {
+                Self::Done { outcome, .. } if outcome.inserted || outcome.copied => {
+                    return ("done", outcome.message.into(), String::new(), false);
+                }
+                _ => return ("idle", "已取消".into(), String::new(), false),
+            }
+        }
+        match self {
+            Self::Cancelled => ("idle", "已取消".into(), String::new(), false),
+            Self::Error(reason) => ("error", reason, String::new(), false),
+            Self::Done { outcome, text } => ("done", outcome.message.into(), text, outcome.expand),
+        }
+    }
+}
+
+fn post_terminal(app: &AppHandle, id: NonZeroU64, control: &RoundControl, terminal: Terminal) {
+    let ctl = control.clone();
+    post(app, id, move |app| {
+        let (state, message, text, expand) = terminal.apply(&ctl);
+        finish(app, state, message, text, expand);
     });
 }
 
@@ -140,4 +172,46 @@ fn finish(
 
 pub(crate) fn control(session: &Session) -> Option<RoundControl> {
     session.claude_live.lock().unwrap().clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn output(inserted: bool, copied: bool) -> deliver::Outcome {
+        deliver::Outcome {
+            inserted,
+            copied,
+            cancelled: false,
+            expand: true,
+            message: "完成",
+        }
+    }
+
+    #[test]
+    fn queued_final_and_error_observe_escape_before_main_thread_application() {
+        let control = RoundControl::default();
+        let queued_final = Terminal::from_delivery(output(false, false), "不能再顯示".into());
+        let queued_error = Terminal::Error("不能蓋掉取消".into());
+        control.cancel();
+        for update in [queued_final, queued_error] {
+            assert_eq!(
+                update.apply(&control),
+                ("idle", "已取消".into(), String::new(), false)
+            );
+        }
+    }
+
+    #[test]
+    fn cancelled_after_real_delivery_does_not_claim_no_side_effect_or_reopen_preview() {
+        let control = RoundControl::default();
+        for (inserted, copied) in [(true, false), (false, true)] {
+            let queued_final = Terminal::from_delivery(output(inserted, copied), "不重開".into());
+            control.cancel();
+            assert_eq!(
+                queued_final.apply(&control),
+                ("done", "完成".into(), String::new(), false)
+            );
+        }
+    }
 }
