@@ -216,7 +216,7 @@ mod checks {
     #[test]
     fn delayed_ready_keeps_the_entire_onset_and_a_short_release_tail() {
         use std::{net::Ipv4Addr, sync::mpsc, time::Duration};
-        use tingzi_b2_loopback::{LocalOpenSlot, Output};
+        use tingzi_b2_loopback::LocalOpenSlot;
         struct Deferred(u16);
         impl Provider for Deferred {
             type Round = LoopbackRound;
