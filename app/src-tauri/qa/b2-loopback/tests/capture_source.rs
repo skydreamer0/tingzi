@@ -7,7 +7,7 @@ mod b2;
 #[path = "../../../src/audio/pcm.rs"]
 mod pcm;
 
-use b2::source::{handoff, DrainError, SourceFailure, Step};
+use b2::source::{handoff, native_handoff, DrainError, SourceFailure, Step};
 
 #[test]
 fn closes_only_after_the_source_drops_then_flushes_one_tail() {
@@ -240,5 +240,112 @@ fn one_more_frame_poison_and_cancel_keep_first_failure() {
         };
         assert_eq!(drain.step(never), Err(DrainError::Source(why)));
         assert_eq!(drain.step(never), Ok(Step::Closed));
+    }
+}
+
+#[test]
+fn bad_channels_do_not_silence_healthy_channels_or_overflow_downmix() {
+    let (mut feed, mut drain, control) = handoff(16_000, 2).unwrap();
+    feed.callback(
+        &[f32::NAN, 0.5, f32::INFINITY, -0.5, f32::MAX, f32::MAX],
+        |sample| sample,
+    );
+    control.request_stop();
+    drop(feed);
+    let mut result: Vec<u8> = Vec::new();
+    let mut emit = |pcm: &[u8]| {
+        result.extend_from_slice(pcm);
+        Ok::<_, ()>(())
+    };
+    assert_eq!(drain.step(&mut emit), Ok(Step::Consumed(3)));
+    assert_eq!(drain.step(&mut emit), Ok(Step::Finished));
+    assert_eq!(
+        result,
+        [8191i16, -8191, 32767].map(i16::to_le_bytes).concat()
+    );
+}
+
+#[test]
+fn native_stop_without_a_representable_sample_is_not_a_normal_finish() {
+    for (rate, native) in [(16_000, 0), (192_000, 11)] {
+        let (mut feed, mut drain, control) = native_handoff(rate, 1).unwrap();
+        feed.callback(&[0.25; 11][..native], |sample| sample);
+        control.request_stop();
+        drop(feed);
+        let never = |_: &[u8]| -> Result<(), ()> { panic!("empty recording emitted PCM") };
+        if native > 0 {
+            assert_eq!(drain.step(never), Ok(Step::Consumed(native)));
+        }
+        assert_eq!(
+            drain.step(never),
+            Err(DrainError::Source(SourceFailure::NoAudio))
+        );
+        assert_eq!(drain.step(never), Ok(Step::Closed));
+    }
+    // Accept one output sample, including actual silence, once an audio frame exists.
+    let (mut feed, mut drain, control) = native_handoff(192_000, 1).unwrap();
+    feed.callback(&[0.0; 12], |sample| sample);
+    control.request_stop();
+    drop(feed);
+    assert_eq!(drain.step(|_| Ok::<_, ()>(())), Ok(Step::Consumed(12)));
+    assert_eq!(
+        drain.step(|p| {
+            assert_eq!(p, [0, 0]);
+            Ok::<_, ()>(())
+        }),
+        Ok(Step::Finished)
+    );
+}
+
+#[test]
+fn stop_and_cancel_handle_a_callback_already_inside_its_publication() {
+    use std::{cell::Cell, sync::mpsc, thread, time::Duration};
+    // Pause an admitted callback while the worker requests Stop/Cancel.
+    // Channels establish ordering without wall-clock sleeps.
+    for cancelled in [false, true] {
+        let (mut feed, mut drain, control) = native_handoff(16_000, 1).unwrap();
+        let (entered, wait_entered) = mpsc::channel();
+        let (release, wait_release) = mpsc::channel();
+        let callback = thread::spawn(move || {
+            let first = Cell::new(true);
+            feed.callback(&[0.25; 300], |sample| {
+                if first.replace(false) {
+                    entered.send(()).unwrap();
+                    wait_release.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                sample
+            });
+            // A *new* callback after the command must never be admitted.
+            feed.callback(&[0.9; 50], |sample| sample);
+            drop(feed);
+        });
+        wait_entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut packets = Vec::new();
+        let mut sink = |p: &[u8]| {
+            packets.push(p.to_vec());
+            Ok::<_, ()>(())
+        };
+        if cancelled {
+            control.cancel();
+            assert_eq!(
+                drain.step(&mut sink),
+                Err(DrainError::Source(SourceFailure::Cancelled))
+            );
+        } else {
+            control.request_stop();
+            assert_eq!(drain.step(&mut sink), Ok(Step::Waiting));
+        }
+        release.send(()).unwrap();
+        callback.join().unwrap();
+        if !cancelled {
+            assert_eq!(drain.step(&mut sink), Ok(Step::Consumed(300)));
+            assert_eq!(drain.step(&mut sink), Ok(Step::Finished));
+        }
+        assert_eq!(drain.step(&mut sink), Ok(Step::Closed));
+        if cancelled {
+            assert!(packets.is_empty());
+        } else {
+            assert_eq!(packets, vec![[8191i16.to_le_bytes(); 300].concat()]);
+        }
     }
 }

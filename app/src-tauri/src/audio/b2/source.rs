@@ -22,6 +22,7 @@ pub(crate) enum SourceFailure {
     DeviceLost,
     MissingStop,
     Cancelled,
+    NoAudio,
 }
 
 #[derive(Clone)]
@@ -63,6 +64,7 @@ impl Control {
             5 => Some(Backpressure),
             6 => Some(DeviceLost),
             7 => Some(MissingStop),
+            9 => Some(NoAudio),
             _ => Some(Cancelled),
         }
     }
@@ -110,11 +112,21 @@ pub(crate) struct Drain {
     receive: Option<Consumer<f32>>,
     audio: B2Audio,
     control: Control,
+    needs_pcm: bool,
 }
 
 /// Capacity is 250 ms of native mono frames (rounded up), independent of callback size.
 /// Both socket writes and resampling stay off the capture callback.
 pub(crate) fn handoff(rate: u32, channels: u16) -> Option<(Feed, Drain, Control)> {
+    build_handoff(rate, channels, false)
+}
+
+/// An actual recording cannot end normally until at least one PCM sample was produced.
+pub(crate) fn native_handoff(rate: u32, channels: u16) -> Option<(Feed, Drain, Control)> {
+    build_handoff(rate, channels, true)
+}
+
+fn build_handoff(rate: u32, channels: u16, needs_pcm: bool) -> Option<(Feed, Drain, Control)> {
     if channels == 0 {
         return None;
     }
@@ -131,6 +143,7 @@ pub(crate) fn handoff(rate: u32, channels: u16) -> Option<(Feed, Drain, Control)
             receive: Some(receive),
             audio,
             control: control.clone(),
+            needs_pcm,
         },
         control,
     ))
@@ -161,7 +174,16 @@ impl Feed {
         };
         // Publish the whole callback at once: no wait, padding, or delayed partial block.
         chunk.fill_from_iter(mono_frames(
-            input.iter().copied().map(normalize),
+            input.iter().copied().map(|value| {
+                // Remove invalid channels before downmixing: one corrupt channel must
+                // not zero a good channel or overflow the sum for the whole frame.
+                let sample = normalize(value);
+                if sample.is_finite() {
+                    sample.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                }
+            }),
             self.channels,
         ));
     }
@@ -206,11 +228,14 @@ impl Drain {
             return Err(DrainError::Source(failure));
         }
         let control = &self.control;
+        let needs_pcm = &mut self.needs_pcm;
         let mut guarded = |packet: &[u8]| {
             if let Some(failure) = control.failure() {
                 return Err(DrainError::Source(failure));
             }
-            emit(packet).map_err(DrainError::Sink)
+            emit(packet).map_err(DrainError::Sink)?;
+            *needs_pcm = false;
+            Ok(())
         };
         // Observe closure before polling. A producer sealing concurrently can cause
         // one extra Waiting; its last publication cannot be skipped.
@@ -226,7 +251,14 @@ impl Drain {
             self.audio
                 .finish(&mut guarded)
                 .map_err(DrainError::from)
-                .and_then(|()| control.complete().map_err(DrainError::Source))
+                .and_then(|()| {
+                    if *needs_pcm {
+                        // Record the cause before complete(); a prior cancellation or
+                        // device failure still wins over empty capture.
+                        control.fail(SourceFailure::NoAudio);
+                    }
+                    control.complete().map_err(DrainError::Source)
+                })
                 .map(|()| Step::Finished)
         } else {
             Ok(Step::Waiting)
