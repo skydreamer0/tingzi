@@ -13,14 +13,21 @@ python qa/tingzi.py report
 | 指令 | 實際使用的程式／驗收邊界 |
 |---|---|
 | `ime`（Windows） | `windows/test_engine.cmd` 編譯自己的 C++ 注音、學習、浮窗 activation 測試及 `windows/bench/sentences.tsv`；對照原有 baseline。不以微軟注音代測。學習資料及固定名稱的暫存測資均在每次建立的暫存目錄。 |
+| `tsf`（Windows） | 同時編譯 x86／x64 的正式鍵盤服務原始碼，透過同程序的測試 context 檢查大千、倚天、候選字、全形標點、取消及合成自訂詞「心律」。另驗證 Ctrl 放行、宿主拒絕同步編輯不留下組字、Enter 不重複提交。沒有安裝 TIP、切換輸入法、啟動浮窗或發送桌面按鍵，因此不能取代已註冊 TIP 的跨程序驗收。固定序列在 `qa/tsf_keys.tsv`。 |
 | `audio` | 跑 #99 的 `qa/b2-loopback` Rust 測試，驗合成 PCM、多種取樣率、送尾、取消、防重及本機 WebSocket；不開麥克風、不做語音辨識。 |
-| `apps`（Windows） | 只執行既有跨程序隱藏 Win32 EDIT 測試，實際讀回選取替換與完整定稿，避開使用者目前視窗、熱鍵及剪貼簿。不代表已測記事本、Chrome、VS Code、TSF 或 DPI。 |
-| `run` | Windows 依序執行以上三層；macOS/Linux 只跑可攜的音訊層。CI 仍另跑完整桌面 Rust 測試，不重複執行 `apps`。 |
+| `apps`（Windows） | 只接受既有跨程序隱藏 Win32 EDIT 的確切測試項目，實際讀回選取替換與完整定稿，避開使用者目前視窗、熱鍵及剪貼簿。不代表已測記事本、Chrome、VS Code、TSF 或 DPI。 |
+| `run` | Windows 依序執行以上四層；macOS/Linux 只跑可攜的音訊層。CI 仍另跑完整桌面 Rust 測試，不重複執行 `apps`。 |
 | `fixtures` | 使用本機 **已安裝** Windows WinRT 語音靜默生成原創句子；不安裝語音、不使用麥克風。逐檔記錄寫出器、SHA-256，核對 16 kHz 單聲道 PCM16 波形，再經實際 Rust B2 分包、沖尾與逐樣本比對。某語系缺少即列 BLOCKED，不拿英文語音冒充繁中。 |
 | `install` / `rollback` | 只在原有 GitHub-hosted Windows lifecycle jobs 接上 `windows/test_installer.ps1`；必須是未裝聽字的乾淨環境，回退重用 workflow_dispatch 載入的固定版本及 SHA-256。一般 4070 一律 BLOCKED，不傳入 EXE、不改登錄、不覆蓋日用版。 |
+| `desktop-preflight`（Windows） | 唯讀檢查 Windows 11 用戶端、互動工作階段、TSF broker、繁中語言與微軟注音是否可見，另記錄虛擬機線索。權限不足的欄位為 `null` 或 `unknown`。即使看起來是 VM，完整桌面驗收仍是 BLOCKED／NOT_RUN，直到另有可回復快照和專用帳號的證據。此命令不開啟桌面程式、不安裝或啟用輸入法。 |
 | `status` / `report` | 僅讀 `.build/qa` 中每項最新 JSON，列出 commit、平台、是否為當前乾淨版本、耗時、狀態與忽略數；沒有證據就是 NOT_RUN。收據區分本機與 GitHub-hosted，但不紀錄主機身分；另一台機器的收據不證明這台也通過。傳回碼：實際執行的 suite 通過 0、前提不足 1、測試失敗 2。 |
 
 固定輸入語料見 `qa/speech_cases.json`（繁中、英文、混合、非敏感醫藥詞彙、語速和音量），不使用語音紀錄。要比辨識準確度，必須再由有授權的**指定**引擎辨識相同 WAV，比對該句；生成語音或逐樣本比對都不算辨識。缺虛擬裝置、實體設備或服務時分別列 NOT_RUN。目標應用程式、語言設定、DPI、剪貼簿及 TSF 真實選取測試應用一次性互動桌面，不要在日用桌面送全域按鍵。需要完整回退的 Windows 11 消費者環境須有可還原快照；另存測前後版本、註冊及設定保存證據。Mac 只測語音產品，不存在本產品的 macOS 注音模組。
+
+### 下一階段的實機驗收條件
+1. 從 **VM 管理端**確認 Windows 11 用戶端快照可還原；使用專用帳號、空白測試設定和合成檔案。不要以 guest 內的 VM 線索取代管理端確認。
+2. 記錄候選版本與前版的 commit、安裝器 SHA-256 和測試工作階段。先跑 `desktop-preflight`，查明語言／TSF broker 未知欄位，再測自己的 Tingzi 註冊、Win+Space、跨 App 提交、焦點切換、安裝與回退。微軟注音只做相容性對照，不作為自家鍵盤的通過條件。
+3. 固定 WAV 只有在已取得本機辨識器和相同版本模型後才量測 CER/WER；同一組語料不得以合成器所讀的原文冒認辨識。未執行的瀏覽器前景、實體麥克風、Claude 服務、macOS 實機與回退分別列出。
 
 ## 測到誰：輸入法來源與升級診斷
 - Windows 的 `windows/engine.h`（Dictionary、Input）處理按鍵、組字、候選及語句選擇；`service.cpp` 透過 Windows TSF 向編輯欄交付。TSF 是系統框架，不是微軟注音引擎。`windows/editor.cpp` 是直接使用自家引擎的開發用注音打字板，不是測試執行器；不隨預設建置或安裝包發行。

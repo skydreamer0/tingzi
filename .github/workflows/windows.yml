@@ -29,6 +29,8 @@ jobs:
         run: python qa/tingzi.py audio
       - name: Test the Zhuyin engine and word choice
         run: python qa/tingzi.py ime
+      - name: Test x86 and x64 Tingzi key sinks without IME registration
+        run: python qa/tingzi.py tsf
       - name: Show the word-choice results on the run's summary
         if: always()
         run: if (Test-Path .build/qa/benchmark.md) { Get-Content .build/qa/benchmark.md -Encoding utf8 | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8 }

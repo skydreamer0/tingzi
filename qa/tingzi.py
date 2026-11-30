@@ -20,8 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".build/qa"
 MANIFEST = "app/src-tauri/Cargo.toml"
 LOOPBACK = "app/src-tauri/qa/b2-loopback/Cargo.toml"
-SAFE = ("ime", "audio", "apps")
-LANES = (*SAFE, "install", "rollback", "fixtures")
+DISPOSABLE_EDIT = "sys::win::b2_disposable_edit::confirmed_round_writes_only_the_disposable_process"
+SAFE = ("ime", "tsf", "audio", "apps")
+LANES = (*SAFE, "install", "rollback", "fixtures", "desktop-preflight")
 WINDOWS = sys.platform == "win32"
 BASELINE_SHA = "6ec6d9eee8933d9a1e90a27cdbcba82529b81b3165c6d1e7e55d68230b6a427d"
 UNVERIFIED = ("real speech recognition, including Claude", "physical microphone",
@@ -63,17 +64,52 @@ def execute(args, *, env=None, witness=None):
     print(output, end="", flush=True)
     result = {"state": "PASS" if proc.returncode == 0 else "FAIL", "exit": proc.returncode,
               "elapsed_seconds": round(time.perf_counter() - before, 3)}
-    if witness == "rust":
+    if witness in ("rust", "disposable-edit"):
         counts = re.findall(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;", output)
         result["passed"], result["failed"], result["ignored"] = (
             sum(int(c[i]) for c in counts) for i in range(3))
         if not result["passed"] and not proc.returncode:
             result.update(state="FAIL", reason="no executed Rust test witnessed")
+        if witness == "disposable-edit":
+            result["kind"] = "private hidden Win32 EDIT owned by the test process, not foreground apps or TSF"
+            if not proc.returncode and (result["passed"] != 1 or
+                                        f"test {DISPOSABLE_EDIT} ... ok" not in output.splitlines()):
+                result.update(state="FAIL", reason="missing exact disposable Win32 EDIT test witness")
     if witness == "engine":
         result["assertion_lines_passed"] = sum(line.startswith("PASS ") for line in output.splitlines())
         if not proc.returncode and (not result["assertion_lines_passed"] or "## Word choice" not in output):
             result.update(state="FAIL", reason="missing engine or benchmark witness")
+    if witness == "tsf":
+        expected = {row.split("\t", 1)[0] for row in (ROOT / "qa/tsf_keys.tsv").read_text(encoding="utf-8").splitlines()
+                    if row and not row.startswith("#")}
+        observed = re.findall(r"^PASS TSF (x86|x64) ([a-z0-9_]+)\r?$", output, re.MULTILINE)
+        result["passed"] = {arch: sum(1 for bits, _ in observed if bits == arch) for arch in ("x64", "x86")}
+        result["kind"] = "real product key sink against passive in-process TSF doubles, not an installed TIP"
+        if not proc.returncode and (not expected or len(observed) != 2 * len(expected) or
+                                    set(observed) != {(a, case) for a in ("x64", "x86") for case in expected}):
+            result.update(state="FAIL", reason="missing or repeated TSF fixture result")
     return result
+
+
+def desktop_preflight():
+    if not WINDOWS:
+        return blocked("installed Windows TIP and lifecycle verification requires a disposable Windows 11 client")
+    native = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    proc = subprocess.run([str(native), "-NoProfile", "-NonInteractive", "-File", "qa/desktop-preflight.ps1"],
+                          cwd=ROOT, capture_output=True, timeout=30)
+    try:
+        facts = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except ValueError:
+        facts = None
+    if not isinstance(facts, dict) or not isinstance(facts.get("windows_11_client"), bool):
+        return {"state": "FAIL", "reason": "read-only desktop preflight returned no valid result"}
+    reason = "external proof of a disposable guest account and restorable snapshot is required"
+    if facts.get("client") is False or (facts.get("build", 0) and facts["build"] < 22000):
+        reason = "installed desktop QA requires a Windows 11 client, not this Windows edition"
+    elif facts.get("interactive_user_session") is False:
+        reason = "no interactive Windows user session; installed desktop actions remain disabled"
+    return {**blocked(reason),
+            "preflight": "PASS", "facts": facts, "snapshot_verified": False, "desktop_matrix": "NOT_RUN"}
 
 
 def speech_fixtures(offline):
@@ -119,15 +155,20 @@ def speech_fixtures(offline):
 
 
 def run_lane(lane, offline):
+    if lane == "desktop-preflight":
+        return desktop_preflight()
     if lane == "fixtures":
         return speech_fixtures(offline)
-    if lane == "ime":
+    if lane in ("ime", "tsf"):
         if not WINDOWS or not vswhere().is_file():
             return blocked("Tingzi C++ Zhuyin requires Windows and Visual Studio x64 C++ tools.")
         # The existing test script clears its build argument; never accept a user-supplied directory.
         # engine_test historically uses a fixed temporary filename, so isolate TEMP/TMP as well.
         with tempfile.TemporaryDirectory(prefix="tingzi-qa-") as tmp:
             env = dict(os.environ, TEMP=tmp, TMP=tmp)
+            if lane == "tsf":
+                return execute(["cmd.exe", "/d", "/c", r"windows\test_tsf_contract.cmd", str(Path(tmp) / "contract")],
+                               env=env, witness="tsf")
             result = execute(["cmd.exe", "/d", "/c", r"windows\test_engine.cmd", str(Path(tmp) / "engine")],
                              env=env, witness="engine")
             bench = Path(tmp) / "engine/benchmark.md"
@@ -153,8 +194,8 @@ def run_lane(lane, offline):
                 return blocked(f"IPv4 loopback unavailable: {type(exc).__name__} ({exc.errno})")
             cmd += ["--all-targets", "--manifest-path", LOOPBACK]
         else:
-            cmd += ["--manifest-path", MANIFEST, "confirmed_round_writes_only_the_disposable_process"]
-        return execute(cmd, witness="rust")
+            cmd += ["--manifest-path", MANIFEST, DISPOSABLE_EDIT, "--", "--exact"]
+        return execute(cmd, witness="rust" if lane == "audio" else "disposable-edit")
     if not hosted():
         return blocked("live install refused; use the existing disposable hosted Windows lifecycle jobs")
     expected_job = {"install": "candidate-lifecycle", "rollback": "published-rollback"}[lane]
@@ -194,6 +235,7 @@ def main(argv=None):
     if args.action == "doctor":
         print(json.dumps({**rev, "python": platform.python_version(), "cargo": bool(shutil.which("cargo")),
                           "vswhere": vswhere().is_file(), "hosted_disposable": hosted(),
+                          "desktop_preflight": "diagnostic only; use desktop-preflight to query Windows",
                           "unverified_by_default": UNVERIFIED}, ensure_ascii=False, indent=2))
         return 0
     if args.action in ("status", "report"):

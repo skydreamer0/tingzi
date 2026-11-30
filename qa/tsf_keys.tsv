@@ -1,0 +1,7 @@
+# ID	layout	keys (space-separated groups)	preedit after keys	finish	committed text (- means empty)
+daqian_sentence	standard	SU3CL3	你好	enter	你好
+eten_sentence	eten	NE3HZ3	你好	enter	你好
+daqian_candidate	standard	SU3 DOWN 2	妳	enter	妳
+daqian_punctuation	standard	SU3CL3 SHIFT_COMMA SU3CL3	你好，你好	enter	你好，你好
+daqian_cancel	standard	SU3CL3	你好	escape	-
+daqian_heart_rhythm	standard	VUP SPACE XM4	心律	enter	心律
