@@ -1,0 +1,37 @@
+[
+  {
+    "id": "zh-pause",
+    "language": "zh-TW",
+    "text": "今天先測試停頓，再繼續下一句。",
+    "rate": 0,
+    "volume": 100
+  },
+  {
+    "id": "en-short",
+    "language": "en-US",
+    "text": "The microphone is off. This is a synthetic test.",
+    "rate": 0,
+    "volume": 100
+  },
+  {
+    "id": "en-soft-fast",
+    "language": "en-US",
+    "text": "April twenty fourth, room five.",
+    "rate": 2,
+    "volume": 45
+  },
+  {
+    "id": "mixed",
+    "language": "zh-TW",
+    "text": "今天測試 Rust 和 WebSocket，版本二點一。",
+    "rate": -1,
+    "volume": 85
+  },
+  {
+    "id": "medical",
+    "language": "zh-TW",
+    "text": "臺大醫院，藥品學名 oxybutynin，縮寫 PSA。",
+    "rate": 0,
+    "volume": 100
+  }
+]
