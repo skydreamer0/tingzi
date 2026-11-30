@@ -36,7 +36,7 @@ Claudio 的雲端做法可參考 [Swift 音訊擷取](https://github.com/ayushku
 
 ## 回到聽字 B2
 
-[聽字 #99 `dc53a3e`](https://github.com/skydreamer0/tingzi/pull/99) 已有音訊轉換、背壓、有界緩衝、WebSocket 迴路與同輪定稿保護。本實驗**沿用這些行為與測試思路，不新增第二套產品串流核心**。可以移回去的是服務邊界的測試案例（辨別握手失敗、取消、逾時、斷線、同輪完成）；不建議把測試假憑證、教學事件或 CLI 接到產品。未來有正式且授權的供應商介面，應在 Adapter 層翻譯它的認證及事件，沿用聽字既有音訊和輸入鏈路。
+[聽字 #99 `dc53a3e`](https://github.com/skydreamer0/tingzi/pull/99) 已有音訊轉換、背壓、有界緩衝、WebSocket 迴路與同輪定稿保護。本實驗的 CLI 與測試視窗直接編譯同一份 `app/src-tauri/src/recognise/session.rs`，以產品規則判定 PCM 可否送出、何時可停止及是否能交付定稿；不複製狀態機。測試視窗不會把空白定稿或分段稿當成可複製的文字。可以移回去的是服務邊界的測試案例（辨別握手失敗、取消、逾時、斷線、同輪完成）；不建議把測試假憑證、教學事件或 CLI 接到產品。未來有正式且授權的供應商介面，應在 Adapter 層翻譯它的認證及事件，沿用聽字既有音訊和輸入鏈路。
 
 - [伺服器設計](docs/server.md)
 - [客戶端設計](docs/client.md)

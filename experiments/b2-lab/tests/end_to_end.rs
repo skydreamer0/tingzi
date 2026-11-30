@@ -148,7 +148,7 @@ fn service_error_does_not_deliver() {
     rejects("error", &[], "ERROR service_error");
 }
 
-fn scripted_bad_final(session: &'static str, complete: bool) -> Output {
+fn scripted_final(final_text: &'static str, complete: Option<&'static str>) -> Output {
     use std::net::TcpListener;
     use tungstenite::{accept, Message};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -175,12 +175,9 @@ fn scripted_bad_final(session: &'static str, complete: bool) -> Output {
         assert_eq!(ws.read().unwrap().into_data().len(), 640);
         send(&mut ws, "segment", "lab-session", Some("分段"));
         assert!(ws.read().unwrap().to_text().unwrap().contains("stop"));
-        send(&mut ws, "final", session, Some("不可回寫"));
-        if complete {
-            // An earlier or unrelated round cannot complete the current recording.
-            let _ = ws.send(Message::text(
-                r#"{"type":"completed","session":"wrong-round"}"#,
-            ));
+        send(&mut ws, "final", "lab-session", Some(final_text));
+        if let Some(session) = complete {
+            send(&mut ws, "completed", session, None);
         }
         // Intentionally omit the normal closing handshake in this failure-oriented fixture.
     });
@@ -194,7 +191,7 @@ fn scripted_bad_final(session: &'static str, complete: bool) -> Output {
 
 #[test]
 fn final_followed_by_disconnect_never_delivers() {
-    let out = scripted_bad_final("lab-session", false);
+    let out = scripted_final("不可回寫", None);
     let text = combined(&out);
     assert!(
         !out.status.success() && text.contains("ERROR disconnect"),
@@ -205,11 +202,22 @@ fn final_followed_by_disconnect_never_delivers() {
 
 #[test]
 fn completion_from_a_different_round_never_delivers() {
-    let out = scripted_bad_final("lab-session", true);
+    let out = scripted_final("不可回寫", Some("wrong-round"));
     let text = combined(&out);
     assert!(
         !out.status.success() && text.contains("ERROR protocol"),
         "{text}"
     );
     assert!(!text.contains("DELIVER "), "{text}");
+}
+
+#[test]
+fn confirmed_silence_clears_preview_without_delivering_whitespace() {
+    for value in ["　 ", ""] {
+        let out = scripted_final(value, Some("lab-session"));
+        let text = combined(&out);
+        assert!(out.status.success(), "{text}");
+        assert!(text.lines().any(|l| l == "NO_TEXT"), "{text}");
+        assert!(!text.lines().any(|l| l.starts_with("DELIVER")), "{text}");
+    }
 }

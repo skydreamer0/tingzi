@@ -385,7 +385,7 @@ unsafe fn tick(h: HWND) {
                         label(h, FINAL, &v);
                         a.last = Some(v);
                     }
-                    "CANCELLED" => {
+                    "CANCELLED" | "NO_TEXT" => {
                         label(h, PART, "");
                         label(h, FINAL, "");
                         a.last = None;
@@ -409,6 +409,8 @@ unsafe fn tick(h: HWND) {
                             STATUS,
                             "Mock｜同輪定稿已收到。這是腳本結果，不是語音辨識。",
                         );
+                    } else {
+                        label(h, STATUS, "Mock｜本輪未交付文字。");
                     }
                     let latency = a.first.map(|i| i.to_string()).unwrap_or_else(|| "—".into());
                     label(

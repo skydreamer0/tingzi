@@ -228,6 +228,17 @@ mod tests {
         assert_eq!(v, ["READY", "INTERIM", "SEGMENT", "DELIVER"]);
     }
     #[test]
+    fn released_before_first_packet_never_starts_a_scripted_transcript() {
+        let c = Controls::default();
+        c.stop();
+        let mut events = vec![];
+        run_mock(Source::Demo, c, false, |kind, _| {
+            events.push(kind.to_owned())
+        })
+        .unwrap();
+        assert_eq!(events, ["READY", "CANCELLED"]);
+    }
+    #[test]
     fn cancel_from_interim_never_delivers() {
         let c = Controls::default();
         let mut v = Vec::new();

@@ -1,7 +1,7 @@
 name: B2 Lab experiment
 on:
   pull_request:
-    paths: ['experiments/b2-lab/**', '.github/workflows/b2-lab-experiment.yml']
+    paths: ['experiments/b2-lab/**', 'app/src-tauri/src/recognise/session.rs', '.github/workflows/b2-lab-experiment.yml']
 permissions:
   contents: read
 jobs:

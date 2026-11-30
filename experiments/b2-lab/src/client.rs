@@ -1,9 +1,15 @@
 //! Deterministic, loopback-only fixture client. Never opens a microphone or credential store.
+// Compile the same Rust session gate as the product; no app bundle, Tauri or
+// hardware dependency is needed. The wire vocabulary below is lab-only.
+#[path = "../../../app/src-tauri/src/recognise/session.rs"]
+mod product_session;
+use product_session::{Event, Finish, Gate, Output, Pcm16Le};
 use serde_json::{json, Value};
 use std::{
     env,
     io::ErrorKind,
     net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream},
+    num::NonZeroU64,
     process::ExitCode,
     sync::mpsc,
     thread,
@@ -121,11 +127,15 @@ fn check_event(v: &Value, expected: &str) -> Res<()> {
 }
 
 // Don't let mock text fake a terminal DELIVER/ERROR line via newline, ESC, etc.
-fn text(v: &Value) -> Res<&str> {
+fn safe_text(v: &Value) -> Res<&str> {
     v["text"]
         .as_str()
-        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .filter(|s| !s.chars().any(char::is_control))
         .ok_or("protocol")
+}
+
+fn text(v: &Value) -> Res<&str> {
+    safe_text(v).and_then(|s| (!s.is_empty()).then_some(s).ok_or("protocol"))
 }
 
 fn event(ws: &mut WebSocket<TcpStream>, expected: &str) -> Res<Value> {
@@ -177,29 +187,63 @@ where
             HandshakeError::Failure(e) => ws_class(e),
             HandshakeError::Interrupted(_) => "timeout",
         })?;
+    // One gate per socket: this fixture never multiplexes or reuses a connection.
+    // event() verifies the wire session before anything reaches the product gate.
+    let run = NonZeroU64::MIN;
+    let mut gate = Gate::start(run, "und").ok_or("protocol")?;
     event(&mut ws, "ready")?;
+    if !matches!(
+        gate.event(run, Event::Ready).map(|n| n.output),
+        Some(Output::Ready)
+    ) {
+        return Err("protocol");
+    }
     show("READY", "");
     let mut index = 0usize;
     let cancel = loop {
         match control(index) {
             Control::Cancel => break true,
-            Control::Stop if index > 0 => break false,
+            Control::Stop => break index == 0,
             _ => (),
         }
         let Some(bytes) = packet(index) else {
             break conf.cancel;
         };
+        let pcm = Pcm16Le::new(&bytes).ok_or("protocol")?;
+        gate.push_audio(run, pcm).ok_or("protocol")?;
         ws.send(Message::binary(bytes)).map_err(ws_class)?;
         if let Some((kind, label)) = [("interim", "INTERIM"), ("segment", "SEGMENT")].get(index) {
             let response = event(&mut ws, kind)?;
-            show(label, text(&response)?);
+            let value = text(&response)?;
+            if *kind == "interim" {
+                let Some(Output::Interim(preview)) = gate
+                    .event(run, Event::Interim(value.into()))
+                    .map(|n| n.output)
+                else {
+                    return Err("protocol");
+                };
+                show(label, &preview);
+            } else {
+                // The lab v1 segment has no product sequence number. It is display-only.
+                show(label, value);
+            }
         }
         index += 1;
         if Instant::now() >= deadline {
             return Err("timeout");
         }
     };
-    let control = if cancel { "cancel" } else { "stop" };
+    let control = if cancel {
+        if !gate.cancel(run) {
+            return Err("protocol");
+        }
+        "cancel"
+    } else {
+        if gate.finish(run) != Some(Finish::Drain) {
+            return Err("protocol");
+        }
+        "stop"
+    };
     ws.send(Message::text(json!({"type":control}).to_string()))
         .map_err(ws_class)?;
     if cancel {
@@ -210,13 +254,24 @@ where
         show("CANCELLED", "");
     } else {
         let final_event = event(&mut ws, "final")?;
-        let transcript = text(&final_event)?;
+        let final_text = safe_text(&final_event)?;
+        if !matches!(
+            gate.event(run, Event::Final(final_text.into()))
+                .map(|n| n.output),
+            Some(Output::Final)
+        ) {
+            return Err("protocol");
+        }
         event(&mut ws, "completed")?;
         // A terminal frame may already be buffered when the watchdog shuts down.
         if Instant::now() >= deadline {
             return Err("timeout");
         }
-        show("DELIVER", transcript);
+        match gate.event(run, Event::Completed).map(|n| n.output) {
+            Some(Output::Completed(Some(value))) => show("DELIVER", &value),
+            Some(Output::Completed(None)) => show("NO_TEXT", ""),
+            _ => return Err("protocol"),
+        }
     }
     // After a terminal event the turn is complete. Closing is best-effort, never retry delivery.
     let _ = ws.close(None);
