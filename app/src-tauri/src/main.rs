@@ -128,7 +128,7 @@ fn announce(app: &AppHandle, state: &'static str, message: impl Into<String>, te
     if !matches!(state, "recording" | "working") {
         change_streaming_preview(app, streaming_preview::Preview::clear);
     }
-    *session.state.lock().unwrap() = state;
+    let state_changed = std::mem::replace(&mut *session.state.lock().unwrap(), state) != state;
     *session.message.lock().unwrap() = message.clone();
     *session.preview.lock().unwrap() = text.clone();
     // Ctrl+Alt+V is taken only while there is text to paste, so other programs keep it otherwise.
@@ -141,6 +141,9 @@ fn announce(app: &AppHandle, state: &'static str, message: impl Into<String>, te
         }
     }
     let _ = app.emit("voice", Voice { state, message, text });
+    if state_changed {
+        refresh_tray_tooltip(app);
+    }
 }
 
 fn change_streaming_preview(app: &AppHandle, change: impl FnOnce(&mut streaming_preview::Preview) -> bool) {
@@ -1200,6 +1203,34 @@ pub fn free_keys(app: &AppHandle, taken: hotkey::Hotkey) -> Option<hotkey::Hotke
     })
 }
 
+const VOICE_TRAY_ID: &str = "tingzi-voice";
+
+/// A tray tooltip can be seen when the floating window is hidden. Never copy its
+/// message or transcript into this shared surface; it only needs the session category.
+fn tray_tooltip(state: &str) -> String {
+    let label = match state {
+        "" | "idle" => "待命",
+        "recording" => "錄音中",
+        "working" => "處理中",
+        "done" => "文字已就緒",
+        "retry" => "等待重試",
+        "error" => "需要處理",
+        _ => return sys::TITLE.to_owned(),
+    };
+    format!("{}｜{label}", sys::TITLE)
+}
+
+fn refresh_tray_tooltip(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        // A request can queue behind another transition. Read the current state on dispatch.
+        if let Some(tray) = handle.tray_by_id(VOICE_TRAY_ID) {
+            let state = *handle.state::<Session>().state.lock().unwrap();
+            let _ = tray.set_tooltip(Some(tray_tooltip(state)));
+        }
+    });
+}
+
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
     let line = || PredefinedMenuItem::separator(app);
@@ -1231,8 +1262,9 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     menu.append_items(&[&line()?, &item("dock", "收合成圖示")?, &item("quit", "結束聽字")?])?;
     // A click on a menu bar icon opens its menu on macOS; on Windows it opens the settings.
     let menu_on_click = cfg!(target_os = "macos");
-    let mut tray = TrayIconBuilder::new()
-        .tooltip(sys::TITLE)
+    let current = *app.state::<Session>().state.lock().unwrap();
+    let mut tray = TrayIconBuilder::with_id(VOICE_TRAY_ID)
+        .tooltip(tray_tooltip(current))
         .menu(&menu)
         .show_menu_on_left_click(menu_on_click)
         .on_tray_icon_event(move |tray, event| {
@@ -1486,6 +1518,24 @@ mod tests {
         let (_, name) = shortcut(&Settings { hotkey: Some(hotkey::Hotkey { modifiers: 0, key: 0x78 }), ..Settings::default() }).unwrap();
         assert_eq!(name, "F9");
         assert!(shortcut(&Settings { record_key: 0, ..Settings::default() }).is_none());
+    }
+
+    #[test]
+    fn tray_tooltip_uses_fixed_labels_and_never_echoes_a_payload() {
+        for (state, label) in [
+            ("", "待命"),
+            ("idle", "待命"),
+            ("recording", "錄音中"),
+            ("working", "處理中"),
+            ("done", "文字已就緒"),
+            ("retry", "等待重試"),
+            ("error", "需要處理"),
+        ] {
+            let tooltip = tray_tooltip(state);
+            assert_eq!(tooltip, format!("{}｜{label}", sys::TITLE));
+            assert!(tooltip.encode_utf16().count() < 64);
+        }
+        assert_eq!(tray_tooltip("error: unexpected transcript or account detail"), sys::TITLE);
     }
 
     #[test]
