@@ -19,6 +19,8 @@ pub enum Failure {
     Transport,
     Protocol,
     MissingFinal,
+    /// Device stop returned but its callback never sealed the last native block.
+    CaptureTimeout,
 }
 
 pub(super) enum Event {

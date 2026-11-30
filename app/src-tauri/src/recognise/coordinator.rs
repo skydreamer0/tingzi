@@ -7,7 +7,15 @@ use super::controls::{Controls, Status};
 use super::presentation::ConfirmedText;
 use super::session::{Failure, Notice};
 use crate::audio::b2::source::{Drain, DrainError, SourceFailure, Step};
-use std::{num::NonZeroU64, task::Poll, time::Instant};
+use std::{
+    num::NonZeroU64,
+    task::Poll,
+    time::{Duration, Instant},
+};
+
+// The native ring holds only 250 ms. Stop must not leave a recording stuck for the full
+// service timeout if a device backend keeps its callback/producer alive after stream drop.
+pub(crate) const SOURCE_CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 /// The provider binds this local generation to exactly one service-side session. A previous
 /// connection, unrelated transcript or transport EOF cannot complete the new recording.
@@ -51,6 +59,7 @@ struct Active<C, R> {
     capture: Option<C>,
     drain: Option<Drain>,
     wire: R,
+    tail_deadline: Option<Instant>,
 }
 
 pub struct Coordinator<T, C: Capture, R: ProviderRound> {
@@ -108,6 +117,7 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
         self.live = Some(Active {
             capture: Some(source),
             drain: Some(drain),
+            tail_deadline: None,
             wire,
         });
         Ok(id)
@@ -133,8 +143,11 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
             self.cancel(id);
             return;
         }
-        if let Some(source) = self.live.as_mut().and_then(|r| r.capture.take()) {
-            source.stop();
+        if let Some(live) = &mut self.live {
+            if let Some(source) = live.capture.take() {
+                source.stop();
+                live.tail_deadline = Some(Instant::now() + SOURCE_CLOSE_WAIT);
+            }
         }
     }
 
@@ -162,8 +175,20 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
 
     /// Bounded to one native block so that audio cannot starve cancellation or network events.
     pub(crate) fn pump(&mut self, id: NonZeroU64) -> Result<Step, Failure> {
+        self.pump_at(id, Instant::now())
+    }
+
+    pub(crate) fn pump_at(&mut self, id: NonZeroU64, now: Instant) -> Result<Step, Failure> {
         if self.ui.active() != Some(id) {
             return Ok(Step::Closed);
+        }
+        if self
+            .live
+            .as_ref()
+            .and_then(|r| r.tail_deadline)
+            .is_some_and(|end| now >= end)
+        {
+            return Err(self.fail(id, Failure::CaptureTimeout));
         }
         let live = self.live.as_mut().ok_or(Failure::Protocol)?;
         let Some(drain) = &mut live.drain else {
@@ -182,12 +207,23 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
         if step == Step::Finished {
             let live = self.live.as_mut().unwrap();
             live.drain = None;
+            live.tail_deadline = None;
             live.wire
                 .stop_after_tail()
                 .map_err(|why| self.fail(id, why))?;
             self.ui.stop(id);
         }
         Ok(step)
+    }
+
+    /// Native worker integration: service both channels on every tick, so a busy socket or
+    /// a quiet recording cannot starve the other. Wait/sleep between idle ticks outside the UI.
+    pub(crate) fn tick(
+        &mut self,
+        id: NonZeroU64,
+    ) -> Result<(Step, Option<Completion<T, R>>), Failure> {
+        let step = self.pump(id)?;
+        Ok((step, self.read(id, false)?))
     }
 
     /// Poll on an I/O worker, not a desktop event loop. Blocking is only appropriate while
@@ -201,6 +237,7 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
             return Ok(None);
         }
         let live = self.live.as_mut().ok_or(Failure::Protocol)?;
+        let wait = wait && live.tail_deadline.is_none();
         let next = live.wire.next(wait).map_err(|why| self.fail(id, why))?;
         let Poll::Ready(Some(notice)) = next else {
             return Ok(None);

@@ -188,6 +188,7 @@ fn run(
             Status::Failed(Failure::Transport) => "transport_error",
             Status::Failed(Failure::Protocol) => "protocol_error",
             Status::Failed(Failure::MissingFinal) => "missing_final",
+            Status::Failed(Failure::CaptureTimeout) => "capture_timeout",
         };
         let delivered = delivery
             .map(|(target, value)| json!({"target":target,"round":value.round,"text":value.text}));
@@ -293,6 +294,55 @@ mod checks {
         assert!(worker.capture_mut(new).is_some());
         assert_eq!(worker.controls().active(), Some(new));
         drop(worker);
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn retained_device_callback_after_stop_times_out_without_sending_end_or_text() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let provider = LocalProvider(listener.local_addr().unwrap().port());
+        let peer = thread::spawn(move || {
+            let mut ws = accept(listener.accept().unwrap().0).unwrap();
+            let _open = ws.read().unwrap();
+            ws.send(Message::text(json!({"kind":"ready","round":1}).to_string()))
+                .unwrap();
+            assert!(!matches!(
+                ws.read(),
+                Ok(Message::Text(_) | Message::Binary(_))
+            ));
+        });
+        // An OS backend can retain the callback/Feed even after Capture::stop returns.
+        struct OwnedStream(Control);
+        impl Capture for OwnedStream {
+            fn stop(self) {
+                self.0.request_stop()
+            }
+            fn cancel(self) {
+                self.0.cancel()
+            }
+        }
+        let mut worker = Coordinator::default();
+        let mut retained_feed = None;
+        let id = worker
+            .begin(Some(&provider), (), None, "en", || {
+                let (feed, drain, control) = handoff(16_000, 1).unwrap();
+                retained_feed = Some(feed);
+                Ok((OwnedStream(control), drain))
+            })
+            .unwrap();
+        worker.read(id, true).unwrap();
+        worker.stop(id);
+        assert_eq!(worker.tick(id).unwrap().0, Step::Waiting);
+        assert_eq!(
+            worker.pump_at(id, Instant::now() + coordinator::SOURCE_CLOSE_WAIT),
+            Err(Failure::CaptureTimeout)
+        );
+        assert_eq!(
+            worker.controls().status,
+            Status::Failed(Failure::CaptureTimeout)
+        );
+        assert!(worker.controls().active().is_none() && !worker.controls().preview.visible());
+        drop(retained_feed);
         peer.join().unwrap();
     }
 
