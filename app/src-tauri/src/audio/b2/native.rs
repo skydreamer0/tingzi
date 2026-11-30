@@ -74,12 +74,33 @@ where
     )
 }
 
+/// The saved preference is a display name, not a stable device ID. Two identical
+/// USB devices can exchange enumeration order after reconnect. Never guess.
+fn one_named<T>(
+    devices: impl Iterator<Item = T>,
+    name: &str,
+    mut display_name: impl FnMut(&T) -> Option<String>,
+) -> Result<T, String> {
+    let mut matches = devices.filter(|d| display_name(d).as_deref() == Some(name));
+    let device = matches.next().ok_or_else(|| super::missing(name))?;
+    if matches.next().is_some() {
+        return Err(format!(
+            "有多支同名麥克風「{name}」，請選擇系統預設輸入或重新命名裝置"
+        ));
+    }
+    Ok(device)
+}
+
 /// None selects the host default. An explicit unavailable input never falls back to
 /// a different room/device. The next round resolves its choice afresh after unplug/replug.
 pub(crate) fn open(selected: Option<&str>) -> Result<(Capture, Drain), String> {
     let host = cpal::default_host();
     let device = match selected {
-        Some(name) => super::find(&host, name).ok_or_else(|| super::missing(name))?,
+        Some(name) => one_named(
+            host.input_devices().map_err(|_| "無法列出麥克風")?,
+            name,
+            |d| d.name().ok(),
+        )?,
         None => host.default_input_device().ok_or("找不到麥克風")?,
     };
     let supported = device
@@ -190,6 +211,25 @@ mod tests {
         assert_eq!(capture(&[i32::MIN, -(1 << 30), 0, 1 << 30]), expected);
         assert_eq!(capture(&[-1.0f64, -0.5, 0.0, 0.5]), expected);
         assert_eq!(capture(&[0u16, 16384, 32768, 49152]), expected);
+    }
+
+    #[test]
+    fn selection_requires_one_exact_device_and_never_substitutes() {
+        let devices = [("desk", 1), ("USB", 2), ("USB", 3)];
+        assert_eq!(
+            one_named(devices.into_iter(), "desk", |d| Some(d.0.to_owned()))
+                .unwrap()
+                .1,
+            1
+        );
+        assert!(one_named(devices.into_iter(), "usb", |d| Some(d.0.to_owned())).is_err());
+        let mut seen = Vec::new();
+        let duplicate = one_named(devices.into_iter(), "USB", |d| {
+            seen.push(d.1);
+            Some(d.0.to_owned())
+        });
+        assert!(duplicate.unwrap_err().contains("同名"));
+        assert_eq!(seen, vec![1, 2, 3]);
     }
 
     /// Opt-in, no microphone: one minute of stereo signed native samples across
