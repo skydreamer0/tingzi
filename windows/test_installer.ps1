@@ -103,6 +103,60 @@ if ($PreviousInstaller) {
     return
 }
 
+# Verify the actual per-user setup entry point only with an original interactive
+# desktop of the same SID. A service-only runner cannot pass this acceptance gate.
+$shortcutGroup = '聽字・注音與語音輸入法'
+$shortcutSlots = [ordered]@{
+    '聽字・注音與語音輸入法.lnk' = '--settings'
+    '聽字設定.lnk' = '--settings'
+    '語音浮窗.lnk' = '--show'
+}
+function Confirm-DesktopOwner {
+    Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class TingziShortcutDesktop {
+    [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+}
+'@
+    $hwnd = [TingziShortcutDesktop]::GetShellWindow()
+    if ($hwnd -eq [IntPtr]::Zero) { return $false }
+    [UInt32]$shellPid = 0
+    [void][TingziShortcutDesktop]::GetWindowThreadProcessId($hwnd, [ref]$shellPid)
+    if (!$shellPid) { return $false }
+    $process = Get-CimInstance Win32_Process -Filter "ProcessId=$shellPid" -ErrorAction Stop
+    if (!$process -or $process.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId) { return $false }
+    $sid = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop
+    return $sid.ReturnValue -eq 0 -and $sid.Sid -ceq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+}
+$desktopOwner = Confirm-DesktopOwner
+if ($desktopOwner) {
+    $programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+    if ([string]::IsNullOrWhiteSpace($programs)) { throw 'No Programs folder for verified desktop owner.' }
+    $menu = Join-Path $programs $shortcutGroup
+    if (Test-Path -LiteralPath $menu) { throw 'Refusing to test a pre-existing Start menu group.' }
+} else {
+    $gate = 'NOT_RUN: original-user Start menu install, reinstall and removal; no matching interactive shell.'
+    Write-Host $gate
+    [IO.File]::WriteAllText((Join-Path $logs 'original-user-shortcuts.txt'), $gate)
+    if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $gate }
+}
+function Check-InstalledShortcuts([string]$phase, [string]$target) {
+    if (!$desktopOwner) { return }
+    $wsh = New-Object -ComObject WScript.Shell
+    try {
+        foreach ($item in $shortcutSlots.GetEnumerator()) {
+            $name = Join-Path $menu $item.Key
+            Check (Test-Path -PathType Leaf -LiteralPath $name) "$phase installs $($item.Key) under the original user's Programs"
+            $link = $wsh.CreateShortcut($name)
+            try {
+                Check ([string]::Equals($link.TargetPath, $target, [StringComparison]::OrdinalIgnoreCase) -and
+                    $link.Arguments -ceq $item.Value) "$phase target and launch arguments: $($item.Key)"
+            } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
+        }
+    } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($wsh) }
+}
 Install 'install'
 $entry = Get-ItemProperty $uninstallKey
 Check ($entry.DisplayName -eq '聽字・注音與語音輸入法') 'the apps list shows the product name'
@@ -113,6 +167,9 @@ $dll = (Get-ItemProperty $serviceKey -ErrorAction SilentlyContinue).'(default)'
 Check ($dll) 'the text service is registered for the whole machine'
 Check ($dll -like "$root\v$($entry.DisplayVersion)\TingziTextService64.dll") "the text service is registered from the version folder ($dll)"
 Check (Test-Path $dll) 'the registered text service exists'
+Check ((Service32) -eq (Join-Path (Split-Path $dll) 'TingziTextService32.dll')) 'the 32-bit and 64-bit bindings belong to the same version'
+$float = Join-Path (Split-Path $dll) 'TingziFloat\TingziFloat.exe'
+Check-InstalledShortcuts 'install' $float
 $profileKey = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{B6ECF4B2-9955-4C24-9BA8-3F7641F0792B}\LanguageProfile\0x00000404\{CD4317C3-FFB3-4D28-BD1A-7BD8480EBB65}'
 Check ((Get-ItemProperty $profileKey).IconFile -eq $dll) 'the Traditional Chinese input profile points to the installed service'
 Check (Test-Path "$root\v$($entry.DisplayVersion)\TingziFloat\TingziFloat.exe") 'the voice window is installed'
@@ -129,6 +186,7 @@ $readme = "$root\v$($entry.DisplayVersion)\README.md"
 $shipped = Get-FileHash $readme
 Add-Content -LiteralPath $readme -Value 'an earlier build'
 Install 'upgrade'
+Check-InstalledShortcuts 'reinstall' $float
 Check ((Get-FileHash $readme).Hash -eq $shipped.Hash) 'reinstalling the same version replaces a file from a different build'
 Check ((Get-ItemProperty $serviceKey).'(default)' -eq $dll) 'running the installer again keeps one registration'
 Check ((Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -eq '聽字・注音與語音輸入法' }).Count -eq 1) 'the apps list has one entry'
@@ -156,7 +214,13 @@ try {
 Start-Process -FilePath $entry.UninstallString.Trim('"') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + (Join-Path $logs 'uninstall.log') + '"') -Wait
 for ($i = 0; $i -lt 120 -and (Test-Path $uninstallKey); $i++) { Start-Sleep -Seconds 1 }
 Check (!(Test-Path $uninstallKey)) 'the apps list entry is gone'
-Check (!(Test-Path $serviceKey)) 'the text service is no longer registered'
+Check (!(Test-Path $serviceKey) -and !(Service32)) 'neither architecture remains registered'
+if ($desktopOwner) {
+    foreach ($name in $shortcutSlots.Keys) {
+        Check (!(Test-Path -LiteralPath (Join-Path $menu $name))) "uninstall removes the owned original-user link: $name"
+    }
+    [IO.File]::WriteAllText((Join-Path $logs 'original-user-shortcuts.txt'), 'PASS: original-user install and reinstall 3/3 targets and arguments; removal 3/3.')
+}
 $pending = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue).PendingFileRenameOperations
 $deletions = @()
 for ($i = 0; $i -lt $pending.Count; $i += 2) {

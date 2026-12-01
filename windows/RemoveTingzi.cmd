@@ -3,6 +3,12 @@ setlocal EnableExtensions
 if "%ProgramW6432%"=="" exit /b 2
 set "TARGET=%ProgramW6432%\Tingzi"
 if not exist "%TARGET%\TingziSetup64.exe" exit /b 3
+rem Inno calls the versioned copy. Refuse a changed or partial registration
+rem immediately before unregistering. Never fall back to the old root script.
+if /i "%~2"=="/machine-only" (
+  "%~dp0TingziKeyboard.exe" check-removal-bindings
+  if errorlevel 1 exit /b 9
+)
 rem Only the current desktop account is eligible; a different administrator must not change its menu.
 if /i not "%~2"=="/machine-only" if exist "%~dp0TingziKeyboard.exe" (
   "%~dp0TingziKeyboard.exe" shortcuts-remove

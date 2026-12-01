@@ -155,6 +155,23 @@ fs::path registered(const fs::path& root){
         !pathEqual(folder.parent_path(),root) || !versionFolder(folder.filename().native()))return {};
     return folder;
 }
+enum class Binding {Absent, Expected, Other};
+Binding classifyBinding(LSTATUS open,LSTATUS read,const fs::path& actual,const fs::path& expected) {
+    if(open==ERROR_FILE_NOT_FOUND||open==ERROR_PATH_NOT_FOUND)return Binding::Absent;
+    return open==ERROR_SUCCESS&&read==ERROR_SUCCESS&&pathEqual(actual,expected)?Binding::Expected:Binding::Other;
+}
+bool removablePair(Binding x64,Binding x86) {
+    return (x64==Binding::Expected&&x86==Binding::Expected)||(x64==Binding::Absent&&x86==Binding::Absent);
+}
+Binding readBinding(REGSAM view,const fs::path& expected) {
+    wchar_t guid[40]{};StringFromGUID2(serviceId,guid,40);
+    const auto key=std::wstring(L"SOFTWARE\\Classes\\CLSID\\")+guid+L"\\InprocServer32";
+    HKEY handle=nullptr;
+    const auto opened=RegOpenKeyExW(HKEY_LOCAL_MACHINE,key.c_str(),0,KEY_QUERY_VALUE|view,&handle);
+    wchar_t name[32768]{};DWORD n=sizeof(name);LSTATUS result=ERROR_INVALID_DATA;
+    if(opened==ERROR_SUCCESS){result=RegGetValueW(handle,nullptr,nullptr,RRF_RT_REG_SZ,nullptr,name,&n);RegCloseKey(handle);}
+    return classifyBinding(opened,result,name,expected);
+}
 bool knownShortcutVersion(const fs::path& folder,const fs::path& root,const fs::path& active){
     if(!pathEqual(folder.parent_path(),root))return false;
     if(!active.empty() && pathEqual(folder,active))return true;
@@ -330,4 +347,17 @@ int voiceShortcuts(bool remove) try {
     else if(code) fputs("Tingzi Start menu: could not safely complete the requested shortcut changes.\n",stderr);
     else puts(remove?"Tingzi Start menu: removed owned shortcuts only.":"Tingzi Start menu: owned shortcuts are ready.");
     return code;
+}catch(const std::exception&){return 3;}
+
+// A read-only launch gate. A missing default value, access denied, or a single
+// stale registry view must not be confused with both bindings being removed.
+int checkRemovalBindings() try {
+    wchar_t exe[32768]{};const auto n=GetModuleFileNameW(nullptr,exe,32768);
+    if(!n||n>=32768)return 3;
+    const auto root=programRoot(),dir=fs::path(exe).parent_path();
+    if(root.empty()||!pathEqual(dir.parent_path(),root)||!versionFolder(dir.filename().native()))return 3;
+    LocalFolder safeDir;
+    if(!safeDir.open(dir))return 3;
+    return removablePair(readBinding(KEY_WOW64_64KEY,dir/L"TingziTextService64.dll"),
+                         readBinding(KEY_WOW64_32KEY,dir/L"TingziTextService32.dll"))?0:3;
 }catch(const std::exception&){return 3;}

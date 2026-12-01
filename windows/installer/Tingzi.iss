@@ -107,25 +107,35 @@ begin
     Log('Leaving reparse-point install root and its target untouched: ' + ExpandConstant('{app}'));
 end;
 
+function UninstallRegularFile(const Path: String): Boolean;
+var
+  Mode: Cardinal;
+begin
+  Mode := UninstallFileAttributes(Path);
+  Result := (Mode <> $FFFFFFFF) and ((Mode and $410) = 0);
+end;
+
 function TrustedVersionedRemoval: Boolean;
 var
-  Dir, BindingKey: String;
-  Mode, ScriptMode, HelperMode: Cardinal;
-  RegistrationSafe: Boolean;
+  Dir, Root: String;
+  Mode: Cardinal;
+  Code: Integer;
 begin
-  Dir := ExpandConstant('{app}\v{#AppVersion}');
+  Result := False;
+  Root := ExpandConstant('{app}');
+  if UninstallRootIsLink then exit;
+  Dir := Root + '\v{#AppVersion}';
   Mode := UninstallFileAttributes(Dir);
-  ScriptMode := UninstallFileAttributes(Dir + '\RemoveTingzi.cmd');
-  HelperMode := UninstallFileAttributes(Dir + '\TingziKeyboard.exe');
-  // An interrupted/retried uninstall can already have removed both COM registrations.
-  // A different or incomplete registration is not ours to remove.
-  BindingKey := 'SOFTWARE\Classes\CLSID\{#ServiceClsid}\InprocServer32';
-  RegistrationSafe := (CompareText(RegisteredUninstallVersion, Dir) = 0) or
-    ((RegisteredUninstallVersion = '') and not RegKeyExists(HKLM64, BindingKey) and not RegKeyExists(HKLM32, BindingKey));
-  Result := RegistrationSafe and
-    (Mode <> $FFFFFFFF) and ((Mode and $410) = $10) and
-    (ScriptMode <> $FFFFFFFF) and ((ScriptMode and $410) = 0) and
-    (HelperMode <> $FFFFFFFF) and ((HelperMode and $410) = 0);
+  if (Mode = $FFFFFFFF) or ((Mode and $410) <> $10) then exit;
+  if (not UninstallRegularFile(Dir + '\RemoveTingzi.cmd')) or
+     (not UninstallRegularFile(Dir + '\TingziKeyboard.exe')) or
+     (not UninstallRegularFile(Root + '\TingziSetup32.exe')) or
+     (not UninstallRegularFile(Root + '\TingziSetup64.exe')) then exit;
+  { A shell-free read-only probe validates both live views, with absence
+    distinguished from permission, malformed data and unrelated versions. }
+  Code := -1;
+  Result := Exec(Dir + '\TingziKeyboard.exe', 'check-removal-bindings', '', SW_HIDE,
+                 ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
 function InitializeUninstall: Boolean;
@@ -672,6 +682,8 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
+    if not TrustedVersionedRemoval then
+      RaiseException('Uninstall stopped: registered bindings or protected removal components changed.');
     DeletePersonalData := False;
     if not UninstallSilent then
       DeletePersonalData := MsgBox('要一併刪除你的個人資料嗎？' + #13#10#13#10 +

@@ -38,10 +38,11 @@ int wmain(int argc,wchar_t** argv){
         return hr?hr:keyboardAction(L"switch");
     }
     if(argc==2){
+        if(!wcscmp(argv[1],L"check-removal-bindings"))return checkRemovalBindings();
         if(!wcscmp(argv[1],L"shortcuts-install"))return voiceShortcuts(false);
         if(!wcscmp(argv[1],L"shortcuts-remove"))return voiceShortcuts(true);
         return keyboardAction(argv[1]);
     }
-    wprintf(L"TingziKeyboard: enable | switch | status | disable | shortcuts-install | shortcuts-remove\n");
+    wprintf(L"TingziKeyboard: enable | switch | status | disable | shortcuts-install | shortcuts-remove | check-removal-bindings\n");
     return 2;
 }

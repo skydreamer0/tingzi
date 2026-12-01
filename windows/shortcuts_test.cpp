@@ -35,6 +35,16 @@ int wmain(int argc,wchar_t** argv){
     if(!base.is_absolute()||fs::exists(base))return 2;
     if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)))return 3;
     try {
+        const fs::path expected=L"C:\\Tingzi\\v0.10.0\\TingziTextService32.dll";
+        const auto match=classifyBinding(ERROR_SUCCESS,ERROR_SUCCESS,expected,expected);
+        const auto absent=classifyBinding(ERROR_FILE_NOT_FOUND,ERROR_INVALID_DATA,{},expected);
+        const auto mismatch=classifyBinding(ERROR_SUCCESS,ERROR_SUCCESS,L"D:\\unrelated.dll",expected);
+        check(removablePair(match,match)&&removablePair(absent,absent),"exactly matched or already absent pair accepted");
+        check(!removablePair(match,absent)&&!removablePair(absent,match),"both one-sided registrations refused");
+        check(!removablePair(match,mismatch)&&!removablePair(mismatch,match),"both mixed-version registrations refused");
+        check(!removablePair(absent,classifyBinding(ERROR_ACCESS_DENIED,ERROR_INVALID_DATA,{},expected))&&
+              !removablePair(absent,classifyBinding(ERROR_SUCCESS,ERROR_FILE_NOT_FOUND,{},expected)),
+              "denied or missing default value is not a missing registry key");
         fs::create_directory(base);
         auto root=base/L"Tingzi",programs=base/L"Programs";
         fs::create_directory(programs);
