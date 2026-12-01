@@ -105,13 +105,13 @@ The full key table and settings reference are in the [Windows manual](windows/RE
 
 ## Recognition and privacy
 
-Choose a recognition method on the 語音 (Voice) settings page. Select an engine icon; the current label shows the saved choice. Claude shortcut dictation has to be switched on in settings before you can select it. Where your audio goes depends on the method:
+Choose a recognition method on the 語音 (Voice) settings page. Select an engine icon; the current label shows the saved choice. Select Claude and confirm the first time you use it. Where your audio goes depends on the method:
 
 | Method | Where the audio goes | What you need |
 | --- | --- | --- |
 | Local Whisper | Stays on your computer | Download a model and whisper.cpp from the settings page with one click; the source, size and license are listed before downloading, and models you no longer need can be deleted; you do not need to install the Visual C++ runtime separately. With an NVIDIA GPU you can also download an acceleration package |
 | Your own online service | The OpenAI-compatible transcription service you enter (for example OpenAI or Groq), along with your custom words | Your own API key, billed by that service. If the URL is `localhost`, the audio stays on your computer |
-| Claude shortcut dictation (unofficial) | Claude. Until the switch is on, Tingzi does not record or send audio for Claude | Turn on 使用 Claude Code 的登入 (Use Claude Code's sign-in) under Claude preferences in settings, and be signed in to Claude Code on this computer |
+| Claude shortcut dictation (unofficial) | Claude. Until the switch is on, Tingzi does not record or send audio for Claude | Sign in to Claude Code on this computer, then choose Claude in Voice settings and confirm the first time |
 | Codex online recognition (unofficial) | ChatGPT | A working Codex sign-in on this computer |
 
 > [!WARNING]

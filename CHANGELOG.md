@@ -8,11 +8,13 @@
 
 ## [尚未發行]
 
+## [0.11.0] - 2026-12-02
+
 ### 新增
 
 - 語音設定可在本機預存 Claude 的口述語言、中英文專業詞彙、「提示音」開關，以及觸發鍵、口述方式（按住說話或按一下切換）與按住多久開始，不會切換引擎或上傳。
 - 語音設定新增辨識引擎圖示選擇器；顯示實際使用中的方式，不能選 Claude 時設定會顯示原因並保留原先選擇。
-- 語音設定的「Claude 辨識偏好」新增「使用 Claude Code 的登入」，預設關閉。開啟後才能選 Claude 辨識：錄音會透過這台電腦上 Claude Code 的登入送到 Claude 辨識。這是非官方整合，可能隨時失效；聽字只讀取這個登入，不會修改、更新或另存，也不會把它寫進設定檔、日誌或問題回報。
+- 語音設定的「Claude 辨識偏好」新增「使用 Claude Code 的登入」。第一次點選 Claude 時確認一次即可啟用，未選口述語言時使用繁體中文（台灣）：錄音會透過這台電腦上 Claude Code 的登入送到 Claude 辨識。這是非官方整合，可能隨時失效；聽字只讀取這個登入，不會修改、更新或另存，也不會把它寫進設定檔、日誌或問題回報。
 
 - 設定的「語音」頁新增「降噪」，預設關閉。開啟後會在辨識前減少整段錄音、逐句錄音和匯入 WAV 的背景噪音。
 
@@ -194,7 +196,8 @@
 - 語音：以自訂詞校正同音字、取代規則，以及依程式套用不同設定。
 - 語音：保留最近 50 則辨識紀錄，Alt＋Shift＋Z 可以再次貼上上一則。
 
-[尚未發行]: https://github.com/skydreamer0/tingzi/compare/v0.10.0...HEAD
+[尚未發行]: https://github.com/skydreamer0/tingzi/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/skydreamer0/tingzi/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/skydreamer0/tingzi/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/skydreamer0/tingzi/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/skydreamer0/tingzi/compare/v0.7.7...v0.8.0

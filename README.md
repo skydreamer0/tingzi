@@ -110,7 +110,7 @@ Traditional Chinese voice and Zhuyin input for Windows.
 | --- | --- | --- |
 | 本機 Whisper | 留在自己的電腦 | 在設定頁一鍵下載模型與 whisper.cpp；下載前列出來源、大小與授權，不用的模型可以刪除，也不必另外安裝 Visual C++ 執行階段。有 NVIDIA 顯示卡可以另外下載加速元件 |
 | 自選線上服務 | 你填的 OpenAI 格式轉寫服務（例如 OpenAI、Groq），會一併送出自訂詞 | 自備金鑰，費用依該服務計算；網址是 `localhost` 時錄音留在自己的電腦 |
-| Claude 快捷鍵聽寫（非官方） | Claude；未開啟開關時聽字不會替 Claude 錄音或送出音訊 | 在設定的「Claude 辨識偏好」開啟「使用 Claude Code 的登入」，並在這台電腦登入 Claude Code |
+| Claude 快捷鍵聽寫（非官方） | Claude；未開啟開關時聽字不會替 Claude 錄音或送出音訊 | 在這台電腦登入 Claude Code，於「語音」直接點 Claude，首次確認後即可選用 |
 | Codex 線上辨識（非官方） | ChatGPT | 這台電腦上有效的 Codex 登入 |
 
 > [!WARNING]

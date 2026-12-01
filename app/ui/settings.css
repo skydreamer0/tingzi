@@ -217,3 +217,7 @@ dialog::backdrop { background: rgb(10 12 30 / 0.45); }
 .engine-grid button:disabled { color:var(--muted); cursor:not-allowed; }
 .engine-grid svg { flex:none; width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
 @media (prefers-reduced-motion:no-preference) { .engine-grid button { transition:background-color .14s ease,border-color .14s ease; } }
+
+.engine-logo { flex: none; width: 20px; height: 20px; }
+.engine-logo-codex { background: currentColor; mask: url("icons/codex.svg") center / contain no-repeat; }
+.engine-logo-claude { background: url("icons/claude.svg") center / contain no-repeat; }

@@ -204,9 +204,11 @@ function renderEngineChoice() {
   const problem = claudeProblem();
   for (const button of engineButtons) {
     button.setAttribute('aria-pressed', String(button.dataset.engine === active));
-    button.disabled = Boolean(busy || choosingEngine || (button.dataset.engine === 'claude' && problem));
+    button.disabled = Boolean(busy || choosingEngine);
   }
-  byId('claude-reason').textContent = problem || '';
+  byId('claude-reason').textContent = problem && !panel.prefs.ClaudeDictation?.use_claude_login
+    ? '點選 Claude 即可啟用，第一次使用時會先詢問。'
+    : problem || '';
   byId('claude-reason').hidden = !problem;
   byId('engine-current').textContent = active === 'claude' && problem
     ? '已儲存：Claude（尚未可用，請手動選擇其他辨識方式）'
@@ -216,16 +218,52 @@ listen('voice', ({ payload: { state } }) => {
   voiceBusy = state === 'working' || state === 'recording';
   renderEngineChoice();
 });
+const claudeConsent = byId('claude-consent');
+function confirmClaude() {
+  return new Promise(resolve => {
+    claudeConsent.returnValue = '';
+    claudeConsent.addEventListener('close', () => resolve(claudeConsent.returnValue === 'enable'), { once: true });
+    claudeConsent.showModal();
+  });
+}
+async function prepareClaudeChoice() {
+  const login = byId('claude-login');
+  const language = byId('claude-language');
+  if (!panel.prefs.ClaudeDictation?.use_claude_login) {
+    if (!await confirmClaude()) return false;
+    login.checked = true;
+    if (!language.value) language.value = 'zh-TW';
+    login.dispatchEvent(new Event('change', { bubbles: true }));
+    await storing;
+  } else if (!language.value) {
+    language.value = 'zh-TW';
+    language.dispatchEvent(new Event('change', { bubbles: true }));
+    await storing;
+  }
+  if (!panel.prefs.ClaudeDictation?.use_claude_login) {
+    login.checked = false;
+    language.value = panel.prefs.ClaudeDictation?.language || '';
+    say(byId('claude-pref-status').textContent || '未能儲存 Claude 設定。');
+    return false;
+  }
+  const problem = claudeProblem();
+  if (problem) say(problem);
+  return !problem;
+}
 for (const button of engineButtons) {
-  button.addEventListener('click', () => {
+  button.addEventListener('click', async () => {
     if (!panel || button.disabled || !Object.hasOwn(engineNotes, button.dataset.engine)) return;
     choosingEngine = true;
-    byId('engine').value = button.dataset.engine;
-    showEngine();
-    store(byId('engine')).finally(() => {
+    renderEngineChoice();
+    try {
+      if (button.dataset.engine === 'claude' && !await prepareClaudeChoice()) return;
+      byId('engine').value = button.dataset.engine;
+      showEngine();
+      await store(byId('engine'));
+    } finally {
       choosingEngine = false;
       renderEngineChoice();
-    });
+    }
   });
 }
 function showEngine() {

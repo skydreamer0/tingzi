@@ -70,7 +70,7 @@ int run(){
     if(RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion",L"ProgramFilesDir",
         RRF_RT_REG_SZ|RRF_SUBKEY_WOW6464KEY,nullptr,pf,&bytes))return 2;
     GetModuleFileNameW(nullptr,self,32768);
-    const fs::path source=fs::path(self).parent_path(),root=fs::path(pf)/L"Tingzi",dest=root/L"v0.10.0";
+    const fs::path source=fs::path(self).parent_path(),root=fs::path(pf)/L"Tingzi",dest=root/L"v0.11.0";
     if(!safeDirectory(root))return 3;
     Binding x64,x86;
     auto a=L"TingziTextService64.dll",b=L"TingziTextService32.dll";
