@@ -486,6 +486,10 @@ impl Admitted {
                 owner.cancel(id);
                 return emit(Update::Error("Claude 連線逾時，未開始辨識。".into()));
             }
+            // Claudio ends the round when its helper reports `closed` mid-recording.
+            if self.ctl.recording() && claude_transport::take_peer_ended(id) {
+                self.ctl.toggle();
+            }
             if self.ctl.recording()
                 && began.elapsed() >= Duration::from_secs(crate::audio::LONGEST_SECONDS as u64)
             {

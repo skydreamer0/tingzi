@@ -21,6 +21,7 @@ use super::{
     session::{Event, Failure},
 };
 use std::{
+    collections::VecDeque,
     io::{self, ErrorKind, Read, Write},
     net::{Shutdown, TcpStream, ToSocketAddrs},
     num::NonZeroU64,
@@ -353,12 +354,36 @@ pub(crate) fn latest_notice(run: NonZeroU64) -> Option<(u64, ServiceNotice)> {
     (*owner == run).then(|| (*seq, notice.clone()))
 }
 
+/// What the I/O thread reports. `PeerEnded` is the helper exiting while the user still
+/// records: the round ends normally with this whole-round text once capture is stopped.
+enum Out {
+    Event(Event),
+    PeerEnded(String),
+}
+
+/// Rounds whose service closed while recording, for the recording thread to stop capture
+/// just as Claudio ends the round when its helper exits. Taken once.
+static PEER_ENDED: Mutex<Option<NonZeroU64>> = Mutex::new(None);
+
+pub(crate) fn take_peer_ended(run: NonZeroU64) -> bool {
+    let Ok(mut slot) = PEER_ENDED.lock() else {
+        return false;
+    };
+    if *slot == Some(run) {
+        *slot = None;
+        return true;
+    }
+    false
+}
+
 /// The owner side of one connection: what the Swift parent held of its helper process.
 pub(super) struct ClaudeStream {
     run: NonZeroU64,
     uplink: SyncSender<Uplink>,
-    events: Receiver<Event>,
-    held: Option<Event>,
+    events: Receiver<Out>,
+    queue: VecDeque<Event>,
+    /// Whole-round text once the service closed during recording.
+    peer_ended: Option<String>,
     shared: Arc<Shared>,
     ended: bool,
     finished: bool,
@@ -390,7 +415,8 @@ impl ClaudeStream {
             run,
             uplink,
             events,
-            held: None,
+            queue: VecDeque::new(),
+            peer_ended: None,
             shared,
             ended: false,
             finished: false,
@@ -405,6 +431,26 @@ impl ClaudeStream {
     fn stopping(&self) -> bool {
         self.shared.state.load(SeqCst) != LIVE
     }
+
+    fn accept(&mut self, out: Out) {
+        match out {
+            Out::Event(event) => self.queue.push_back(event),
+            Out::PeerEnded(text) => self.peer_ended = Some(text),
+        }
+    }
+
+    /// Move everything the I/O thread already reported into the local queue.
+    fn drain(&mut self) {
+        while let Ok(out) = self.events.try_recv() {
+            self.accept(out);
+        }
+    }
+
+    /// The I/O thread is gone. Only a finished round or a service close during recording
+    /// (which still owes its whole-round result) is not a failure.
+    fn gone_ok(&self) -> bool {
+        self.finished || self.peer_ended.is_some()
+    }
 }
 
 impl Transport for ClaudeStream {
@@ -416,32 +462,37 @@ impl Transport for ClaudeStream {
     }
 
     fn poll(&mut self) -> Result<Poll<Option<(NonZeroU64, Event)>>, Failure> {
-        let event = match self.held.take() {
-            Some(event) => event,
-            None => match self.events.try_recv() {
-                Ok(event) => event,
+        loop {
+            if let Some(event) = self.queue.pop_front() {
+                if matches!(event, Event::Completed) {
+                    self.finished = true;
+                }
+                return Ok(Poll::Ready(Some((self.run, event))));
+            }
+            match self.events.try_recv() {
+                Ok(out) => self.accept(out),
                 Err(TryRecvError::Empty) => return Ok(Poll::Pending),
                 Err(TryRecvError::Disconnected) if self.finished => return Ok(Poll::Ready(None)),
+                Err(TryRecvError::Disconnected) if self.gone_ok() => return Ok(Poll::Pending),
                 Err(TryRecvError::Disconnected) => return Err(Failure::Transport),
-            },
-        };
-        if matches!(event, Event::Completed) {
-            self.finished = true;
+            }
         }
-        Ok(Poll::Ready(Some((self.run, event))))
     }
 
     fn wait(&mut self) -> Result<(), Failure> {
-        if self.held.is_some() {
+        if !self.queue.is_empty() {
             return Ok(());
         }
         match self.events.recv_timeout(TICK * 5) {
-            Ok(event) => {
-                self.held = Some(event);
+            Ok(out) => {
+                self.accept(out);
                 Ok(())
             }
             Err(RecvTimeoutError::Timeout) => Ok(()),
-            Err(RecvTimeoutError::Disconnected) if self.finished => Ok(()),
+            Err(RecvTimeoutError::Disconnected) if self.gone_ok() => {
+                std::thread::sleep(TICK);
+                Ok(())
+            }
             Err(RecvTimeoutError::Disconnected) => Err(Failure::Transport),
         }
     }
@@ -449,12 +500,23 @@ impl Transport for ClaudeStream {
     fn ready(&mut self) {}
 
     fn send_pcm(&mut self, bytes: &[u8]) -> Result<(), Failure> {
+        if self.peer_ended.is_some() {
+            // Like audio written to an exited helper: the round is ending, nothing to send.
+            return Ok(());
+        }
         if self.ended || self.stopping() {
             return Err(Failure::Transport);
         }
         match self.uplink.try_send(Uplink::Audio(bytes.to_vec())) {
             Ok(()) => Ok(()),
-            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => Err(Failure::Transport),
+            Err(TrySendError::Disconnected(_)) => {
+                self.drain();
+                self.peer_ended
+                    .as_ref()
+                    .map(|_| ())
+                    .ok_or(Failure::Transport)
+            }
+            Err(TrySendError::Full(_)) => Err(Failure::Transport),
         }
     }
 
@@ -462,10 +524,19 @@ impl Transport for ClaudeStream {
         if std::mem::replace(&mut self.ended, true) {
             return Ok(());
         }
-        // Blocking is bounded: the I/O thread drains at least one packet per tick or exits.
-        self.uplink
-            .send(Uplink::EndAudio)
-            .map_err(|_| Failure::Transport)
+        if self.peer_ended.is_none() {
+            // Blocking is bounded: the I/O thread drains at least one packet per tick or exits.
+            if self.uplink.send(Uplink::EndAudio).is_ok() {
+                return Ok(());
+            }
+            self.drain();
+        }
+        // The service already closed during recording: finish as Claudio's `closed` does.
+        let text = self.peer_ended.take().ok_or(Failure::Transport)?;
+        self.peer_ended = Some(String::new());
+        self.queue.push_back(Event::Final(text));
+        self.queue.push_back(Event::Completed);
+        Ok(())
     }
 
     fn completed(&mut self) {
@@ -498,7 +569,7 @@ struct Helper {
     run: NonZeroU64,
     socket: WebSocket<Stream>,
     audio: Receiver<Uplink>,
-    emit: mpsc::Sender<Event>,
+    emit: mpsc::Sender<Out>,
     shared: Arc<Shared>,
     round: CloudRound,
     epoch: Instant,
@@ -513,6 +584,10 @@ enum Next {
 }
 
 impl Helper {
+    fn out(&self, event: Event) -> Result<(), ()> {
+        self.emit.send(Out::Event(event)).map_err(|_| ())
+    }
+
     fn now(&self) -> Duration {
         self.epoch.elapsed()
     }
@@ -531,10 +606,10 @@ impl Helper {
             return;
         };
         if self.control(first).is_err() {
-            let _ = self.emit.send(Event::Error(Failure::Transport));
+            let _ = self.out(Event::Error(Failure::Transport));
             return;
         }
-        if self.emit.send(Event::Ready).is_err() {
+        if self.out(Event::Ready).is_err() {
             return self.abort();
         }
         loop {
@@ -634,7 +709,7 @@ impl Helper {
             if let Event::Segment { text, .. } = &event {
                 self.segments.push(text.clone());
             }
-            if self.emit.send(event).is_err() {
+            if self.out(event).is_err() {
                 self.abort();
                 return Next::Exit;
             }
@@ -664,7 +739,7 @@ impl Helper {
             Some(stop) => self.stopped(stop),
             None => {
                 if !self.end_sent {
-                    let _ = self.emit.send(Event::Error(Failure::Transport));
+                    let _ = self.out(Event::Error(Failure::Transport));
                 }
                 Next::Exit
             }
@@ -689,22 +764,27 @@ impl Helper {
         } = stop;
         if !unconfirmed_tail.trim().is_empty() {
             self.segments.push(unconfirmed_tail.clone());
-            let _ = self.emit.send(Event::Segment {
+            let _ = self.out(Event::Segment {
                 sequence: self.segments.len(),
                 text: unconfirmed_tail,
             });
-        }
-        if !self.end_sent {
-            debug_assert_eq!(reason, StopReason::PeerClosed);
-            let _ = self.emit.send(Event::Error(Failure::Transport));
-            return Next::Exit;
         }
         let text = self
             .segments
             .iter()
             .fold(String::new(), |whole, next| join(&whole, next));
-        let _ = self.emit.send(Event::Final(text));
-        let _ = self.emit.send(Event::Completed);
+        if !self.end_sent {
+            // The helper's `close` handler: promote, report `closed`, and Swift ends the
+            // round normally. The owner stops capture and then receives this text.
+            debug_assert_eq!(reason, StopReason::PeerClosed);
+            if let Ok(mut slot) = PEER_ENDED.lock() {
+                *slot = Some(self.run);
+            }
+            let _ = self.emit.send(Out::PeerEnded(text));
+            return Next::Exit;
+        }
+        let _ = self.out(Event::Final(text));
+        let _ = self.out(Event::Completed);
         if reason == StopReason::PeerClosed {
             return Next::Exit;
         }
@@ -717,7 +797,7 @@ impl Helper {
     }
 
     fn fail_with(&mut self, why: Failure) -> Next {
-        let _ = self.emit.send(Event::Error(why));
+        let _ = self.out(Event::Error(why));
         self.abort();
         Next::Exit
     }

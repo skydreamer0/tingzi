@@ -240,7 +240,7 @@ fn promotes_the_interim_when_no_data_follows_close_stream() {
 }
 
 #[test]
-fn peer_close_after_stop_resolves_but_during_recording_is_an_error() {
+fn peer_close_resolves_the_round_after_stop_and_during_recording() {
     let peer = spawn_peer(|socket, log| {
         text(socket, r#"{"type":"TranscriptText","data":"tail"}"#);
         assert_eq!(next(socket, log), r#"{"type":"CloseStream"}"#);
@@ -268,16 +268,68 @@ fn peer_close_after_stop_resolves_but_during_recording_is_an_error() {
     );
     peer.thread.join().unwrap();
 
+    // While recording: Claudio promotes the interim and ends the round normally.
+    let peer = spawn_peer(|socket, _| {
+        text(socket, r#"{"type":"TranscriptText","data":"第一句"}"#);
+        text(socket, r#"{"type":"TranscriptEndpoint"}"#);
+        text(socket, r#"{"type":"TranscriptText","data":"第二"}"#);
+        socket.close(None).unwrap();
+        let _ = socket.flush();
+    });
+    let mut adapter = Adapter::new(id(5), "zh-TW", connect(&peer.url, id(5)).unwrap()).unwrap();
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Ready));
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Interim("第一句".into()))
+    );
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Segment {
+            sequence: 1,
+            text: "第一句".into()
+        })
+    );
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Interim("第二".into()))
+    );
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Segment {
+            sequence: 2,
+            text: "第二".into()
+        })
+    );
+    // Nothing else is reported, and the recording thread is told to stop capture once.
+    assert_eq!(notice(&mut adapter, Duration::from_millis(200)), None);
+    assert!(take_peer_ended(id(5)));
+    assert!(!take_peer_ended(id(5)));
+    // The capture tail still drains into the ended round without failing it.
+    adapter.audio(&[0; 640]).unwrap();
+    adapter.stop_after_tail().unwrap();
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Final));
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Completed(Some(crate::live_diff::join(
+            "第一句",
+            "第二"
+        ))))
+    );
+    peer.thread.join().unwrap();
+
+    // Before the first KeepAlive is even read the peer may vanish; the dial still succeeds
+    // and the round ends without text once stopped.
     let peer = spawn_peer(|socket, _| {
         socket.close(None).unwrap();
         let _ = socket.flush();
     });
-    let mut adapter = Adapter::new(id(5), "en", connect(&peer.url, id(5)).unwrap()).unwrap();
+    let mut adapter = Adapter::new(id(11), "en", connect(&peer.url, id(11)).unwrap()).unwrap();
     assert_eq!(notice(&mut adapter, SECOND), Some(Output::Ready));
-    assert_eq!(
-        notice(&mut adapter, SECOND),
-        Some(Output::Error(Failure::Transport))
-    );
+    assert_eq!(notice(&mut adapter, Duration::from_millis(200)), None);
+    assert!(take_peer_ended(id(11)));
+    adapter.stop_after_tail().unwrap();
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Final));
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Completed(None)));
     peer.thread.join().unwrap();
 }
 
