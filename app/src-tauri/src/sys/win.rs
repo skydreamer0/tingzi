@@ -292,7 +292,7 @@ pub fn type_text(text: &str) -> bool {
 fn pressed(field: &mut Option<FieldReader>, strokes: &[INPUT]) -> bool {
     use std::time::{Duration, Instant};
     // Reading a long document for every key costs more as it grows; past this, stop reading.
-    const SLOW_READ: Duration = Duration::from_millis(30);
+    const SLOW_READ: Duration = Duration::from_millis(10);
     let read = |field: &FieldReader| {
         let started = Instant::now();
         let text = field.text();
@@ -333,6 +333,8 @@ fn with_input_method_closed<T>(work: impl FnOnce() -> T) -> T {
     const WM_IME_CONTROL: u32 = 0x0283;
     const IMC_GETOPENSTATUS: usize = 0x0005;
     const IMC_SETOPENSTATUS: usize = 0x0006;
+    const IMC_GETCONVERSIONMODE: usize = 0x0001;
+    const IMC_SETCONVERSIONMODE: usize = 0x0002;
     let now = spot();
     let field = handle(if now.focus != 0 { now.focus } else { now.window });
     // SAFETY: the messages carry plain numbers; a window that is gone or hung only makes a call fail.
@@ -346,6 +348,9 @@ fn with_input_method_closed<T>(work: impl FnOnce() -> T) -> T {
         (done.0 != 0).then_some(answer)
     };
     let close = !ime.0.is_null() && ask(IMC_GETOPENSTATUS, 0).is_some_and(|open| open != 0);
+    // Reopening brings Microsoft Zhuyin back in Chinese mode even when the user had it in English
+    // mode, so the mode is noted first and put back after.
+    let mode = if close { ask(IMC_GETCONVERSIONMODE, 0) } else { None };
     if close {
         let _ = ask(IMC_SETOPENSTATUS, 0);
         settle();
@@ -361,6 +366,9 @@ fn with_input_method_closed<T>(work: impl FnOnce() -> T) -> T {
         if close {
             settle();
             let _ = ask(IMC_SETOPENSTATUS, 1);
+            if let Some(mode) = mode {
+                let _ = ask(IMC_SETCONVERSIONMODE, mode as isize);
+            }
         }
     });
     work()
