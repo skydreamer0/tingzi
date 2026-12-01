@@ -306,6 +306,10 @@ fn service_errors_are_kept_as_notices_without_ending_the_round() {
             description: Some("bad audio".into())
         })
     );
+    let (seq, latest) = latest_notice(id(6)).unwrap();
+    assert!(seq >= 1);
+    assert_eq!(latest.code.as_deref(), Some("INVALID_AUDIO"));
+    assert!(latest_notice(id(60)).is_none());
     adapter.cancel();
     peer.thread.join().unwrap();
 }

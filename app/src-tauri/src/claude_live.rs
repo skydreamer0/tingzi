@@ -118,6 +118,8 @@ pub(crate) fn start(app: &AppHandle, prefs: &Settings) {
                     };
                     post_terminal(&app, id, &control, terminal, typist.typed());
                 }
+                // Shown by the live-typing status work; until then the round just continues.
+                Update::Notice(_) => {}
                 Update::Cancelled => {
                     typist.stop();
                     post_terminal(&app, id, &control, Terminal::Cancelled, typist.typed())

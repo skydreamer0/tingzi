@@ -342,6 +342,17 @@ struct Shared {
     notice: Mutex<Option<ServiceNotice>>,
 }
 
+/// The latest notice of any round, numbered, so the recording thread can show each one once
+/// without reaching through the boxed transport. Keyed by the round it belongs to.
+static LATEST: Mutex<Option<(NonZeroU64, u64, ServiceNotice)>> = Mutex::new(None);
+
+/// The newest notice of `run` with its sequence number, if one arrived.
+pub(crate) fn latest_notice(run: NonZeroU64) -> Option<(u64, ServiceNotice)> {
+    let slot = LATEST.lock().ok()?;
+    let (owner, seq, notice) = slot.as_ref()?;
+    (*owner == run).then(|| (*seq, notice.clone()))
+}
+
 /// The owner side of one connection: what the Swift parent held of its helper process.
 pub(super) struct ClaudeStream {
     run: NonZeroU64,
@@ -362,6 +373,7 @@ impl ClaudeStream {
             notice: Mutex::new(None),
         });
         let worker = Helper {
+            run,
             socket,
             audio,
             emit,
@@ -483,6 +495,7 @@ impl Drop for ClaudeStream {
 
 /// The helper process's body: one thread per connection.
 struct Helper {
+    run: NonZeroU64,
     socket: WebSocket<Stream>,
     audio: Receiver<Uplink>,
     emit: mpsc::Sender<Event>,
@@ -633,11 +646,16 @@ impl Helper {
     }
 
     fn note(&self, code: Option<String>, description: Option<&str>) {
+        let notice = ServiceNotice {
+            code,
+            description: description.map(str::to_owned),
+        };
         if let Ok(mut slot) = self.shared.notice.lock() {
-            *slot = Some(ServiceNotice {
-                code,
-                description: description.map(str::to_owned),
-            });
+            *slot = Some(notice.clone());
+        }
+        if let Ok(mut latest) = LATEST.lock() {
+            let seq = latest.as_ref().map_or(0, |(_, seq, _)| *seq) + 1;
+            *latest = Some((self.run, seq, notice));
         }
     }
 

@@ -406,6 +406,8 @@ mod tests {
 
 pub(crate) enum Update<T> {
     Ready,
+    /// A non-fatal service problem (Claudio's warning icon). Recording continues.
+    Notice(claude_transport::ServiceNotice),
     Finalizing,
     Preview(crate::streaming_preview::Preview),
     Done(Option<(T, super::presentation::ConfirmedText)>),
@@ -467,7 +469,14 @@ impl Admitted {
         let mut stop_by = None;
         let mut status = Status::Connecting;
         let mut version = owner.controls().preview.version();
+        let mut notices = 0;
         loop {
+            if let Some((seq, notice)) = claude_transport::latest_notice(id) {
+                if seq > notices {
+                    notices = seq;
+                    emit(Update::Notice(notice));
+                }
+            }
             if self.ctl.cancelled() {
                 owner.cancel(id);
                 return emit(Update::Cancelled);
