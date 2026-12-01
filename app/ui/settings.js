@@ -196,7 +196,7 @@ let choosingEngine = false;
 // null is the Rust provider's explicit ready signal. A missing field is not proof of readiness.
 const claudeProblem = () => panel.claude_problem === null
   ? null
-  : panel.claude_problem || '目前版本尚未接通 Claude 語音辨識。';
+  : panel.claude_problem || '讀不到 Claude 辨識的狀態，請關閉設定頁再重新開啟。';
 function renderEngineChoice() {
   if (!panel) return;
   const active = savedEngine();
