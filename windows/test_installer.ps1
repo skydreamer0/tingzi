@@ -114,10 +114,45 @@ $shortcutSlots = [ordered]@{
 function Confirm-DesktopOwner {
     Add-Type @'
 using System;
+using System.Text;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+
 public static class TingziShortcutDesktop {
     [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellLinkW {
+        [PreserveSig] int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int count, IntPtr findData, uint flags);
+        [PreserveSig] int GetIDList(out IntPtr ids);
+        [PreserveSig] int SetIDList(IntPtr ids);
+        [PreserveSig] int GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int count);
+        [PreserveSig] int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        [PreserveSig] int GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int count);
+        [PreserveSig] int SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string text);
+        [PreserveSig] int GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int count);
+    }
+
+    public static string[] ReadShortcut(string file) {
+        // WScript.Shell can silently return empty properties for genuine Unicode file names.
+        // Use the actual file with the Unicode ShellLink API, not an ASCII alias or product helper.
+        var shellLink = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
+        try {
+            ((IPersistFile)shellLink).Load(file, 0); // STGM_READ
+            var link = (IShellLinkW)shellLink;
+            var target = new StringBuilder(32768);
+            var arguments = new StringBuilder(1024);
+            const uint SLGP_RAWPATH = 4;
+            var hr = link.GetPath(target, target.Capacity, IntPtr.Zero, SLGP_RAWPATH);
+            if (hr != 0 || target.Length == 0)
+                throw new InvalidOperationException("ShellLink has no raw target: 0x" + hr.ToString("X8"));
+            hr = link.GetArguments(arguments, arguments.Capacity);
+            if (hr != 0 || arguments.Length == arguments.Capacity - 1)
+                throw new InvalidOperationException("ShellLink arguments unavailable or truncated: 0x" + hr.ToString("X8"));
+            return new[] { target.ToString(), arguments.ToString() };
+        } finally { Marshal.FinalReleaseComObject(shellLink); }
+    }
 }
 '@
     $hwnd = [TingziShortcutDesktop]::GetShellWindow()
@@ -144,18 +179,13 @@ if ($desktopOwner) {
 }
 function Check-InstalledShortcuts([string]$phase, [string]$target) {
     if (!$desktopOwner) { return }
-    $wsh = New-Object -ComObject WScript.Shell
-    try {
-        foreach ($item in $shortcutSlots.GetEnumerator()) {
-            $name = Join-Path $menu $item.Key
-            Check (Test-Path -PathType Leaf -LiteralPath $name) "$phase installs $($item.Key) under the original user's Programs"
-            $link = $wsh.CreateShortcut($name)
-            try {
-                Check ([string]::Equals($link.TargetPath, $target, [StringComparison]::OrdinalIgnoreCase) -and
-                    $link.Arguments -ceq $item.Value) "$phase target and launch arguments: $($item.Key)"
-            } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
-        }
-    } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($wsh) }
+    foreach ($item in $shortcutSlots.GetEnumerator()) {
+        $name = Join-Path $menu $item.Key
+        Check (Test-Path -PathType Leaf -LiteralPath $name) "$phase installs $($item.Key) under the original user's Programs"
+        $pair = [TingziShortcutDesktop]::ReadShortcut($name)
+        Check ([string]::Equals($pair[0], $target, [StringComparison]::OrdinalIgnoreCase) -and
+            $pair[1] -ceq $item.Value) "$phase target and launch arguments for $($item.Key): actual '$($pair[0])' '$($pair[1])'; expected '$target' '$($item.Value)'"
+    }
 }
 Install 'install'
 $entry = Get-ItemProperty $uninstallKey
