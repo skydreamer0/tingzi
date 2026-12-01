@@ -102,6 +102,8 @@
               <label for="claude-terms">專業詞彙</label>
               <textarea id="claude-terms" rows="3" maxlength="8192" placeholder="每行一個，例如台大醫院、Metformin" aria-describedby="claude-terms-note" spellcheck="false"></textarea>
               <p id="claude-terms-note">每行一詞，最多 32 個；每詞 80 字以內，合計不超過 4 KiB。可混用中英文。</p>
+              <label for="claude-sound">提示音</label>
+              <p><input id="claude-sound" type="checkbox" role="switch" class="switch" aria-describedby="claude-sound-note"> <span id="claude-sound-note">開始錄音與放開停止時各播放一聲提示音。</span></p>
               <p id="claude-pref-status" role="status"></p>
             </details></div>
           <div class="row sub" id="local-model-row">

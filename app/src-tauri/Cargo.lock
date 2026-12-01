@@ -4570,6 +4570,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tempfile",
  "tungstenite",
+ "unicode-segmentation",
  "url",
  "webpki-roots",
  "windows 0.58.0",

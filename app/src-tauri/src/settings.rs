@@ -7,11 +7,19 @@ use std::path::PathBuf;
 
 /// Local preferences only. Keeping a choice never connects a provider, selects an engine,
 /// or sends a word list. Provider support must be checked separately before use.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClaudeDictation {
     pub language: String,
     pub keyterms: Vec<String>,
+    /// Claudio's "Play sound when recording starts/stops" (`soundFeedback`, on by default).
+    pub sound: bool,
+}
+
+impl Default for ClaudeDictation {
+    fn default() -> Self {
+        Self { language: String::new(), keyterms: Vec::new(), sound: true }
+    }
 }
 
 impl ClaudeDictation {
@@ -34,7 +42,7 @@ impl ClaudeDictation {
             }
             result.push(term.to_owned());
         }
-        Ok(Self { language: self.language, keyterms: result })
+        Ok(Self { language: self.language, keyterms: result, sound: self.sound })
     }
 }
 
@@ -407,7 +415,7 @@ mod tests {
         let old = serde_json::json!({"Engine":"codex","Online":true,"FutureKey":[3],"RefineLanguage":"en"});
         std::fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
         let choices = ClaudeDictation { language: "zh-TW".into(), keyterms: [" 台大醫院 ", "TNF-α inhibitor", "台大醫院", "", "🧪"]
-            .into_iter().map(str::to_owned).collect() };
+            .into_iter().map(str::to_owned).collect(), sound: false };
         let saved = Settings::store_claude_dictation_at(&file, choices).unwrap();
         assert_eq!(saved.keyterms, ["台大醫院", "TNF-α inhibitor", "🧪"]);
         let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
@@ -430,7 +438,7 @@ mod tests {
             ("", vec!["字".repeat(81)]), ("", (0..33).map(|n| n.to_string()).collect()),
             ("", (0..20).map(|n| format!("{n}{}", "字".repeat(78))).collect()),
         ] {
-            assert!(Settings::store_claude_dictation_at(&file, ClaudeDictation { language: lang.into(), keyterms: terms }).is_err());
+            assert!(Settings::store_claude_dictation_at(&file, ClaudeDictation { language: lang.into(), keyterms: terms, ..Default::default() }).is_err());
             assert_eq!(std::fs::read(&file).unwrap(), old);
         }
     }

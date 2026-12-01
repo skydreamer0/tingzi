@@ -82,6 +82,7 @@ function fill() {
   byId('streaming-asr').checked = Boolean(prefs.StreamingAsr);
   byId('claude-language').value = prefs.ClaudeDictation?.language ?? '';
   byId('claude-terms').value = (prefs.ClaudeDictation?.keyterms ?? []).join('\n');
+  byId('claude-sound').checked = prefs.ClaudeDictation?.sound ?? true;
   showLocal();
   byId('api-url').value = prefs.ApiUrl;
   byId('api-model').value = prefs.ApiModel;
@@ -503,16 +504,17 @@ refineTest.addEventListener('click', async () => {
   if (document.activeElement === document.body) refineTest.focus();
 });
 byId('claude-preferences').addEventListener('change', event => {
-  if (['claude-language', 'claude-terms'].includes(event.target.id)) {
+  if (['claude-language', 'claude-terms', 'claude-sound'].includes(event.target.id)) {
     event.stopPropagation(); // This card moves between the page and the first-run wizard.
     // Queue with other preference writes but never choose Claude or submit the entire settings form.
     const language = byId('claude-language').value;
     const terms = byId('claude-terms');
     const draft = terms.value;
+    const sound = byId('claude-sound').checked;
     storing = storing.then(async () => {
       const note = byId('claude-pref-status');
       try {
-        const choices = await invoke('save_claude_dictation', { choices: { language, keyterms: draft.split('\n') } });
+        const choices = await invoke('save_claude_dictation', { choices: { language, keyterms: draft.split('\n'), sound } });
         panel.prefs.ClaudeDictation = choices;
         if (terms.value === draft) terms.value = choices.keyterms.join('\n');
         note.textContent = '已儲存在這台電腦。';

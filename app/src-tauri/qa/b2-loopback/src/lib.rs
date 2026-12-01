@@ -9,6 +9,8 @@ mod adapter;
 #[cfg(test)]
 #[path = "../../../src/recognise/claude_wire.rs"]
 mod claude_wire;
+#[path = "../../../src/live_diff.rs"]
+pub mod live_diff;
 #[path = "../../../src/recognise/opening.rs"]
 mod opening;
 use opening::{OpenSlot, Opening};

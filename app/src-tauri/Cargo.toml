@@ -38,6 +38,8 @@ tungstenite = { version = "=0.28.0", default-features = false, features = ["hand
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 url = "2"
+# Already locked through tao; counts characters the way the user sees them for live typing.
+unicode-segmentation = "1"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 cpal = "0.15"
@@ -53,6 +55,7 @@ windows = { version = "0.58", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_DataExchange",
+    "Win32_Media_Audio",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls_Dialogs",

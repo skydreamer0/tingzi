@@ -50,6 +50,7 @@ extern "C" {
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *mut c_void;
     fn CGEventSetFlags(event: *mut c_void, flags: u64);
     fn CGEventPost(tap: u32, event: *mut c_void);
+    fn CGEventKeyboardSetUnicodeString(event: *mut c_void, length: std::ffi::c_ulong, string: *const u16);
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -199,6 +200,70 @@ fn press_with_command(letter: u16) -> bool {
             }
         }
         made
+    }
+}
+
+/// Claudio `typeText`: posts key events that carry the characters themselves, 40 characters at
+/// a time, to the program in front. False when macOS has not let this app press keys.
+pub fn type_text(text: &str) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    if !may_press_keys() {
+        return false;
+    }
+    let characters: Vec<&str> = text.graphemes(true).collect();
+    characters.chunks(40).all(|chunk| {
+        let units: Vec<u16> = chunk.concat().encode_utf16().collect();
+        post_key(0, Some(&units))
+    })
+}
+
+/// Claudio `sendKey(BACKSPACE_KEY)`, `count` times.
+pub fn press_backspaces(count: usize) -> bool {
+    /// The Delete (backspace) key.
+    const BACKSPACE: u16 = 51;
+    if !may_press_keys() {
+        return false;
+    }
+    (0..count).all(|_| post_key(BACKSPACE, None))
+}
+
+fn post_key(key: u16, characters: Option<&[u16]>) -> bool {
+    /// kCGHIDEventTap, where Claudio posts its keys.
+    const HID: u32 = 0;
+    // SAFETY: each event is checked, used and released here; a null source means the default one.
+    unsafe {
+        let down = CGEventCreateKeyboardEvent(std::ptr::null(), key, true);
+        let up = CGEventCreateKeyboardEvent(std::ptr::null(), key, false);
+        let made = !down.is_null() && !up.is_null();
+        if made {
+            for event in [down, up] {
+                if let Some(units) = characters {
+                    CGEventKeyboardSetUnicodeString(event, units.len() as std::ffi::c_ulong, units.as_ptr());
+                }
+                CGEventPost(HID, event);
+            }
+        }
+        for event in [down, up] {
+            if !event.is_null() {
+                CFRelease(event as *const c_void);
+            }
+        }
+        made
+    }
+}
+
+/// Claudio's cues: "Tink" when recording starts, "Pop" when it stops. Plays without waiting.
+pub fn play_cue(start: bool) {
+    let name = if start { "Tink" } else { "Pop" };
+    let player = Command::new("/usr/bin/afplay")
+        .arg(format!("/System/Library/Sounds/{name}.aiff"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Ok(mut player) = player {
+        // Reap the player so it does not linger as a finished process.
+        std::thread::spawn(move || player.wait());
     }
 }
 
