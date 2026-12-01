@@ -673,6 +673,87 @@ pub fn secret_clear(name: &str) {
     let _ = security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, name);
 }
 
+// ---- Claude Code's own sign-in
+
+/// Largest sign-in store this app will read. Claude Code keeps every connector's login in one
+/// file, so a healthy one is a few KiB; a huge file is not a sign-in we should parse.
+const CLAUDE_LOGIN_LIMIT: u64 = 1024 * 1024;
+
+/// Where Claude Code writes its sign-in when the Keychain refused it, which is also the only place
+/// it writes when `CLAUDE_CONFIG_DIR` names another settings directory.
+///
+/// The Keychain entry itself is not read here: its service and account names depend on the
+/// configuration directory, and reading another program's entry needs a Mac to confirm both the
+/// names and the access prompt. Until that is verified, a Mac signed in only to the Keychain has no
+/// sign-in source, and the app says so rather than guessing.
+fn claude_login_path(config_dir: Option<&std::ffi::OsStr>, home: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let dir = match config_dir.filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(home?).join(".claude"),
+    };
+    Some(dir.join(".credentials.json"))
+}
+
+/// The stored sign-in of Claude Code: the bytes when a store was read, `None` when this computer
+/// has none, an error when one is there but cannot be used. Read-only: this app never writes,
+/// renews or clears it, and the bytes are never logged or sent anywhere but the service.
+pub fn claude_code_login() -> std::io::Result<Option<Vec<u8>>> {
+    let home = std::env::var_os("HOME");
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR");
+    let path = claude_login_path(config.as_deref(), home.as_deref()).ok_or_else(login_unreadable)?;
+    claude_code_login_at(&path)
+}
+
+fn claude_code_login_at(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let file = match std::fs::metadata(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(login_unreadable()),
+    };
+    if !file.is_file() || file.len() > CLAUDE_LOGIN_LIMIT {
+        return Err(login_unreadable());
+    }
+    std::fs::read(path).map(Some).map_err(|_| login_unreadable())
+}
+
+/// Says the store could not be used without naming it: the file sits inside the user's home,
+/// and this text can reach a problem report.
+fn login_unreadable() -> std::io::Error {
+    std::io::Error::other("claude sign-in store unreadable")
+}
+
+#[cfg(test)]
+mod claude_login_path_tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn the_sign_in_file_follows_the_configured_directory() {
+        let home = OsStr::new("/Users/someone");
+        let named = claude_login_path(Some(OsStr::new("/tmp/claude-work")), Some(home)).unwrap();
+        assert_eq!(named, PathBuf::from("/tmp/claude-work/.credentials.json"));
+        let default = claude_login_path(None, Some(home)).unwrap();
+        assert_eq!(default, PathBuf::from("/Users/someone/.claude/.credentials.json"));
+        assert_eq!(claude_login_path(Some(OsStr::new("")), Some(home)).unwrap(), default);
+        assert_eq!(claude_login_path(None, None), None);
+    }
+
+    #[test]
+    fn an_absent_store_is_not_an_error_and_an_unusable_one_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".credentials.json");
+        assert_eq!(claude_code_login_at(&file).unwrap(), None, "no store is not a fault");
+        std::fs::write(&file, "{}").unwrap();
+        assert_eq!(claude_code_login_at(&file).unwrap().as_deref(), Some("{}".as_bytes()));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(claude_code_login_at(&file).is_err(), "a folder is not a sign-in");
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, [b'x'; (CLAUDE_LOGIN_LIMIT + 1) as usize]).unwrap();
+        assert!(claude_code_login_at(&file).is_err(), "an oversized file is not read");
+    }
+}
+
 // ---- Choices kept by the system
 
 /// The Zhuyin text service is Windows only, so nothing is stored for it and every choice reads as unset.

@@ -828,6 +828,88 @@ pub fn secret_clear(name: &str) {
     let _ = unsafe { CredDeleteW(&HSTRING::from(secret_target(name)), CRED_TYPE_GENERIC, 0) };
 }
 
+// ---- Claude Code's own sign-in
+
+/// Largest sign-in store this app will read. Claude Code keeps every connector's login in one
+/// file, so a healthy one is a few KiB; a huge file is not a sign-in we should parse.
+const CLAUDE_LOGIN_LIMIT: u64 = 1024 * 1024;
+
+/// Where Claude Code writes its sign-in on this system: the file named by the official client's
+/// settings directory, or `CLAUDE_CONFIG_DIR` when the user gave Claude Code another one.
+fn claude_login_path(config_dir: Option<&std::ffi::OsStr>, profile: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let dir = match config_dir.filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(profile?).join(".claude"),
+    };
+    Some(dir.join(".credentials.json"))
+}
+
+/// The stored sign-in of Claude Code: the bytes when a store was read, `None` when this computer
+/// has none, an error when one is there but cannot be used. Read-only: this app never writes,
+/// renews or clears it, and the bytes are never logged or sent anywhere but the service.
+pub fn claude_code_login() -> std::io::Result<Option<Vec<u8>>> {
+    let profile = std::env::var_os("USERPROFILE");
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR");
+    let path = claude_login_path(config.as_deref(), profile.as_deref())
+        .ok_or_else(login_unreadable)?;
+    claude_code_login_at(&path)
+}
+
+/// Says the store could not be used without naming it: the file sits inside the user's profile,
+/// and this text can reach a problem report.
+fn login_unreadable() -> std::io::Error {
+    std::io::Error::other("claude sign-in store unreadable")
+}
+
+fn claude_code_login_at(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let file = match std::fs::metadata(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(login_unreadable()),
+    };
+    if !file.is_file() || file.len() > CLAUDE_LOGIN_LIMIT {
+        return Err(login_unreadable());
+    }
+    std::fs::read(path).map(Some).map_err(|_| login_unreadable())
+}
+
+#[cfg(test)]
+mod claude_login_path_tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn the_sign_in_file_follows_the_configured_directory() {
+        let profile = OsStr::new(r"C:\Users\someone");
+        let named = claude_login_path(Some(OsStr::new(r"D:\claude-work")), Some(profile)).unwrap();
+        assert_eq!(named, PathBuf::from(r"D:\claude-work").join(".credentials.json"));
+        let default = claude_login_path(None, Some(profile)).unwrap();
+        assert_eq!(default, PathBuf::from(r"C:\Users\someone\.claude").join(".credentials.json"));
+        assert_eq!(
+            claude_login_path(Some(OsStr::new("")), Some(profile)).unwrap(),
+            default,
+            "an empty CLAUDE_CONFIG_DIR is not a directory"
+        );
+        assert_eq!(claude_login_path(None, None), None);
+    }
+
+    #[test]
+    fn an_absent_store_is_not_an_error_and_an_unusable_one_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".credentials.json");
+        assert_eq!(claude_login_path(Some(dir.path().as_os_str()), None), Some(file.clone()));
+        assert_eq!(claude_code_login_at(&file).unwrap(), None, "no store is not a fault");
+        std::fs::write(&file, "{}").unwrap();
+        assert_eq!(claude_code_login_at(&file).unwrap().as_deref(), Some("{}".as_bytes()));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(claude_code_login_at(&file).is_err(), "a folder is not a sign-in");
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, [b'x'; (CLAUDE_LOGIN_LIMIT + 1) as usize]).unwrap();
+        assert!(claude_code_login_at(&file).is_err(), "an oversized file is not read");
+    }
+}
+
 // ---- Choices kept by the system
 
 const ENGINE_KEY: &str = r"Software\Tingzi\Engine";

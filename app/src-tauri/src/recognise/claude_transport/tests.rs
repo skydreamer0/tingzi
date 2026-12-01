@@ -18,9 +18,18 @@ struct Peer {
     thread: JoinHandle<Vec<String>>,
 }
 
-/// One connection. `script` gets the socket after checking the upgrade headers and the
-/// initial KeepAlive, and returns a log of what it read.
+/// One connection with no vocabulary. `script` gets the socket after checking the upgrade headers
+/// and the initial KeepAlive, and returns a log of what it read.
 fn spawn_peer(
+    script: impl FnOnce(&mut WebSocket<TcpStream>, &mut Vec<String>) + Send + 'static,
+) -> Peer {
+    spawn_peer_terms(&[], script)
+}
+
+/// The same, with `terms` as the client's vocabulary: the peer checks that what arrives on the
+/// wire is exactly what the filter in `config_keyterms` says should.
+fn spawn_peer_terms(
+    terms: &[String],
     script: impl FnOnce(&mut WebSocket<TcpStream>, &mut Vec<String>) + Send + 'static,
 ) -> Peer {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -28,7 +37,8 @@ fn spawn_peer(
         "ws://{}/api/ws/speech_to_text/voice_stream",
         listener.local_addr().unwrap()
     );
-    let url = voice_stream_url(&base, "en", &[]).unwrap();
+    let url = voice_stream_url(&base, "en").unwrap();
+    let expected = config_keyterms(terms);
     let thread = std::thread::spawn(move || {
         let (tcp, _) = listener.accept().unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -37,7 +47,15 @@ fn spawn_peer(
             let h = req.headers();
             assert_eq!(h["authorization"], "Bearer secret-token");
             assert_eq!(h["x-app"], "cli");
+            assert_eq!(h["anthropic-client-platform"], "claude_code_cli");
             assert_eq!(h["user-agent"], AGENT);
+            assert_eq!(
+                h.get("x-config-keyterms")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned),
+                expected,
+                "the vocabulary is one header, and no header when nothing survives the filter"
+            );
             assert!(req.uri().query().unwrap().contains("encoding=linear16"));
             Ok(res)
         })
@@ -51,12 +69,17 @@ fn spawn_peer(
 }
 
 fn connect(url: &str, run: NonZeroU64) -> Result<ClaudeStream, DialError> {
+    connect_terms(url, run, &[])
+}
+
+fn connect_terms(url: &str, run: NonZeroU64, terms: &[String]) -> Result<ClaudeStream, DialError> {
     dial(
         run,
         &Dial {
             url,
             bearer: "secret-token",
             user_agent: AGENT,
+            keyterms: terms,
         },
         Instant::now() + Duration::from_secs(5),
         &|| false,
@@ -100,18 +123,15 @@ fn notice(adapter: &mut Adapter<ClaudeStream>, within: Duration) -> Option<Outpu
 const SECOND: Duration = Duration::from_secs(3);
 
 #[test]
-fn builds_the_original_query_with_keyterms_capped_at_fifty() {
-    let mine: Vec<String> = (0..60).map(|i| format!("詞{i}")).collect();
-    let url = voice_stream_url(VOICE_STREAM_URL, "", &mine).unwrap();
+fn builds_the_cli_request_with_its_seven_query_parameters() {
+    let url = voice_stream_url(VOICE_STREAM_URL, "").unwrap();
     let parsed = url::Url::parse(&url).unwrap();
-    let pairs: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
-    let head: Vec<_> = pairs
-        .iter()
-        .take(8)
+    let joined: Vec<String> = parsed
+        .query_pairs()
         .map(|(k, v)| format!("{k}={v}"))
         .collect();
     assert_eq!(
-        head,
+        joined,
         [
             "encoding=linear16",
             "sample_rate=16000",
@@ -120,23 +140,53 @@ fn builds_the_original_query_with_keyterms_capped_at_fifty() {
             "utterance_end_ms=1000",
             "language=en",
             "use_conversation_engine=true",
-            "stt_provider=deepgram-nova3",
         ]
     );
-    let terms: Vec<_> = pairs
-        .iter()
-        .filter(|(k, _)| k == "keyterms")
-        .map(|(_, v)| v.as_str())
-        .collect();
-    assert_eq!(terms.len(), MAX_KEYTERMS);
-    assert_eq!(terms[0], "MCP");
-    assert_eq!(terms[14], "詞0");
-    assert_eq!(terms[49], "詞35");
-    assert!(url.starts_with("wss://claude.ai/api/ws/speech_to_text/voice_stream?"));
+    assert!(url.starts_with("wss://api.anthropic.com/api/ws/speech_to_text/voice_stream?"));
+    // Vocabulary rides on a header, and this client names no recognition engine in the query.
+    assert!(!url.contains("keyterms"), "{url}");
+    assert!(!url.contains("stt_provider"), "{url}");
 
-    let url = voice_stream_url(VOICE_STREAM_URL, "zh-TW", &["台大醫院".into()]).unwrap();
-    assert!(url.contains("language=zh-TW"));
-    assert!(voice_stream_url("https://claude.ai/x", "en", &[]).is_none());
+    let zh = voice_stream_url(VOICE_STREAM_URL, "zh-TW").unwrap();
+    assert!(zh.contains("language=zh-TW"), "{zh}");
+    assert_eq!(voice_stream_url("https://api.anthropic.com/x", "en"), None);
+}
+
+#[test]
+fn the_vocabulary_header_keeps_printable_ascii_up_to_1024_bytes() {
+    let terms = |values: &[&str]| config_keyterms(&values.iter().map(|v| v.to_string()).collect::<Vec<_>>());
+    assert_eq!(terms(&[]), None);
+    // A comma separates terms on the wire, so one inside a term becomes a space.
+    assert_eq!(terms(&["ECG,  monitor"]).as_deref(), Some("ECG monitor"));
+    assert_eq!(terms(&["  台大醫院  "]).as_deref(), None, "only Chinese leaves nothing");
+    // Repeats go, but only in the case the service itself would not have matched.
+    assert_eq!(terms(&["ECG", "ecg", "ECG"]).as_deref(), Some("ECG,ecg"));
+    // The limit is the whole header, separator included: a term that fills it to 1024 bytes
+    // is kept, and the next one that would pass 1024 is not.
+    let fills = "a".repeat(1022);
+    assert_eq!(
+        terms(&[fills.as_str(), "b"]).as_deref(),
+        Some(format!("{fills},b").as_str())
+    );
+    let long = "a".repeat(1023);
+    assert_eq!(terms(&[long.as_str(), "b"]).as_deref(), Some(long.as_str()));
+    assert_eq!(
+        terms(&["🧪", "MCP"]).as_deref(),
+        Some("MCP"),
+        "a term with nothing left is skipped, not counted against the limit"
+    );
+}
+
+#[test]
+fn the_peer_sees_the_vocabulary_as_one_header() {
+    let terms = vec!["台大醫院".into(), "ECG,  monitor".into(), "ECG".into()];
+    let peer = spawn_peer_terms(&terms, |socket, log| {
+        let ended = next(socket, log);
+        assert!(ended == "eof" || ended == "close", "{ended}");
+    });
+    // What arrives is the point, and the upgrade callback checks it; this lets the socket go.
+    drop(connect_terms(&peer.url, id(7), &terms).unwrap());
+    peer.thread.join().unwrap();
 }
 
 #[test]
@@ -404,6 +454,7 @@ fn refused_upgrade_reports_the_status_and_cancel_stops_before_dialing() {
             url: &url,
             bearer: "x",
             user_agent: AGENT,
+            keyterms: &[],
         },
         Instant::now() + SECOND,
         &|| true,
@@ -415,6 +466,7 @@ fn refused_upgrade_reports_the_status_and_cancel_stops_before_dialing() {
             url: &url,
             bearer: "x",
             user_agent: AGENT,
+            keyterms: &[],
         },
         Instant::now(),
         &|| false,

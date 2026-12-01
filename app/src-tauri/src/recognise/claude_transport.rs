@@ -1,4 +1,6 @@
-//! Rust port of Claudio's cloud helper connection (`helper/claudio-voice.ts` at `e89fde0`).
+//! Rust port of the `voice_stream` connection. It began as Claudio's cloud helper
+//! (`helper/claudio-voice.ts` at `e89fde0`) and its request now follows the same module inside
+//! Claude Code 2.1.332, which is the client whose login this app is given.
 //!
 //! The original runs a Node child process: Swift writes framed PCM and control messages to its
 //! stdin, the helper owns the `voice_stream` WebSocket and writes JSON events to stdout. Here the
@@ -41,28 +43,14 @@ use tungstenite::{
     Error as WsError, Message, WebSocket,
 };
 
-/// The endpoint the fixed Claudio helper dials. Not a documented or supported public API.
-pub(super) const VOICE_STREAM_URL: &str = "wss://claude.ai/api/ws/speech_to_text/voice_stream";
-
-/// Claudio's first fourteen "Anthropic global" keyterms, which it sends before its author's own
-/// project vocabulary. Tingzi sends the user's own vocabulary in place of that personal list.
-pub(super) const GLOBAL_KEYTERMS: [&str; 14] = [
-    "MCP",
-    "symlink",
-    "grep",
-    "regex",
-    "localhost",
-    "codebase",
-    "TypeScript",
-    "JSON",
-    "OAuth",
-    "webhook",
-    "gRPC",
-    "dotfiles",
-    "subagent",
-    "worktree",
-];
-/// `GLOBAL_KEYTERMS.slice(0, 50)` in the original.
+/// The endpoint Claude Code 2.1.332 dials: the path below `BASE_API_URL`. Not a documented or
+/// supported public API. Claudio's helper used the same path on `claude.ai`, which is the host a
+/// signed-in browser of claude.ai uses; the CLI login this app reads goes to this one.
+pub(super) const VOICE_STREAM_URL: &str = "wss://api.anthropic.com/api/ws/speech_to_text/voice_stream";
+/// `N = 1024` in Claude Code's voice module: the most the joined `x-config-keyterms` value holds.
+const KEYTERMS_LIMIT: usize = 1024;
+/// The service's own count of terms it will look at, which the original helper read from its
+/// `GLOBAL_KEYTERMS.slice(0, 50)`. Tingzi has no built-in vocabulary, so all of it is the user's.
 pub(super) const MAX_KEYTERMS: usize = 50;
 
 // Bounds of this port, not of the original helper (Node's queue is unbounded).
@@ -75,37 +63,57 @@ const WRITE_LIMIT: Duration = Duration::from_secs(2);
 /// After completion, how long to wait for the peer's Close before releasing the socket.
 const CLOSE_WAIT: Duration = Duration::from_millis(450);
 
-/// Query parameters of `buildURL()` in the original helper, in the same order.
-/// An empty language keeps the helper's hard-coded `en`.
-pub(super) fn voice_stream_url(base: &str, language: &str, keyterms: &[String]) -> Option<String> {
+/// Query parameters of Claude Code's `Mpr()`, in the same order. An empty language is the
+/// client's own default of `en`. Vocabulary does not belong here: it travels as a header.
+pub(super) fn voice_stream_url(base: &str, language: &str) -> Option<String> {
     let mut url = url::Url::parse(base).ok()?;
     if !matches!(url.scheme(), "wss" | "ws") || url.host_str().is_none() {
         return None;
     }
-    {
-        let mut query = url.query_pairs_mut();
-        query
-            .append_pair("encoding", "linear16")
-            .append_pair("sample_rate", "16000")
-            .append_pair("channels", "1")
-            .append_pair("endpointing_ms", "300")
-            .append_pair("utterance_end_ms", "1000")
-            .append_pair(
-                "language",
-                if language.is_empty() { "en" } else { language },
-            )
-            .append_pair("use_conversation_engine", "true")
-            .append_pair("stt_provider", "deepgram-nova3");
-        let terms = GLOBAL_KEYTERMS
-            .iter()
-            .copied()
-            .chain(keyterms.iter().map(String::as_str))
-            .take(MAX_KEYTERMS);
-        for term in terms {
-            query.append_pair("keyterms", term);
-        }
-    }
+    let mut query = url.query_pairs_mut();
+    query
+        .append_pair("encoding", "linear16")
+        .append_pair("sample_rate", "16000")
+        .append_pair("channels", "1")
+        .append_pair("endpointing_ms", "300")
+        .append_pair("utterance_end_ms", "1000")
+        .append_pair(
+            "language",
+            if language.is_empty() { "en" } else { language },
+        )
+        .append_pair("use_conversation_engine", "true");
+    drop(query);
     Some(url.into())
+}
+
+/// The `x-config-keyterms` value, cleaned the way Claude Code's `H()` cleans it: a comma becomes a
+/// space, everything outside printable ASCII goes, runs of spaces collapse, the term is trimmed,
+/// repeats are dropped, and a term that would push the joined list past 1024 bytes is not sent.
+///
+/// Terms written in Chinese lose every character to that filter and disappear, so a vocabulary of
+/// only Chinese words sends no header at all. Whether the service would have used them is not
+/// known; this is what Claude Code itself sends. `None` when nothing is left, and then no header.
+pub(super) fn config_keyterms(terms: &[String]) -> Option<String> {
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = 0;
+    for term in terms {
+        let cleaned: String = term
+            .chars()
+            .map(|ch| if ch == ',' { ' ' } else { ch })
+            .filter(|ch| (' '..='~').contains(ch))
+            .collect();
+        let term = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if term.is_empty() || kept.contains(&term) {
+            continue;
+        }
+        let joined = term.len() + usize::from(!kept.is_empty());
+        if used + joined > KEYTERMS_LIMIT {
+            break;
+        }
+        used += joined;
+        kept.push(term);
+    }
+    (!kept.is_empty()).then(|| kept.join(","))
 }
 
 /// What one connection needs. The bearer is borrowed for the upgrade request only.
@@ -113,6 +121,7 @@ pub(super) struct Dial<'a> {
     pub url: &'a str,
     pub bearer: &'a str,
     pub user_agent: &'a str,
+    pub keyterms: &'a [String],
 }
 
 /// Why the upgrade failed. The Gate only sees `Failure::Transport`; the provider maps a
@@ -233,6 +242,18 @@ pub(super) fn dial(
     bearer.set_sensitive(true);
     headers.insert(header::AUTHORIZATION, bearer);
     headers.insert("x-app", HeaderValue::from_static("cli"));
+    // Claude Code picks this from CLAUDE_CODE_ENTRYPOINT and answers claude_code_cli for the
+    // command line it was launched from, which is the client whose login the bearer comes from.
+    headers.insert(
+        "anthropic-client-platform",
+        HeaderValue::from_static("claude_code_cli"),
+    );
+    if let Some(terms) = config_keyterms(dial.keyterms) {
+        let mut value = HeaderValue::from_str(&terms).map_err(|_| DialError::Protocol)?;
+        // The user's own vocabulary; it stays out of anything the app writes down.
+        value.set_sensitive(true);
+        headers.insert("x-config-keyterms", value);
+    }
     headers.insert(
         header::USER_AGENT,
         HeaderValue::from_str(dial.user_agent).map_err(|_| DialError::Protocol)?,

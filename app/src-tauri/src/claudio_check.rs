@@ -2,18 +2,19 @@
 //! service: `--claudio-check typing [label]` types a fixed run of dictation updates into the field
 //! that has the focus and reads the field back after each one; `--claudio-check keys [key] [mode]
 //! [seconds]` watches the physical trigger key and reports what the trigger would do, backspacing
-//! and restoring the held Space as a recording that typed nothing would.
+//! and restoring the held Space as a recording that typed nothing would; `--claudio-check login`
+//! reports which Claude Code sign-in this computer would offer without connecting anywhere.
 //!
-//! Both use the same code the app uses (`live_diff`, `claudio_trigger`, `sys`), with no recording
-//! and no network. Results go to the console when it is redirected, and to a text file in the
-//! app's data folder whose path is printed at the end.
+//! Every check uses the same code the app uses (`live_diff`, `claudio_trigger`, `sys`, `auth`), with
+//! no recording and no network. Results go to the console when it is redirected, and to a text file
+//! in the app's data folder whose path is printed at the end.
 
 use crate::claudio_trigger::{Action, Armed, Key, Mode, Trigger, DEFAULT_DELAY_MS};
 use crate::deliver::{Desk, Desktop, Spot};
 use crate::live_diff::{self, Keys, Shown, Typist};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 struct Report {
     lines: Vec<String>,
@@ -43,11 +44,24 @@ pub fn run(arguments: &[String]) -> i32 {
     match arguments.first().map(String::as_str) {
         Some("typing") => typing(arguments.get(1).map(String::as_str).unwrap_or(""), arguments.get(2).map(String::as_str)),
         Some("keys") => keys(&arguments[1..]),
+        Some("login") => login(),
         _ => {
-            println!("用法：--claudio-check typing [說明] [只打進這個程式，例如 notepad.exe] | --claudio-check keys [space|right_option|right_command|caps_lock|f13|f14|f15] [hold|toggle] [秒數]");
+            println!("用法：--claudio-check typing [說明] [只打進這個程式，例如 notepad.exe] | --claudio-check keys [space|right_option|right_command|caps_lock|f13|f14|f15] [hold|toggle] [秒數] | --claudio-check login");
             2
         }
     }
+}
+
+/// Reads the Claude Code sign-in this computer would use and says what came of it: which source
+/// answered and how long the sign-in is good for. It names no token, no account and no folder, and
+/// it neither records nor connects, so it can run wherever the app is installed.
+fn login() -> i32 {
+    let mut report = Report { lines: Vec::new() };
+    report.say(format!("聽字 {} Claude 登入檢查", env!("CARGO_PKG_VERSION")));
+    report.say(crate::recognise::auth::checked(SystemTime::now()));
+    report.say("聽字在每次錄音前重新讀取一次，不會寫入、更新或刪除這個登入，也不會把它存到別處。");
+    report.save("claudio-check-login.txt");
+    0
 }
 
 /// The keyboard of the field the check started in, as the app's live typing drives it.

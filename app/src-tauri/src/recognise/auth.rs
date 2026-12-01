@@ -3,12 +3,15 @@
 //! Claudio decides, at the start of every recording, whether it may open a connection:
 //! it asks for the current sign-in, refuses to go on without one, treats a passed expiry
 //! as "sign in again", never renews the sign-in itself, and keeps nothing on disk. Those
-//! decisions live here. Where the sign-in comes from does not: that is a [`Source`], and
-//! the installed app registers none. This module never reads another program's stored
-//! login, and nothing here opens a connection.
+//! decisions live here, and the sign-in comes from Claude Code's own login on this machine:
+//! a token the user handed over in `CLAUDE_CODE_OAUTH_TOKEN`, or the file Claude Code keeps
+//! under its settings directory. This app reads that login, never writes or renews it, and
+//! sends it only as the bearer of one voice connection — never into a setting, a log, a
+//! problem report or a file of its own. Whether the installed app may use it at all is still
+//! gated in `recognise::claude::registered`; see issue #98 for the choice that opens it.
 #![allow(
     dead_code,
-    reason = "No authorized sign-in source is registered for the installed app."
+    reason = "The sign-in is asked for only while a Claude round runs."
 )]
 
 use std::{
@@ -20,10 +23,10 @@ use std::{
 /// logged and passed to the status display as is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AuthProblem {
-    /// No authorized sign-in source exists for this app. Not a user error.
-    NoSource,
     /// The source could not be read (Claudio: the store lookup failed).
     Unreadable,
+    /// No sign-in is stored on this computer; the user has to sign in first.
+    SignedOut,
     /// The source answered, but not with a usable sign-in (Claudio: parse failed, or no token).
     Malformed,
     /// The sign-in has passed its expiry and the source could not supply a newer one.
@@ -35,16 +38,16 @@ pub(crate) enum AuthProblem {
 impl AuthProblem {
     /// Claudio shows its key icon for these and its warning icon for the rest.
     pub(crate) fn needs_login(self) -> bool {
-        matches!(self, Self::Expired | Self::Rejected)
+        matches!(self, Self::SignedOut | Self::Expired | Self::Rejected)
     }
 
     pub(crate) fn message(self) -> &'static str {
         match self {
-            Self::NoSource => super::adapter::PRODUCT_UNAVAILABLE,
-            Self::Unreadable => "讀不到 Claude 的登入狀態，請稍後再試。",
-            Self::Malformed => "Claude 的登入狀態無法使用，請重新登入 Claude。",
-            Self::Expired => "Claude 的登入已過期，請重新登入 Claude 後再試。",
-            Self::Rejected => "Claude 不接受目前的登入，請重新登入 Claude 後再試。",
+            Self::Unreadable => "讀不到 Claude Code 的登入狀態，請稍後再試。",
+            Self::SignedOut => "這台電腦還沒有 Claude Code 的登入，請先登入 Claude Code 後再試。",
+            Self::Malformed => "Claude Code 的登入狀態無法使用，請重新登入 Claude Code。",
+            Self::Expired => "Claude Code 的登入已過期，請重新登入後再試。",
+            Self::Rejected => "Claude 不接受目前的登入，請重新登入 Claude Code 後再試。",
         }
     }
 }
@@ -151,33 +154,66 @@ pub(super) trait Source: Sync {
     }
 }
 
-/// The sign-in source of the installed app.
-fn registered() -> Option<&'static dyn Source> {
-    // None until a supported way for an independent app to sign in to this service exists.
-    // The stored login of Claude Code or of any other program is not such a source.
-    //
-    // A source would read its platform's secret store (on macOS the keychain, on Windows the
-    // credential manager — the two hold the login under different names) and hand the bytes to
-    // `SignIn::from_oauth_json`. That read is the external condition this module stops short of:
-    // the parsing and the per-round rules above are in place and tested, but no store is read
-    // and no login is sent anywhere. See issue #98 for the access condition that gates it.
-    None
+/// Claude Code's own login, read anew for every round the way Claudio reads its store.
+///
+/// Two sources, in the order Claude Code itself prefers them: a token the user exported as
+/// `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, valid for a year and stated to belong to
+/// the subscription), then the file Claude Code writes under its settings directory. The file
+/// holds the logins of every connector as well; only the `claudeAiOauth` object is looked at.
+/// Nothing read here is kept: the round hands the bearer to the connection and lets go of it.
+/// `pub(super)` only so the provider can name the value below; reading it goes through [`Source`].
+pub(super) struct ClaudeCode;
+
+/// The sign-in behind the two sources, decided without touching the machine so the rules stay
+/// testable: `token` is the exported one, `store` what reading Claude Code's file produced —
+/// `Ok(None)` means no file, so no sign-in on this computer, and `Err` a file that could not be read.
+fn from_host(
+    token: Option<String>,
+    store: std::io::Result<Option<Vec<u8>>>,
+) -> Result<SignIn, AuthProblem> {
+    let token = token.filter(|value| !value.trim().is_empty());
+    if let Some(token) = token {
+        let bearer = Bearer::new(token).ok_or(AuthProblem::Malformed)?;
+        return Ok(SignIn::new(bearer, None));
+    }
+    let store = store.map_err(|_| AuthProblem::Unreadable)?.ok_or(AuthProblem::SignedOut)?;
+    let raw = std::str::from_utf8(&store).map_err(|_| AuthProblem::Malformed)?;
+    SignIn::from_oauth_json(raw)
 }
 
-/// Whether a round may start, asked before the microphone opens. Reads the source the
-/// way a round would, then lets go of the sign-in.
-pub(crate) fn problem() -> Option<AuthProblem> {
-    admit(registered(), SystemTime::now()).err()
+/// The token the user handed over for Claude Code, when one is exported. A blank export is no
+/// export, which is also how [`from_host`] treats the value it is handed.
+fn exported_token() -> Option<String> {
+    std::env::var("CLAUDE_CODE_OAUTH_TOKEN")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
+impl Source for ClaudeCode {
+    fn current(&self) -> Result<SignIn, AuthProblem> {
+        from_host(exported_token(), crate::sys::claude_code_login())
+    }
+}
+
+/// The sign-in source the installed app's provider runs on. Whether a round may *use* it at all is
+/// the user's choice on the settings page, applied in `recognise::claude::registered` and off until
+/// that switch exists (issue #98); this module only knows how to read a sign-in.
+pub(super) static CLAUDE_CODE: ClaudeCode = ClaudeCode;
+
+/// Whether the sign-in lets a round start, asked before the microphone opens. Reads the source the
+/// way a round would, then lets go of the sign-in. The source is a parameter so a test can examine
+/// a round that has no sign-in without reading this computer's.
+pub(super) fn problem_from(source: &dyn Source) -> Option<AuthProblem> {
+    admit(source, SystemTime::now()).err()
 }
 
 /// The sign-in for one round. Called once per round on the thread that opens the
 /// connection, so a sign-in renewed since the previous round is picked up.
-pub(super) fn for_round() -> Result<Bearer, AuthProblem> {
-    admit(registered(), SystemTime::now())
+pub(super) fn round_from(source: &dyn Source) -> Result<Bearer, AuthProblem> {
+    admit(source, SystemTime::now())
 }
 
-fn admit(source: Option<&dyn Source>, now: SystemTime) -> Result<Bearer, AuthProblem> {
-    let source = source.ok_or(AuthProblem::NoSource)?;
+fn admit(source: &dyn Source, now: SystemTime) -> Result<Bearer, AuthProblem> {
     let mut sign_in = source.current()?;
     if sign_in.expired(now) {
         sign_in = source.renew(sign_in)?;
@@ -192,6 +228,34 @@ fn admit(source: Option<&dyn Source>, now: SystemTime) -> Result<Bearer, AuthPro
 /// Other statuses stay transport failures.
 pub(super) fn refused(http_status: u16) -> Option<AuthProblem> {
     matches!(http_status, 401 | 403).then_some(AuthProblem::Rejected)
+}
+
+/// One line for `--claudio-check login` on this computer: which source answers, and whether the
+/// sign-in it gives is usable now. Every round reads the source again, so the line is a snapshot.
+pub(crate) fn checked(now: SystemTime) -> String {
+    let origin = match exported_token() {
+        Some(_) => "導出的 CLAUDE_CODE_OAUTH_TOKEN 權杖",
+        None => "Claude Code 存下的登入檔",
+    };
+    describe(origin, CLAUDE_CODE.current(), now)
+}
+
+/// The same line written from what a source answered, kept apart from [`checked`] so the wording is
+/// testable without reading a machine. It carries no value, no account and no file path: the check
+/// saves its output to a file the user may attach to a problem report.
+fn describe(origin: &str, sign_in: Result<SignIn, AuthProblem>, now: SystemTime) -> String {
+    let sign_in = match sign_in {
+        Ok(sign_in) => sign_in,
+        Err(problem) => return format!("{origin}：{}", problem.message()),
+    };
+    let stated = match sign_in.expires {
+        None => "沒有寫到期時間，可以使用".to_string(),
+        Some(at) => match at.duration_since(now) {
+            Ok(left) => format!("還有 {} 分鐘到期", left.as_secs() / 60),
+            Err(passed) => format!("已過期 {} 分鐘", passed.duration().as_secs() / 60),
+        },
+    };
+    format!("{origin}：{stated}。")
 }
 
 #[cfg(test)]
@@ -242,18 +306,61 @@ mod tests {
     }
 
     fn outcome(source: &Fixture) -> Result<String, AuthProblem> {
-        admit(Some(source), now()).map(|bearer| bearer.expose().to_string())
+        admit(source, now()).map(|bearer| bearer.expose().to_string())
+    }
+
+    fn host(token: Option<&str>, store: std::io::Result<Option<&str>>) -> Result<String, AuthProblem> {
+        let store = store.map(|bytes| bytes.map(str::as_bytes).map(<[u8]>::to_vec));
+        from_host(token.map(str::to_string), store).map(|sign_in| sign_in.bearer.expose().to_string())
     }
 
     #[test]
-    fn the_installed_app_has_no_sign_in_source() {
-        assert_eq!(problem(), Some(AuthProblem::NoSource));
-        assert_eq!(for_round().err(), Some(AuthProblem::NoSource));
+    fn an_exported_token_is_used_before_the_stored_sign_in() {
+        let stored = r#"{"claudeAiOauth":{"accessToken":"made-up-stored"}}"#;
+        assert_eq!(host(Some("made-up-exported"), Ok(Some(stored))).as_deref(), Ok("made-up-exported"));
+        // A blank export is no export; the stored sign-in is read instead.
+        assert_eq!(host(Some("   "), Ok(Some(stored))).as_deref(), Ok("made-up-stored"));
+        // An export that cannot be a header value is a fault, not a reason to try the file.
+        assert_eq!(host(Some("two\nlines"), Ok(Some(stored))), Err(AuthProblem::Malformed));
+    }
+
+    #[test]
+    fn the_stored_sign_in_is_parsed_with_the_oauth_rules() {
+        let fresh = r#"{"claudeAiOauth":{"accessToken":"made-up-stored","expiresAt":1800000060000}}"#;
+        assert_eq!(host(None, Ok(Some(fresh))).as_deref(), Ok("made-up-stored"));
+        for bad in ["not json", "{}", r#"{"claudeAiOauth":{"accessToken":""}}"#] {
+            assert_eq!(host(None, Ok(Some(bad))), Err(AuthProblem::Malformed), "{bad}");
+        }
+        let bytes = vec![0xff, 0xfe];
         assert_eq!(
-            AuthProblem::NoSource.message(),
-            super::super::adapter::PRODUCT_UNAVAILABLE
+            from_host(None, Ok(Some(bytes))).unwrap_err(),
+            AuthProblem::Malformed
         );
-        assert!(!AuthProblem::NoSource.needs_login());
+    }
+
+    #[test]
+    fn no_sign_in_at_all_says_so_rather_than_blaming_the_disk() {
+        assert_eq!(host(None, Ok(None)), Err(AuthProblem::SignedOut));
+        assert_eq!(host(None, Err(std::io::Error::other("made up"))), Err(AuthProblem::Unreadable));
+        assert!(AuthProblem::SignedOut.needs_login());
+        assert!(!AuthProblem::Unreadable.needs_login());
+    }
+
+    #[test]
+    fn the_login_check_names_the_source_and_the_time_left_never_the_value() {
+        let bearer = Bearer::new("made-up-value".into()).unwrap();
+        let soon = SignIn::new(bearer, Some(now() + Duration::from_secs(120)));
+        let line = describe("Claude Code 存下的登入檔", Ok(soon), now());
+        assert!(line.starts_with("Claude Code 存下的登入檔：還有 2 分鐘到期"), "{line}");
+        assert!(!line.contains("made-up-value"), "{line}");
+        let older = SignIn::new(Bearer::new("made-up-value".into()).unwrap(), Some(now() - Duration::from_secs(120)));
+        assert!(describe("來源", Ok(older), now()).contains("已過期 2 分鐘"));
+        let unstated = SignIn::new(Bearer::new("made-up-value".into()).unwrap(), None);
+        assert!(describe("來源", Ok(unstated), now()).contains("沒有寫到期時間"));
+        assert_eq!(
+            describe("來源", Err(AuthProblem::SignedOut), now()),
+            format!("來源：{}", AuthProblem::SignedOut.message())
+        );
     }
 
     #[test]
@@ -365,15 +472,19 @@ mod tests {
     #[test]
     fn messages_never_name_a_command_or_carry_account_data() {
         for problem in [
-            AuthProblem::NoSource,
             AuthProblem::Unreadable,
+            AuthProblem::SignedOut,
             AuthProblem::Malformed,
             AuthProblem::Expired,
             AuthProblem::Rejected,
         ] {
             let text = problem.message();
-            assert!(!text.is_empty() && text.ends_with('。') && !text.contains("claude auth"));
-            assert_eq!(problem.needs_login(), text.contains("重新登入") && problem != AuthProblem::Malformed);
+            assert!(!text.is_empty() && text.ends_with('。') && text.contains("Claude"));
+            assert!(!text.contains("claude auth"));
+            let asks_to_sign_in = text.contains("請先登入") || text.contains("請重新登入");
+            // A store this app cannot parse hints at re-logging in but stays a fault: the user's
+            // own Claude Code may be perfectly signed in, and the round has nothing to show for it.
+            assert_eq!(problem.needs_login(), asks_to_sign_in && problem != AuthProblem::Malformed);
         }
     }
 }

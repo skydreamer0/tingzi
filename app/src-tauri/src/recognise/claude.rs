@@ -74,17 +74,26 @@ trait Approved: Sync {
 }
 
 fn registered() -> Option<&'static dyn Approved> {
-    // No supported, authorized service contract for the installed desktop is registered.
-    // A Lab-only fixture, Claude Code login, or user-configured API is not a provider.
-    // `VoiceStream` below is the complete port of Claudio's cloud helper; registering it is
-    // `Some(&VOICE_STREAM)` once an access condition for this app exists (issue #98).
+    // The port below is complete and runs on Claude Code's own login (`auth::CLAUDE_CODE`), which
+    // the user has accepted as the access condition for this app (issue #98). Registering it is
+    // `Some(&VOICE_STREAM)` once the settings page carries the opt-in it must respect (issue #98),
+    // so no install talks to the service before its user turns the feature on.
     None
 }
 
 /// Claudio's cloud helper (`helper/claudio-voice.ts` at `e89fde0`) as a provider: the sign-in
 /// comes from `auth` once per round, the connection and its timers from `claude_transport`.
-struct VoiceStream;
-static VOICE_STREAM: VoiceStream = VoiceStream;
+///
+/// The sign-in source is a field so a test can run a round that has no sign-in on purpose. The
+/// installed app runs on Claude Code's login, and no unit test reading it could prove anything
+/// about the rules while putting the machine's own credentials on a wire.
+#[derive(Clone, Copy)]
+struct VoiceStream {
+    sign_in: &'static dyn auth::Source,
+}
+static VOICE_STREAM: VoiceStream = VoiceStream {
+    sign_in: &auth::CLAUDE_CODE,
+};
 
 /// The service's answer to the last upgrade when it refused the sign-in, shown in place of the
 /// generic connection error (Claudio: the key icon). Taken once by the round that reports it.
@@ -106,17 +115,18 @@ fn user_agent() -> String {
 impl Approved for VoiceStream {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            // Claudio always sends `en`. Tingzi's settings also offer zh-TW; whether the service
-            // honours it is part of the real-service acceptance, not something verified here.
+            // Claude Code always sends a language; Tingzi's settings offer zh-TW as well as en.
+            // Whether the service honours zh-TW, and whether it uses the vocabulary hints at all,
+            // is part of the real-service acceptance, not something verified here.
             languages: &["en", "zh-TW"],
             auto_language: false,
-            max_keyterms: claude_transport::MAX_KEYTERMS - claude_transport::GLOBAL_KEYTERMS.len(),
+            max_keyterms: claude_transport::MAX_KEYTERMS,
             max_keyterm_bytes: 2048,
         }
     }
 
     fn readiness(&self) -> Result<(), &'static str> {
-        auth::problem().map_or(Ok(()), |problem| Err(problem.message()))
+        auth::problem_from(self.sign_in).map_or(Ok(()), |problem| Err(problem.message()))
     }
 
     fn open(
@@ -126,18 +136,16 @@ impl Approved for VoiceStream {
         cancel: RoundControl,
         opening: OpenSignal,
     ) -> Result<Box<dyn Transport + Send>, Failure> {
-        let bearer = auth::for_round().map_err(|_| Failure::Transport)?;
-        let url = claude_transport::voice_stream_url(
-            claude_transport::VOICE_STREAM_URL,
-            &options.language,
-            &options.keyterms,
-        )
-        .ok_or(Failure::Protocol)?;
+        let bearer = auth::round_from(self.sign_in).map_err(|_| Failure::Transport)?;
+        let url =
+            claude_transport::voice_stream_url(claude_transport::VOICE_STREAM_URL, &options.language)
+                .ok_or(Failure::Protocol)?;
         let agent = user_agent();
         let dial = Dial {
             url: &url,
             bearer: bearer.expose(),
             user_agent: &agent,
+            keyterms: &options.keyterms,
         };
         let stopped = || opening.cancelled() || cancel.cancelled();
         match claude_transport::dial(run, &dial, opening.deadline(), &stopped) {
@@ -313,6 +321,15 @@ mod tests {
         assert_eq!(prepare(&choices).err(), Some(PRODUCT_UNAVAILABLE));
     }
 
+    /// A sign-in source with nothing to give, so no round it admits can reach the network.
+    struct SignedOut;
+    impl auth::Source for SignedOut {
+        fn current(&self) -> Result<auth::SignIn, AuthProblem> {
+            Err(AuthProblem::SignedOut)
+        }
+    }
+    static SIGNED_OUT: SignedOut = SignedOut;
+
     #[test]
     fn the_ported_helper_needs_a_sign_in_before_any_connection() {
         let options = ClaudeDictation {
@@ -320,9 +337,9 @@ mod tests {
             keyterms: vec!["台大醫院".into()],
             ..ClaudeDictation::default()
         };
-        let service: &dyn Approved = &VOICE_STREAM;
+        let service = VoiceStream { sign_in: &SIGNED_OUT };
         assert!(service.capabilities().accept(&options).is_ok());
-        assert_eq!(service.readiness(), Err(PRODUCT_UNAVAILABLE));
+        assert_eq!(service.readiness(), Err(AuthProblem::SignedOut.message()));
         let deadline = Instant::now() + Duration::from_secs(1);
         let slot = Arc::new(OpenSlot::default());
         let mut wire = Opening::start(
@@ -330,7 +347,7 @@ mod tests {
             deadline,
             || {},
             move |signal| {
-                VOICE_STREAM.open(
+                service.open(
                     NonZeroU64::new(1).unwrap(),
                     &options,
                     RoundControl::default(),
@@ -346,6 +363,15 @@ mod tests {
         assert_eq!(answer, Err(Failure::Transport));
         assert!(take_refusal().is_none());
         assert!(user_agent().starts_with("tingzi/"));
+    }
+
+    #[test]
+    fn the_provider_awaiting_the_opt_in_advertises_the_claude_code_limits() {
+        // The provider that will be registered once the settings page carries the switch (#98):
+        // vocabulary count is its own, with no built-in words taking part of it.
+        let support = VOICE_STREAM.capabilities();
+        assert_eq!(support.max_keyterms, claude_transport::MAX_KEYTERMS);
+        assert_eq!(support.languages, &["en", "zh-TW"]);
     }
 
     #[test]

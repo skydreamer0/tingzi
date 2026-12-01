@@ -25,7 +25,7 @@
 
 | 擴充點 | Provider 必須履行的契約 |
 | --- | --- |
-| 登錄與選項 | [`claude.rs`](../../app/src-tauri/src/recognise/claude.rs) 的 `registered()` 目前為空。取得適用於聽字的介面及授權契約後，由正式程式登錄實作 `Approved` 的 Provider。既存 CLI 登入、本機測試工具、已儲存的引擎選項都不能充作登錄。 `readiness()` 只做本機資格檢查；`Capabilities` 分開宣告支援的語言、自動辨識與詞彙數量／UTF-8 位元組上限。不接受的選項在錄音前報錯，不暗中改語言或送出詞彙。 |
+| 登錄與選項 | [`claude.rs`](../../app/src-tauri/src/recognise/claude.rs) 的 `registered()` 目前為空，登錄條件改為設定頁的選用開關：維護者 2026-12-01 接受讀取 Claude Code 登入狀態的使用條件風險，開關預設關閉，開啟後才回傳 `VoiceStream`。本機測試工具與已儲存的引擎選項仍不能充作登錄。`readiness()` 只做本機資格檢查；`Capabilities` 分開宣告支援的語言、自動辨識與詞彙數量／UTF-8 位元組上限。不接受的選項在錄音前報錯，不暗中改語言或送出詞彙。 |
 | 音訊與期限 | [`native_coordinator.rs`](../../app/src-tauri/src/recognise/native_coordinator.rs) 把 [CPAL 串流擁有者](../../app/src-tauri/src/audio/b2/native.rs) 接上 Coordinator；[`source.rs`](../../app/src-tauri/src/audio/b2/source.rs) 的原生佇列約 250 ms，[Gate](../../app/src-tauri/src/recognise/session.rs) 的 Ready 前 PCM 上限 1 秒。Provider 的 `start_round` 不等待連線，原生執行緒持續清空佇列；`Approved::open` 在單一背景名額完成 DNS、認證與握手，並把可移交的傳輸交給該輪。未 Ready 的 PCM 仍只進原有 Gate，不因增加握手工作而加大緩衝。Provider 必須讓 DNS／認證／握手與後續寫入遵守取消及同一絕對期限；取消或逾時不等待執行緒 join，未移交的連線一定釋放。若 Provider 違約卡住，名額保留並拒絕再開，不會累積執行緒；Rust 無法強制終止任意阻塞 I/O，實際 Provider 必須在登錄前證明這些期限。現有候選開始至 Ready 最多 2 秒，停錄後等原生尾段最多 2 秒，停錄至同輪定稿最多 10 秒。空收音、溢位或裝置中斷不能當成正常結尾。 |
 | 事件與關閉 | [`Transport`](../../app/src-tauri/src/recognise/adapter.rs) 負責把服務事件轉成 `Ready`、`Interim`、由 1 起算的 `Segment`、整輪 `Final`、`Completed` 或 `Error`；使用經核對的服務工作階段與本機錄音編號配對，不拿任何到達的事件套用到當前輪次。`poll()` 的 `Pending` 表示暫無可讀資料，`Ready(None)` 表示沒有應用層事件；正常定稿前的斷線、EOF 或對端 Close 應回報傳輸失敗。尾段送完才可 `end_audio`。只有同輪 `Final` 加明確 `Completed` 能交付一次；空白定稿不交付，逾時、錯輪、EOF 或 WebSocket Close 均不能替代。正常關閉交握在交付後獨立完成，不能拖住結果或再交付。 |
 
@@ -72,11 +72,13 @@
 | 錄音在連上服務前就放開，仍送出定稿要求。 | 沿用共用核心：連上前放開就取消這一輪，不交付文字。 |
 | Windows 無對應。 | 打字用 `SendInput` 的 Unicode 按鍵，不經剪貼簿與輸入法；退格一次刪一個使用者看到的字。和 Claudio 一次送一批不同，Windows 每次只送一個字或一個退格，等欄位的內容變了（讀不到內容的欄位則等程式的訊息佇列再加幾毫秒）才送下一個：實機在 Windows 11 記事本整批送出時，程式來不及收的字都變成最後一個字（「 hello wrld」變成十個 d）。表情符號等基本平面以外的字，兩個 UTF-16 單位一起送。另外，Windows 的輸入法在中文模式下仍會攔下這種按鍵（實機上微軟注音在 Edge 把「。」移到英文前面），所以打字期間先把該欄位的輸入法切成直接輸入，打完再切回原來的狀態。macOS 的按鍵事件不經過輸入法，不需要這一步。表情符號與組合字元在各種欄位的退格行為需要實機驗收。 |
 
-Claudio README 宣告 MIT 是程式碼授權，不是服務授權。[Claude Code 語音文件](https://code.claude.com/docs/en/voice-dictation) 描述的是原生客戶端；[作者提交的 cookbook 建議](https://github.com/anthropics/claude-cookbooks/issues/653) 尚不是受支援的接入契約。**真實服務驗收：未執行。** 未以 Claude 訂閱憑證開啟連線或送音訊；需先確認合法認證方式及可供第三方使用的音訊上行、暫定稿和整輪完成事件，才用固定非敏感音檔驗證，然後補平台實機和跨 App 驗收。
+Claudio README 宣告 MIT 是程式碼授權，不是服務授權。[Claude Code 語音文件](https://code.claude.com/docs/en/voice-dictation) 描述的是原生客戶端；[作者提交的 cookbook 建議](https://github.com/anthropics/claude-cookbooks/issues/653) 尚不是受支援的接入契約。維護者 2026-12-01 決定接受讀取 Claude Code 登入狀態在使用條件上的風險，維持非官方標示並預設關閉。
+
+**真實服務驗收：未執行。** 尚未以 Claude 訂閱憑證開啟連線或送音訊；登入來源與協定已按 2.1.332 修正，下一步才用固定非敏感音檔依序驗證握手、音訊上行、暫定稿與同一輪定稿，然後補平台實機和跨 App 驗收。
 
 ### 認證逐項對照
 
-基準同上。右欄的函式都在 [`auth.rs`](../../app/src-tauri/src/recognise/auth.rs)。
+基準同上，登入檔的欄位另依本機 Claude Code 2.1.332 實際寫出的 `.credentials.json` 核對。右欄的函式都在 [`auth.rs`](../../app/src-tauri/src/recognise/auth.rs)。
 
 | Claudio 固定版 | 聽字 Rust | 狀態 |
 | --- | --- | --- |
@@ -88,22 +90,22 @@ Claudio README 宣告 MIT 是程式碼授權，不是服務授權。[Claude Code
 | 讀取失敗或內容無法解析時顯示警告圖示，不連線。 | `AuthProblem::Unreadable`、`Malformed`，`needs_login()` 為假。 | 已移植 |
 | 連線階段的致命錯誤同樣顯示鑰匙圖示。 | `refused()` 只把握手的 401、403 轉成 `Rejected`；其他狀態維持傳輸失敗。 | 已移植（範圍收窄到登入被拒） |
 | 權杖放在連線的授權標頭，不寫入磁碟，不寫入日誌。 | `Bearer` 不能複製、列印或序列化，只有寫標頭的程式能取值，用完覆寫記憶體。 | 已移植 |
-| 登入資料取自另一個程式存在系統裡的登入。 | 沒有對應實作。`registered()` 回傳 `None`，所以每輪都是 `NoSource`，訊息與「尚未開放」相同。 | **外部條件，未實作** |
+| 登入資料取自另一個程式存在系統裡的登入。 | `auth::ClaudeCode`：先用環境變數 `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` 產生的訂閱權杖），沒有才讀 Claude Code 存在設定目錄的登入檔 `.credentials.json`——Windows 在 `%USERPROFILE%\.claude`，並跟隨 `CLAUDE_CONFIG_DIR`。只讀不寫、不刷新、不複製到別處；檔案超過 1 MiB、不是檔案或讀不到時回報問題，訊息不帶路徑。 | 已實作（macOS 只讀檔案，金鑰圈條目名稱待實機驗證）；開關尚未接上設定頁 |
 
-最後一列是唯一沒有移植的部分。它不是程式缺口：讀取另一個程式的登入資料來連線，需要該服務允許獨立應用這樣登入。有可用的登入方式後，只需要新增一個 `Source` 實作並在 `registered()` 登錄，上面各列的判斷不必更動。
+最後一列原本是唯一沒有移植的部分：讀另一個程式的登入來連線，涉及該服務的使用條件。維護者 2026-12-01 決定接受這個風險並繼續接入，條件是維持非官方標示、預設關閉，且權杖不得進入設定檔、日誌、問題回報或 Issue。實作只新增一個 `Source`（`auth::ClaudeCode`）並在 Provider 登錄，上面各列的判斷不必更動；對外的開關見「Claude B2：產品呼叫與 Provider 擴充」的登錄列。
 
 ### 網路傳輸逐項對照
 
-基準同上，對照 Claudio [雲端 Helper](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/helper/claudio-voice.ts)。右欄在 [`claude_transport.rs`](../../app/src-tauri/src/recognise/claude_transport.rs)，計時與幀解碼沿用 [`claude_wire.rs`](../../app/src-tauri/src/recognise/claude_wire.rs)，Provider 在 [`claude.rs`](../../app/src-tauri/src/recognise/claude.rs) 的 `VoiceStream`。
+基準同上，對照 Claudio [雲端 Helper](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/helper/claudio-voice.ts)。協定常數再以本機 Claude Code 2.1.332 內嵌的語音模組核對，兩者不一致時以 2.1.332 為準，並在下表註明。右欄在 [`claude_transport.rs`](../../app/src-tauri/src/recognise/claude_transport.rs)，計時與幀解碼沿用 [`claude_wire.rs`](../../app/src-tauri/src/recognise/claude_wire.rs)，Provider 在 [`claude.rs`](../../app/src-tauri/src/recognise/claude.rs) 的 `VoiceStream`。
 
 | Claudio 固定版 | 聽字 Rust | 狀態 |
 | --- | --- | --- |
 | Swift 啟動 Node 子程序，stdin 送「長度＋型別＋內容」的音訊與控制訊息，stdout 回 JSON 事件。 | 開線執行緒完成握手後，由一條專用 I/O 執行緒代替子程序；有界通道代替 stdin／stdout，事件直接是 `session::Event`。 | 已移植（平台差異：同程序執行緒，不需 Node） |
-| `buildURL()`：`voice_stream` 網址與 8 個查詢參數（linear16、16000、1 聲道、端點 300 ms、語句結束 1000 ms、語言、`use_conversation_engine`、`deepgram-nova3`）。 | `voice_stream_url()`，參數與順序相同。 | 已移植 |
+| `buildURL()`：`voice_stream` 網址與 8 個查詢參數（linear16、16000、1 聲道、端點 300 ms、語句結束 1000 ms、語言、`use_conversation_engine`、`deepgram-nova3`）。 | `voice_stream_url()`：七個參數、順序相同，不含辨識引擎。端點依 Claude Code 2.1.332 取 `wss://api.anthropic.com` 而非 `claude.ai`。 | 已移植（依 2.1.332 修正主機與參數） |
 | 語言固定 `en`。 | 送設定的語言。`VoiceStream` 只接受 `en` 與 `zh-TW`，未設定語言時在開麥克風前就拒絕，不會連線。 | 自行改變：多開放 `zh-TW`；服務是否接受未驗 |
-| `keyterms` 重複參數，全部詞彙取前 50 個；前 14 個是 Claude Code 的通用詞，其餘是作者自己的專案詞。 | 同樣的 14 個通用詞，後面接使用者在設定填的詞彙，總數上限 50。 | 已移植（作者私人詞表以使用者詞彙取代） |
-| 標頭 `Authorization: Bearer`、`x-app: cli`、`User-Agent: claudio/1.3 (macOS)`。 | 前兩個相同，權杖標成敏感值；`User-Agent` 為 `tingzi/<版本> (<作業系統>)`。 | 已移植 |
-| `ws` 套件連線，系統預設憑證。 | tungstenite＋rustls，Mozilla 根憑證（webpki-roots），不走系統代理。 | 已移植；真實 TLS 主機未連 |
+| `keyterms` 重複參數，全部詞彙取前 50 個；前 14 個是 Claude Code 的通用詞，其餘是作者自己的專案詞。 | 依 2.1.332 改送一個 `x-config-keyterms` 標頭：逗號轉空白、移除非 `0x20`–`0x7E`、合併空白、trim、大小寫敏感去重，累計超過 1024 位元組就停止加入，清洗後為空則不送標頭。詞彙數量上限 50 由 `Capabilities` 宣告，聽字沒有內建詞表，全部來自使用者填的詞彙。 | 已移植；**純中文詞彙會被全部移除**，繁中詞彙能力仍需服務端證據 |
+| 標頭 `Authorization: Bearer`、`x-app: cli`、`User-Agent: claudio/1.3 (macOS)`。 | `Authorization`（敏感值）、`x-app: cli`、`anthropic-client-platform: claude_code_cli`、清洗後非空時的 `x-config-keyterms`（敏感值）；`User-Agent` 為 `tingzi/<版本> (<作業系統>)`。 | 已移植（補 2.1.332 的平台標頭） |
+| `ws` 套件連線，系統預設憑證。 | tungstenite＋rustls，Mozilla 根憑證（webpki-roots），不走系統代理。 | 已移植；真實 TLS 主機未連。**待補**：2.1.332 連線帶代理設定，走代理的網路目前連不上 |
 | 連上後先送一次 `KeepAlive`，之後每 8 秒一次，再通知 `ready`。 | 相同順序：I/O 執行緒送首個 `KeepAlive` 後才發出 `Ready`，計時由 `CloudRound` 決定。 | 已移植，本機測得第二次在 8 秒 |
 | 只在連線開啟且尚未結束時送裸 PCM 二進位幀。 | 相同；另檢查 PCM16LE 長度。 | 已移植 |
 | 停錄時延後一個事件迴圈才送 `CloseStream`，讓佇列中的音訊先送完。 | 音訊與停錄走同一條有序佇列，停錄前收到的音訊一定先送出。 | 已移植，本機驗證順序 |
@@ -118,7 +120,7 @@ Claudio README 宣告 MIT 是程式碼授權，不是服務授權。[Claude Code
 | Ready 前的音訊無上限暫存。 | Ready 前最多 1 秒、上行佇列最多 256 包（約 5 秒），滿了就結束這一輪。 | 自行改變：限制記憶體用量 |
 | 停錄計時從使用者放開按鍵起算。 | 從最後一包音訊送出、`CloseStream` 送出時起算，相差一次佇列清空的時間。 | 自行改變：確保尾包送完才開始計時 |
 
-`registered()` 仍回傳 `None`，安裝版不會開啟這條連線。真實服務需要可供聽字使用的登入方式（見上方「認證逐項對照」最後一列）；在那之前，上表只有本機兩端測試，沒有連到 Claude。
+登入來源已實作，但 `registered()` 仍回傳 `None`：設定頁的「使用 Claude 語音輸入」開關（預設關閉）尚未接上，安裝版不會開啟這條連線。上表全部是本機兩端測試，沒有連到 Claude；真實服務驗收要等開關完成後以固定非敏感音檔執行。
 
 ## Codex 逐句辨識
 
