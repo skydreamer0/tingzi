@@ -261,6 +261,87 @@ bool writeLink(HANDLE file,const fs::path& target,const Link& item){
     return stream->Read(bytes.data(),count,&got)==S_OK && got==count
         && WriteFile(file,bytes.data(),count,&written,nullptr) && written==count && FlushFileBuffers(file);
 }
+// Uninstall preservation uses the same anchored file operations as shortcuts.
+// Never overwrite a prior backup (including a different version's local words).
+bool rewindFile(HANDLE file) {
+    return SetFilePointerEx(file,{},nullptr,FILE_BEGIN)!=0;
+}
+bool compareBackup(HANDLE original,HANDLE saved,bool& equal) {
+    equal=false;
+    if(!rewindFile(original)||!rewindFile(saved))return false;
+    BYTE a[64*1024],b[64*1024];
+    for(;;) {
+        DWORD na=0,nb=0;
+        if(!ReadFile(original,a,sizeof(a),&na,nullptr)||!ReadFile(saved,b,sizeof(b),&nb,nullptr))return false;
+        if(na!=nb || memcmp(a,b,na)!=0)return true;
+        if(!na){equal=true;return true;}
+    }
+}
+bool backupWordFile(HANDLE source,const fs::path& destination,std::wstring_view leaf) {
+    Handle input(within(source,leaf,GENERIC_READ,FILE_SHARE_READ,1,false));
+    if(!input)return GetLastError()==ERROR_FILE_NOT_FOUND;
+    if(!validHandle(input.value,false))return false;
+    LocalFolder out;
+    if(!out.open(destination,true))return false;
+
+    std::wstring name;
+    constexpr unsigned maxCandidates=100;
+    for(unsigned i=0;i<maxCandidates;++i) {
+        name=leaf;
+        if(i)name+=L".saved-"+std::to_wstring(i);
+        Handle old(within(out.parent(),name,GENERIC_READ,FILE_SHARE_READ,1,false));
+        if(old){
+            bool equal=false;
+            if(!validHandle(old.value,false)||!compareBackup(input.value,old.value,equal))return false;
+            if(equal)return true;
+            continue;
+        }
+        if(GetLastError()!=ERROR_FILE_NOT_FOUND)return false;
+        GUID token{};
+        if(FAILED(CoCreateGuid(&token)))return false;
+        wchar_t unique[40]{};StringFromGUID2(token,unique,40);
+        const auto draftName=std::wstring(L".tingzi-backup-")+unique+L".tmp";
+        Handle draft(within(out.parent(),draftName,GENERIC_READ|GENERIC_WRITE|DELETE,0,2,false));
+        if(!draft)return false;
+        struct PendingCopy {HANDLE file;~PendingCopy(){if(file)markDelete(file);}} pending{draft.value};
+        if(!rewindFile(input.value))return false;
+        BYTE buffer[64*1024];
+        for(;;) {
+            DWORD n=0,written=0;
+            if(!ReadFile(input.value,buffer,sizeof(buffer),&n,nullptr))return false;
+            if(!n)break;
+            if(!WriteFile(draft.value,buffer,n,&written,nullptr)||written!=n)return false;
+        }
+        bool equal=false;
+        if(!FlushFileBuffers(draft.value)||!compareBackup(input.value,draft.value,equal)||!equal
+            ||!takeName(draft.value,name))return false;
+        pending.file=nullptr;
+        return true;
+    }
+    return false;
+}
+bool preserveWordLists(const fs::path& root,const fs::path& version,const fs::path& local,bool active=true) {
+    LocalFolder rootDir, versionDir, userDir, keptDir;
+    if(!pathEqual(version.parent_path(),root)||!versionFolder(version.filename().native())
+        ||!rootDir.open(root)||!versionDir.open(version)||!userDir.open(local/L"Tingzi",true))return false;
+    const auto kept=local/L"Tingzi"/L"kept-after-uninstall";
+    if(!keptDir.open(kept,true))return false;
+    LocalFolder sideBySide;
+    auto versionBackup=kept;
+    if(!active){
+        const auto history=kept/L"versions";
+        if(!sideBySide.open(history,true))return false;
+        versionBackup=history/version.filename();
+    }
+    for(const auto* file:{L"Tingzi.cin",L"phrases.txt"}){
+        if((active&&!backupWordFile(rootDir.parent(),kept/L"legacy-root",file))
+            || !backupWordFile(versionDir.parent(),versionBackup,file))return false;
+    }
+    Handle voice(within(versionDir.parent(),L"TingziFloat",FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ|FILE_SHARE_WRITE,1,true));
+    if(!voice)return GetLastError()==ERROR_FILE_NOT_FOUND;
+    return validHandle(voice.value,true)&&backupWordFile(voice.value,versionBackup,L"voice-root.txt");
+}
 enum class Result { Done, KeptForeign, Failed, NeedsStage };
 Result update(HANDLE menu,const fs::path& root,const fs::path& active,const fs::path& desired,const Link& item,bool remove){
     const std::wstring_view destination=item.name;
@@ -357,6 +438,18 @@ int voiceShortcuts(bool remove) try {
     else if(code) fputs("Tingzi Start menu: could not safely complete the requested shortcut changes.\n",stderr);
     else puts(remove?"Tingzi Start menu: removed owned shortcuts only.":"Tingzi Start menu: owned shortcuts are ready.");
     return code;
+}catch(const std::exception&){return 3;}
+
+int preserveUninstallData(const wchar_t* sideVersion) try {
+    wchar_t exe[32768]{};const auto n=GetModuleFileNameW(nullptr,exe,32768);
+    if(!n||n>=32768)return 3;
+    PWSTR path=nullptr;
+    if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&path)))return 3;
+    fs::path local(path);CoTaskMemFree(path);
+    const auto root=programRoot(),own=fs::path(exe).parent_path();
+    if(root.empty()||!pathEqual(own.parent_path(),root)||!versionFolder(own.filename().native()))return 3;
+    if(sideVersion&&!versionFolder(sideVersion))return 3;
+    return preserveWordLists(root,sideVersion?root/sideVersion:own,local,!sideVersion)?0:3;
 }catch(const std::exception&){return 3;}
 
 // A read-only launch gate. A missing default value, access denied, or a single

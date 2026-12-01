@@ -53,6 +53,48 @@ int wmain(int argc,wchar_t** argv){
         auto root=base/L"Tingzi",programs=base/L"Programs";
         fs::create_directory(programs);
         auto a=buildFixture(root,L"v0.9.0"), b=buildFixture(root,L"v0.10.0");
+        const auto prior=b.parent_path().parent_path(), side=a.parent_path().parent_path();
+        const auto local=base/L"LocalData", kept=local/L"Tingzi"/L"kept-after-uninstall";
+        fs::create_directory(local);
+        const auto versionWords=prior/L"Tingzi.cin", voiceRoot=prior/L"TingziFloat"/L"voice-root.txt";
+        const std::string multiChunk(180000,'x');
+        std::ofstream(versionWords,std::ios::binary)<<multiChunk;
+        std::ofstream(prior/L"phrases.txt")<<"active phrases";
+        std::ofstream(voiceRoot)<<"audio settings marker";
+        std::ofstream(root/L"phrases.txt")<<"legacy phrases";
+        std::ofstream(side/L"Tingzi.cin")<<"side words";
+        check(preserveWordLists(root,prior,local)&&bytes(kept/L"Tingzi.cin")==multiChunk
+            &&bytes(kept/L"phrases.txt")=="active phrases"&&bytes(kept/L"voice-root.txt")=="audio settings marker"
+            &&bytes(kept/L"legacy-root"/L"phrases.txt")=="legacy phrases"&&bytes(versionWords)==multiChunk,
+            "preserves active, legacy and voice files byte for byte without deleting source");
+        check(preserveWordLists(root,side,local,false)&&bytes(kept/L"versions"/L"v0.9.0"/L"Tingzi.cin")=="side words"
+            &&bytes(kept/L"Tingzi.cin")==multiChunk,"side-by-side version uses an independent backup");
+        check(preserveWordLists(root,prior,local)&&!fs::exists(kept/L"Tingzi.cin.saved-1"),
+            "retry reuses the same verified backup");
+        std::ofstream(versionWords,std::ios::binary)<<"new words";
+        check(preserveWordLists(root,prior,local)&&preserveWordLists(root,prior,local)
+            &&bytes(kept/L"Tingzi.cin")==multiChunk&&bytes(kept/L"Tingzi.cin.saved-1")=="new words"
+            &&!fs::exists(kept/L"Tingzi.cin.saved-2"),"divergent older backup is retained without duplication on retry");
+        {
+            Handle locked(CreateFileW((kept/L"Tingzi.cin").c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
+            check(locked&&!preserveWordLists(root,prior,local)&&bytes(versionWords)=="new words",
+                "unreadable backup fails closed and keeps the source");
+        }
+        const auto blocked=base/L"BlockedLocal";
+        fs::create_directories(blocked/L"Tingzi");
+        std::ofstream(blocked/L"Tingzi"/L"kept-after-uninstall")<<"user file, not a folder";
+        check(!preserveWordLists(root,prior,blocked)&&bytes(blocked/L"Tingzi"/L"kept-after-uninstall")=="user file, not a folder"
+            &&bytes(versionWords)=="new words","invalid backup destination fails closed without deleting or overwriting");
+        const auto redirectedLocal=base/L"RedirectedLocal", outsideLocal=base/L"DifferentDirectory";
+        fs::create_directories(redirectedLocal/L"Tingzi");fs::create_directory(outsideLocal);
+        std::ofstream(outsideLocal/L"sentinel.txt")<<"unchanged";
+        if(CreateSymbolicLinkW((redirectedLocal/L"Tingzi"/L"kept-after-uninstall").c_str(),outsideLocal.c_str(),
+                            SYMBOLIC_LINK_FLAG_DIRECTORY|SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)){
+            check(!preserveWordLists(root,prior,redirectedLocal)&&
+                  std::distance(fs::directory_iterator(outsideLocal),fs::directory_iterator{})==1&&
+                  bytes(outsideLocal/L"sentinel.txt")=="unchanged"&&bytes(versionWords)=="new words",
+                  "redirected backup path is rejected without touching the target or originals");
+        }else fprintf(stderr,"SKIP backup directory reparse fixture: Win32 %lu\n",GetLastError());
         auto menu=programs/L"聽字・注音與語音輸入法";
         auto slot=[&](size_t i){return menu/links[i].name;};
         check(apply(programs,root,{},true)==0&&!fs::exists(menu),"uninstall before setup is a no-op");

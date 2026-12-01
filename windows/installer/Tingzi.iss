@@ -600,29 +600,41 @@ begin
   end;
 end;
 
-// 個人資料夾以外，使用者可能換過的本機詞表與語音資料夾設定放在目前使用的版本子目錄裡。
-// 保留個人資料時，先把它們複製到個人資料夾，避免隨程式目錄一起刪除。
-procedure KeepUninstallFile(const Source, Destination: String);
+function KeepUninstallData(const Version: String): Boolean;
+var
+  Code: Integer;
+  Args: String;
 begin
-  if FileExists(Source) then
-    if not ForceDirectories(ExtractFileDir(Destination)) or
-       not FileCopy(Source, Destination, False) then
-      RaiseException('Cannot preserve ' + Source + ' in ' + Destination);
+  Args := 'preserve-uninstall-data';
+  if Version <> '' then Args := Args + ' ' + Version;
+  Code := -1;
+  Result := Exec(ExpandConstant('{app}\v{#AppVersion}\TingziKeyboard.exe'),
+    Args, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  if not Result then
+    Log('Could not safely preserve local data for version "' + Version + '" (code ' + IntToStr(Code) + ').');
 end;
 
-procedure KeepLocalWordLists;
+function KeepLocalWordLists: Boolean;
 var
-  Active, Kept: String;
+  Root, Child: String;
+  Entry: TFindRec;
 begin
-  Kept := ExpandConstant('{localappdata}\Tingzi\kept-after-uninstall');
-  KeepUninstallFile(ExpandConstant('{app}\Tingzi.cin'), Kept + '\legacy-root\Tingzi.cin');
-  KeepUninstallFile(ExpandConstant('{app}\phrases.txt'), Kept + '\legacy-root\phrases.txt');
-  if not RegQueryStringValue(HKLM64, ServiceKey, '', Active) then
-    exit;
-  Active := ExtractFileDir(Active);
-  KeepUninstallFile(Active + '\Tingzi.cin', Kept + '\Tingzi.cin');
-  KeepUninstallFile(Active + '\phrases.txt', Kept + '\phrases.txt');
-  KeepUninstallFile(Active + '\TingziFloat\voice-root.txt', Kept + '\voice-root.txt');
+  Result := False;
+  if not KeepUninstallData('') then exit;
+  Root := ExpandConstant('{app}');
+  if not FindFirst(Root + '\*', Entry) then exit;
+  try
+    repeat
+      Child := Root + '\' + Entry.Name;
+      if (Entry.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and
+         (CompareText(Entry.Name, 'v{#AppVersion}') <> 0) and IsInstalledProgramVersion(Child, Entry.Name) then
+        if not KeepUninstallData(Entry.Name) then exit;
+    until not FindNext(Entry);
+  finally
+    FindClose(Entry);
+  end;
+  Log('Verified lossless preservation of available local word lists and voice settings.');
+  Result := True;
 end;
 
 // 輸入法登記在整台電腦，但 Windows 只在「把它加進鍵盤清單」的使用者那裡列出。安裝程式以系統管理員身分執行，
@@ -711,6 +723,15 @@ begin
   begin
     if not TrustedVersionedRemoval('check-removal-bindings') then
       StopUnsafeUninstall('Uninstall stopped: registration or removal components changed. Reinstall the same version to repair.');
+    DeletePersonalData := False;
+    if not UninstallSilent then
+      DeletePersonalData := MsgBox('要一併刪除你的個人資料嗎？' + #13#10#13#10 +
+        '包括偏好設定、自訂詞、學習資料、辨識紀錄與已下載的語音模型（' + ExpandConstant('{localappdata}\Tingzi') + '）。' + #13#10#13#10 +
+        '選「否」會保留這些資料，之後重新安裝可以接著用。', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+    if (not DeletePersonalData) and (not KeepLocalWordLists) then
+      StopUnsafeUninstall('無法安全備份本機詞表或語音設定，解除安裝已停止；目前安裝與原有資料均保留。');
+    if not TrustedVersionedRemoval('check-removal-bindings') then
+      StopUnsafeUninstall('Uninstall stopped: registration or removal components changed while preserving local data.');
     Script := ExpandConstant('{app}\v{#AppVersion}\RemoveTingzi.cmd');
     Args := '/d /s /c ""' + Script + '" /quiet /machine-only"';
     Code := -1;
@@ -719,13 +740,6 @@ begin
     if not TrustedVersionedRemoval('check-removal-complete') then
       StopUnsafeUninstall('Uninstall stopped: both registrations could not be confirmed absent. Program and user files were kept.');
     MachineRemovalSucceeded := True;
-    DeletePersonalData := False;
-    if not UninstallSilent then
-      DeletePersonalData := MsgBox('要一併刪除你的個人資料嗎？' + #13#10#13#10 +
-        '包括偏好設定、自訂詞、學習資料、辨識紀錄與已下載的語音模型（' + ExpandConstant('{localappdata}\Tingzi') + '）。' + #13#10#13#10 +
-        '選「否」會保留這些資料，之後重新安裝可以接著用。', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
-    if not DeletePersonalData then
-      KeepLocalWordLists;
     RemoveCurrentUserShortcuts;
   end;
   { Inno can skip UninstallNeedRestart if a restart is already required. }

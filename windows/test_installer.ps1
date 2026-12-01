@@ -222,8 +222,30 @@ Check ((Get-ItemProperty $serviceKey).'(default)' -eq $dll) 'running the install
 Check ((Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -eq '聽字・注音與語音輸入法' }).Count -eq 1) 'the apps list has one entry'
 
 # A silent removal keeps personal data. The uninstaller hands over to a copy of itself, so wait for the entry to go.
-$wordListHash = (Get-FileHash (Join-Path (Split-Path $dll) 'Tingzi.cin')).Hash
+$activeDir = Split-Path $dll
+$sourceWords = Join-Path $activeDir 'Tingzi.cin'
+Add-Content -LiteralPath $sourceWords -Value 'synthetic user word for uninstall acceptance'
+$wordListHash = (Get-FileHash -LiteralPath $sourceWords).Hash
 Set-Content -LiteralPath (Join-Path $root 'phrases.txt') -Value 'legacy word list'
+$voiceRoot = Join-Path $activeDir 'TingziFloat\voice-root.txt'
+Set-Content -LiteralPath $voiceRoot -Value 'synthetic voice root marker'
+$side = Join-Path $root 'v0.9.0'
+New-Item -ItemType Directory -Force (Join-Path $side 'TingziFloat') | Out-Null
+Set-Content -LiteralPath (Join-Path $side 'TingziTextService64.dll') -Value 'synthetic approved-version marker'
+Set-Content -LiteralPath (Join-Path $side 'TingziFloat\TingziFloat.exe') -Value 'synthetic approved-version marker'
+Set-Content -LiteralPath (Join-Path $side 'phrases.txt') -Value 'side-by-side word list'
+$kept = Join-Path $data 'kept-after-uninstall'
+
+# Deliberately obstruct the destination. A failed preservation must abort
+# before machine unregister or file deletion. Retrying must still succeed.
+Set-Content -LiteralPath $kept -Value 'blocked destination'
+Uninstall 'cannot-preserve'
+Check ((Get-Content -LiteralPath (Join-Path $logs 'cannot-preserve.log') -Raw).Contains('Could not safely preserve local data')) 'unsafe backup destination causes a deliberate abort'
+Check ((Test-Path $uninstallKey) -and (Test-Path $serviceKey) -and (Service32)) 'backup failure leaves both registrations and uninstall entry active'
+Check (Test-Path -LiteralPath $sourceWords) 'backup failure leaves the original local word list in place'
+Check ((Get-FileHash -LiteralPath $sourceWords).Hash -eq $wordListHash) 'backup failure leaves the original local word list byte-identical'
+Check ((Get-Content -LiteralPath $kept) -eq 'blocked destination') 'backup failure does not overwrite an unrelated user file'
+Remove-Item -LiteralPath $kept
 New-Item -ItemType Directory -Force (Join-Path (Split-Path $dll) 'empty-uninstall-test\nested') | Out-Null
 $locked = $null
 Add-Type @'
@@ -269,9 +291,12 @@ foreach ($item in $remaining) {
     Check ($deletions -contains $item.FullName) "remaining path is pending deletion: $($item.FullName)"
 }
 Check ($LockProgramFiles -or !(Test-Path $root)) 'the whole program directory is gone when no files are locked'
-Check (Test-Path (Join-Path $data 'installer-test.txt')) 'personal data is kept'
-Check ((Get-FileHash (Join-Path $data 'kept-after-uninstall\Tingzi.cin')).Hash -eq $wordListHash) 'the local word list is preserved outside Program Files'
-Check ((Get-Content (Join-Path $data 'kept-after-uninstall\legacy-root\phrases.txt')) -eq 'legacy word list') 'legacy root word lists are preserved separately'
+Check ((Get-Content -LiteralPath (Join-Path $data 'installer-test.txt')) -eq 'keep me') 'personal data is kept'
+Check (Test-Path -LiteralPath (Join-Path $kept 'Tingzi.cin')) 'active local word backup exists'
+Check ((Get-FileHash -LiteralPath (Join-Path $kept 'Tingzi.cin')).Hash -eq $wordListHash) 'the local word list is preserved byte for byte outside Program Files'
+Check ((Get-Content -LiteralPath (Join-Path $kept 'legacy-root\phrases.txt')) -eq 'legacy word list') 'legacy root word lists are preserved separately'
+Check ((Get-Content -LiteralPath (Join-Path $kept 'versions\v0.9.0\phrases.txt')) -eq 'side-by-side word list') 'side-by-side word lists are preserved separately'
+Check ((Get-Content -LiteralPath (Join-Path $kept 'voice-root.txt')) -eq 'synthetic voice root marker') 'version-local voice settings are preserved'
 if ($LockProgramFiles) {
     Install 'reinstall-before-reboot'
     Check (Test-Path $dll) 'reinstall before reboot creates a fresh DLL at the original path'
