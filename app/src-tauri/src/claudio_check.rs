@@ -41,10 +41,10 @@ impl Report {
 
 pub fn run(arguments: &[String]) -> i32 {
     match arguments.first().map(String::as_str) {
-        Some("typing") => typing(arguments.get(1).map(String::as_str).unwrap_or("")),
+        Some("typing") => typing(arguments.get(1).map(String::as_str).unwrap_or(""), arguments.get(2).map(String::as_str)),
         Some("keys") => keys(&arguments[1..]),
         _ => {
-            println!("用法：--claudio-check typing [說明] | --claudio-check keys [space|right_option|right_command|caps_lock|f13|f14|f15] [hold|toggle] [秒數]");
+            println!("用法：--claudio-check typing [說明] [只打進這個程式，例如 notepad.exe] | --claudio-check keys [space|right_option|right_command|caps_lock|f13|f14|f15] [hold|toggle] [秒數]");
             2
         }
     }
@@ -86,7 +86,7 @@ fn script() -> Vec<(&'static str, String)> {
     ]
 }
 
-fn typing(label: &str) -> i32 {
+fn typing(label: &str, only: Option<&str>) -> i32 {
     let mut report = Report { lines: Vec::new() };
     report.say(format!("聽字 {} Claudio 即時輸入實機檢查", env!("CARGO_PKG_VERSION")));
     if !label.is_empty() {
@@ -100,6 +100,14 @@ fn typing(label: &str) -> i32 {
     let spot = Spot::current();
     let program = crate::sys::program(spot.process).unwrap_or_else(|| "（不明）".into());
     report.say(format!("程式：{program}"));
+    // An unattended run names the program it means to type into, and types nothing anywhere else.
+    if let Some(only) = only {
+        if !program.eq_ignore_ascii_case(only) {
+            report.say(format!("前景程式不是 {only}，沒有打字。"));
+            report.save("claudio-check-typing.txt");
+            return 1;
+        }
+    }
     // Claudio only records into a text field; typing into anything else (a terminal, say) could
     // run commands, and reading it back could copy what is on screen into the result file.
     if !crate::sys::focused_field_editable() {
