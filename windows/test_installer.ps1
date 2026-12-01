@@ -75,36 +75,48 @@ if ($PreviousInstaller) {
         }
     }
 
-    # Optional passive readback. This does not alter identity, registry, keyboard state,
-    # or the old Setup; a missed transition is diagnostic-only, never a success.
-    $observers = @()
-    foreach ($architecture in @('x64', 'x86')) {
-        if (!$ProfileProbeDirectory) { break }
-        try {
-            $probe = (Get-Item -LiteralPath (Join-Path $ProfileProbeDirectory "$architecture.exe")).FullName
-            $beforeLog = Join-Path $logs "legacy-tsf-$architecture-before.txt"
-            & $probe --once | Out-File -LiteralPath $beforeLog -Encoding utf8
-            $duringLog = Join-Path $logs "legacy-tsf-$architecture-during.txt"
-            $proc = Start-Process -FilePath $probe -ArgumentList '--wait-for-bindings' -WindowStyle Hidden -PassThru -RedirectStandardOutput $duringLog
-            $observers += [PSCustomObject]@{ Architecture = $architecture; Exe = $probe; Process = $proc }
-        } catch {
-            Write-Warning "Legacy TSF diagnostic $architecture could not start."
+    # Optional passive readback. Each phase launches x64 and x86 concurrently.
+    # Missing or transient state is diagnostic only, never a product verdict.
+    function Start-LegacyTsfObservers([string]$phase, [string]$mode) {
+        if (!$ProfileProbeDirectory) { return }
+        foreach ($architecture in @('x64', 'x86')) {
+            try {
+                $probe = (Get-Item -LiteralPath (Join-Path $ProfileProbeDirectory "$architecture.exe")).FullName
+                $trace = Join-Path $logs "legacy-tsf-$architecture-$phase.txt"
+                $proc = Start-Process -FilePath $probe -ArgumentList $mode -WindowStyle Hidden -PassThru -RedirectStandardOutput $trace
+                [PSCustomObject]@{ Label = "$architecture/$phase"; Process = $proc }
+            } catch {
+                Write-Warning "Legacy TSF observer $architecture/$phase could not start."
+            }
         }
     }
+    function Wait-LegacyTsfObservers($observers, [int]$budgetMs) {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        foreach ($observer in $observers) {
+            try {
+                $remaining = [Math]::Max(0, $budgetMs - $timer.ElapsedMilliseconds)
+                if (!$observer.Process.WaitForExit($remaining)) {
+                    Write-Warning "Legacy TSF observer $($observer.Label) exceeded the shared deadline."
+                    if (!$observer.Process.HasExited) { $observer.Process.Kill() }
+                } elseif ($observer.Process.ExitCode -ne 0) {
+                    Write-Warning "Legacy TSF observer $($observer.Label) exited $($observer.Process.ExitCode); see its trace."
+                }
+            } catch {
+                Write-Warning "Legacy TSF observer $($observer.Label) could not collect its result."
+            } finally {
+                $observer.Process.Dispose()
+            }
+        }
+    }
+    Wait-LegacyTsfObservers @(Start-LegacyTsfObservers 'before' '--once') 8000
+    $during = @(Start-LegacyTsfObservers 'during' '--wait-for-bindings')
     try {
         $previousExit = Run 'previous-install' $PreviousInstaller
     } finally {
-        foreach ($observer in $observers) {
-            # This is the post-setup state; old cleanup may already have removed the profile.
-            try {
-                & $observer.Exe --once | Out-File -LiteralPath (Join-Path $logs "legacy-tsf-$($observer.Architecture)-after.txt") -Encoding utf8
-                if (!$observer.Process.WaitForExit(27000)) {
-                    Write-Warning "Legacy TSF observer $($observer.Architecture) has no bounded result."
-                }
-            } catch {
-                Write-Warning "Legacy TSF diagnostic $($observer.Architecture) could not collect its result."
-            }
-        }
+        # Old cleanup may already have removed the profile. Never infer what
+        # existed at failure from this after-snapshot alone.
+        $after = @(Start-LegacyTsfObservers 'after' '--once')
+        Wait-LegacyTsfObservers ($during + $after) 27000
     }
     Check ($previousExit -eq 0) 'previous installer starts from a clean machine'
     $previous = @(InstalledBinaries)
