@@ -318,6 +318,7 @@ mod tests {
         let options = ClaudeDictation {
             language: "zh-TW".into(),
             keyterms: vec!["台大醫院".into()],
+            ..ClaudeDictation::default()
         };
         let service: &dyn Approved = &VOICE_STREAM;
         assert!(service.capabilities().accept(&options).is_ok());
