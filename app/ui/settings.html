@@ -93,26 +93,28 @@
               <button type="button" data-engine="claude" aria-pressed="false" aria-describedby="claude-reason"><span class="engine-logo engine-logo-claude" aria-hidden="true"></span>Claude</button>
             </div><select id="engine" hidden><option value="local"></option><option value="api"></option><option value="codex"></option><option value="claude"></option></select>
             <div class="what"><p id="engine-current" role="status"></p><p id="engine-note"></p><p id="claude-reason" role="status">正在確認 Claude 是否可用。</p></div></div>
-          <div class="row sub">
+          <div class="row sub" id="claude-preferences-row" hidden>
             <details class="what" id="claude-preferences">
-              <summary>Claude 辨識偏好</summary>
-              <p>以下的語言、詞彙與觸發設定只儲存在這台電腦，不會上傳，也不影響其他辨識方式。語言與詞彙提示尚未經 Claude 服務驗證。</p>
-              <label for="claude-login">使用 Claude Code 的登入</label>
-              <p><input id="claude-login" type="checkbox" role="switch" class="switch" aria-describedby="claude-login-note"> <span id="claude-login-note">開啟後才能選 Claude 辨識。錄音會透過這台電腦上 Claude Code 的登入送到 Claude 辨識；聽字只讀取這個登入，不會修改、更新或另存，也不會顯示它的內容。這是非官方整合，可能隨時失效。</span></p>
+              <summary>Claude 設定</summary>
               <label for="claude-language">口述語言</label>
               <select id="claude-language"><option value="">未指定</option><option value="zh-TW">繁體中文（台灣）</option><option value="en">英文</option></select>
-              <label for="claude-terms">專業詞彙</label>
-              <textarea id="claude-terms" rows="3" maxlength="8192" placeholder="每行一個，例如台大醫院、Metformin" aria-describedby="claude-terms-note" spellcheck="false"></textarea>
-              <p id="claude-terms-note">每行一詞，最多 32 個；每詞 80 字以內，合計不超過 4 KiB。可混用中英文。</p>
               <label for="claude-trigger">觸發鍵</label>
               <select id="claude-trigger" aria-describedby="claude-trigger-note"><option value="">使用錄音快捷鍵</option><option value="space">空白鍵</option><option value="right_option" data-win="右 Alt" data-mac="右 Option">右 Alt</option><option value="right_command" data-win="右 Windows 鍵" data-mac="右 Command">右 Windows 鍵</option><option value="caps_lock">Caps Lock</option><option value="f13">F13</option><option value="f14">F14</option><option value="f15">F15</option></select>
               <p id="claude-trigger-note">選用 Claude 時，在文字欄位裡按這個鍵口述。游標不在文字欄位時，這個鍵照常使用。</p>
               <label for="claude-mode">口述方式</label>
               <select id="claude-mode"><option value="hold">按住說話</option><option value="toggle">按一下開始，再按一下停止</option></select>
-              <label for="claude-delay">按住多久開始</label>
-              <p><input id="claude-delay" type="range" min="50" max="600" step="10" aria-describedby="claude-delay-value"> <span id="claude-delay-value"></span></p>
               <label for="claude-sound">提示音</label>
-              <p><input id="claude-sound" type="checkbox" role="switch" class="switch" aria-describedby="claude-sound-note"> <span id="claude-sound-note">開始錄音與放開停止時各播放一聲提示音。</span></p>
+              <p><input id="claude-sound" type="checkbox" role="switch" class="switch" aria-describedby="claude-sound-note"> <span id="claude-sound-note">聽到開始提示音或看到「可以說話」再開口。</span></p>
+              <details id="claude-advanced">
+                <summary>進階設定</summary>
+                <label for="claude-delay">按住多久開始</label>
+                <p><input id="claude-delay" type="range" min="50" max="600" step="10" aria-describedby="claude-delay-value"> <span id="claude-delay-value"></span></p>
+                <label for="claude-terms">專業詞彙</label>
+                <textarea id="claude-terms" rows="3" maxlength="8192" placeholder="每行一個，例如台大醫院、Metformin" aria-describedby="claude-terms-note" spellcheck="false"></textarea>
+                <p id="claude-terms-note">每行一詞，最多 32 個；每詞 80 字以內，合計不超過 4 KiB。可混用中英文。</p>
+                <label for="claude-login">使用 Claude Code 的登入</label>
+                <p><input id="claude-login" type="checkbox" role="switch" class="switch" aria-describedby="claude-login-note"> <span id="claude-login-note">開啟後才能選 Claude 辨識。錄音會透過這台電腦上 Claude Code 的登入送到 Claude 辨識；聽字只讀取這個登入，不會修改、更新或另存，也不會顯示它的內容。這是非官方整合，可能隨時失效。</span></p>
+              </details>
               <p id="claude-pref-status" role="status"></p>
             </details></div>
           <div class="row sub" id="local-model-row">
@@ -136,7 +138,7 @@
           <div class="row sub" id="api-key-row">
             <div class="what"><label for="api-key">金鑰</label><p id="api-key-note"></p></div>
             <div class="group"><input id="api-key" type="password" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="貼上新的金鑰"><button id="api-key-clear" type="button" class="button" aria-label="刪除已存的金鑰">刪除</button></div></div>
-          <div class="row sub">
+          <div class="row sub" id="codex-streaming-row" hidden>
             <div class="what"><label for="streaming-asr">邊講邊出字</label><p id="streaming-asr-note">實驗功能。使用 Codex 線上辨識時可開啟。</p></div>
             <input id="streaming-asr" type="checkbox" role="switch" class="switch" aria-describedby="streaming-asr-note" disabled></div>
         </div>

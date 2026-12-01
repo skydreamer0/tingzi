@@ -221,3 +221,5 @@ dialog::backdrop { background: rgb(10 12 30 / 0.45); }
 .engine-logo { flex: none; width: 20px; height: 20px; }
 .engine-logo-codex { background: currentColor; mask: url("icons/codex.svg") center / contain no-repeat; }
 .engine-logo-claude { background: url("icons/claude.svg") center / contain no-repeat; }
+
+#claude-advanced { margin-top: 12px; }

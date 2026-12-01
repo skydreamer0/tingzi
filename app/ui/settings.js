@@ -270,6 +270,8 @@ function showEngine() {
   renderEngineChoice();
   const engine = byId('engine').value;
   byId('engine-note').textContent = engineNotes[engine]();
+  byId('claude-preferences-row').hidden = engine !== 'claude' && !panel?.prefs.ClaudeDictation?.use_claude_login;
+  byId('codex-streaming-row').hidden = engine !== 'codex';
   const streaming = byId('streaming-asr');
   streaming.disabled = engine !== 'codex';
   byId('streaming-asr-note').textContent = streaming.disabled

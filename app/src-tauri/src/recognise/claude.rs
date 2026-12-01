@@ -370,9 +370,44 @@ impl Provider for WorkerProvider<'_> {
     }
 }
 
+#[derive(Default)]
+struct SpeakCue {
+    capture_seen: bool,
+    shown: bool,
+}
+
+impl SpeakCue {
+    /// True on the first recording tick with native frames and an open service.
+    fn tick(&mut self, step: &crate::audio::b2::source::Step, recording: bool) -> bool {
+        use crate::audio::b2::source::Step;
+        self.capture_seen |= matches!(step, Step::Consumed(n) if *n > 0);
+        if self.shown || !self.capture_seen || !recording {
+            return false;
+        }
+        self.shown = true;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speak_cue_waits_for_native_frames_and_the_service_once() {
+        use crate::audio::b2::source::Step;
+        let mut mic_first = SpeakCue::default();
+        assert!(!mic_first.tick(&Step::Consumed(64), false));
+        assert!(mic_first.tick(&Step::Closed, true));
+        assert!(!mic_first.tick(&Step::Consumed(64), true));
+        let mut network_first = SpeakCue::default();
+        assert!(!network_first.tick(&Step::Closed, true));
+        assert!(!network_first.tick(&Step::Consumed(0), true));
+        assert!(network_first.tick(&Step::Consumed(64), true));
+        let mut stopped = SpeakCue::default();
+        assert!(!stopped.tick(&Step::Consumed(64), false));
+        assert!(!stopped.tick(&Step::Closed, false));
+    }
 
     #[test]
     fn a_saved_choice_without_consent_cannot_start_a_round() {
@@ -575,6 +610,7 @@ impl Admitted {
         let mut status = Status::Connecting;
         let mut version = owner.controls().preview.version();
         let mut notices = 0;
+        let mut speak_cue = SpeakCue::default();
         loop {
             if let Some((seq, notice)) = claude_transport::latest_notice(id) {
                 if seq > notices {
@@ -637,9 +673,13 @@ impl Admitted {
                                 Update::Error("Claude 連線逾時，未開始辨識。".into())
                             });
                         }
-                        emit(Update::Ready);
                     }
                     status = ui.status;
+                    // A successful connection alone does not mean the mic has delivered audio.
+                    // Keep consuming and buffering native samples during the handshake.
+                    if speak_cue.tick(&step, self.ctl.recording()) {
+                        emit(Update::Ready);
+                    }
                     if ui.preview.version() != version {
                         version = ui.preview.version();
                         if !self.ctl.cancelled() {

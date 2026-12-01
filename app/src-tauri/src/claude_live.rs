@@ -51,15 +51,11 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
     let live = here.mode() == deliver::Mode::Insert && target.window != 0;
     let sound = prefs.claude_dictation.sound;
     crate::claudio_hotkey::mark(app, crate::claudio_hotkey::Mark::Recording);
-    // Claudio plays "Tink" as recording is armed.
-    if sound {
-        crate::sys::play_cue(true);
-    }
     // Retained audio from an earlier engine is neither reused nor sent to Claude.
     crate::show(
         app,
         "recording",
-        "正在連線 Claude，取消不會交付文字",
+        "正在準備，等顯示「可以說話」",
         "",
         false,
     );
@@ -74,9 +70,17 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
                 return;
             }
             match update {
-                Update::Ready => post_live(&app, id, &control, |app| {
-                    crate::show(app, "recording", "Claude 錄音中", "", false);
-                }),
+                Update::Ready => {
+                    let ready_control = control.clone();
+                    post_live(&app, id, &control, move |app| {
+                        if ready_control.recording() {
+                            crate::show(app, "recording", "Claude 可以說話", "", false);
+                            if sound {
+                                crate::sys::play_cue(true);
+                            }
+                        }
+                    });
+                }
                 Update::Finalizing => {
                     // Claudio plays "Pop" when the key is released.
                     if sound {
