@@ -249,11 +249,15 @@ fn press_with_control(letter: VIRTUAL_KEY) -> bool {
 /// Types `text` at the caret of the program in front, as key presses that carry the characters
 /// themselves (Claudio posts `keyboardSetUnicodeString` events, 40 characters at a time). It goes
 /// through neither the clipboard nor the input method. False when not every key could be sent.
+///
+/// Unlike Claudio's batches, each UTF-16 unit is sent alone and the program is given time to take
+/// it before the next. Sent as one batch, " hello wrld" arrived in Windows 11 Notepad as ten "d":
+/// once the program falls behind, every queued press of this kind reads as the latest character.
 pub fn type_text(text: &str) -> bool {
-    let mut strokes = Vec::new();
-    for unit in text.encode_utf16() {
-        for up in [false, true] {
-            strokes.push(INPUT {
+    text.encode_utf16().all(|unit| {
+        let strokes: Vec<INPUT> = [false, true]
+            .into_iter()
+            .map(|up| INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 {
                     ki: KEYBDINPUT {
@@ -264,16 +268,35 @@ pub fn type_text(text: &str) -> bool {
                         dwExtraInfo: 0,
                     },
                 },
-            });
+            })
+            .collect();
+        let sent = send_all(&strokes);
+        settle();
+        sent
+    })
+}
+
+/// Waits until the program in front has taken the keys sent so far: a moment for Windows to
+/// deliver them, then two round trips through its message queue. The first can be answered just
+/// before the program reads the key; the second only after it has handled it.
+fn settle() {
+    use windows::Win32::UI::WindowsAndMessaging::WM_NULL;
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    // SAFETY: WM_NULL carries nothing; a window that is gone or hung only makes the call return early.
+    unsafe {
+        let window = GetForegroundWindow();
+        for _ in 0..2 {
+            let _ = SendMessageTimeoutW(window, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 100, None);
         }
     }
-    send_all(&strokes)
 }
 
 /// Presses Backspace `count` times, each one deleting the character before the caret.
 pub fn press_backspaces(count: usize) -> bool {
     let strokes: Vec<INPUT> = (0..count).flat_map(|_| [key(VK_BACK, false), key(VK_BACK, true)]).collect();
-    send_all(&strokes)
+    let sent = send_all(&strokes);
+    settle();
+    sent
 }
 
 /// Sends key events in batches of 40 key presses, as Claudio does, so no single call floods the queue.
