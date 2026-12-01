@@ -258,7 +258,7 @@ fn press_with_control(letter: VIRTUAL_KEY) -> bool {
 /// so the program's input method is switched to direct input while typing, then back.
 pub fn type_text(text: &str) -> bool {
     with_input_method_closed(|| {
-        let mut field = FieldReader::focused();
+        let mut field = field_to_watch();
         text.chars().all(|character| {
             let mut units = [0u16; 2];
             // A character outside the basic plane is two units; they go together, high one first.
@@ -289,6 +289,20 @@ pub fn type_text(text: &str) -> bool {
 /// them. When the field can be read, that means its text changed: in Windows 11 Notepad a round
 /// trip through the window's message queue was not enough, and "hello" still arrived as "eello"
 /// with no input method. Otherwise the program's queue is waited on and a few milliseconds more.
+/// The field found too slow to read while typing, by its window.
+static SLOW_FIELD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+fn field_id() -> isize {
+    let now = spot();
+    if now.focus != 0 { now.focus } else { now.window }
+}
+
+/// The focused field, for waiting on, unless it was already found too slow to read.
+fn field_to_watch() -> Option<FieldReader> {
+    let id = field_id();
+    (id == 0 || SLOW_FIELD.load(std::sync::atomic::Ordering::SeqCst) != id).then(FieldReader::focused).flatten()
+}
+
 fn pressed(field: &mut Option<FieldReader>, strokes: &[INPUT]) -> bool {
     use std::time::{Duration, Instant};
     // Reading a long document for every key costs more as it grows; past this, stop reading.
@@ -314,6 +328,11 @@ fn pressed(field: &mut Option<FieldReader>, strokes: &[INPUT]) -> bool {
                 break;
             }
         }
+    }
+    if before.as_ref().is_some_and(|(_, quick)| !quick) {
+        // Remembered for the field's later updates, so a long document is read once, not once
+        // per update (each read of 100,000 characters in Word took about 280 ms).
+        SLOW_FIELD.store(field_id(), std::sync::atomic::Ordering::SeqCst);
     }
     if !waited {
         // The field is slow to read, cannot be read, or did not change (a length limit, or the
@@ -392,7 +411,7 @@ fn settle() {
 /// Presses Backspace `count` times, each one deleting the character before the caret.
 pub fn press_backspaces(count: usize) -> bool {
     // One at a time, as characters are typed: Notepad dropped some of a batch of 19.
-    let mut field = FieldReader::focused();
+    let mut field = field_to_watch();
     (0..count).all(|_| pressed(&mut field, &[key(VK_BACK, false), key(VK_BACK, true)]))
 }
 
