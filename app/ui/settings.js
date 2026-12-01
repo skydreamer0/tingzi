@@ -206,10 +206,10 @@ function renderEngineChoice() {
     button.setAttribute('aria-pressed', String(button.dataset.engine === active));
     button.disabled = Boolean(busy || choosingEngine);
   }
-  byId('claude-reason').textContent = problem && !panel.prefs.ClaudeDictation?.use_claude_login
-    ? '點選 Claude 即可啟用，第一次使用時會先詢問。'
-    : problem || '';
-  byId('claude-reason').hidden = !problem;
+  const activeProblem = active === 'claude' ? problem : null;
+  byId('claude-reason').textContent = activeProblem || '';
+  byId('claude-reason').hidden = !activeProblem;
+  byId('claude-revoke-row').hidden = !panel.prefs.ClaudeDictation?.use_claude_login;
   byId('engine-current').textContent = active === 'claude' && problem
     ? '已儲存：Claude（尚未可用，請手動選擇其他辨識方式）'
     : '使用中：' + engineNames[active] + (busy ? '（錄音或辨識中，暫停切換）' : '');
@@ -258,11 +258,10 @@ for (const button of engineButtons) {
     try {
       if (button.dataset.engine === 'claude' && !await prepareClaudeChoice()) return;
       byId('engine').value = button.dataset.engine;
-      showEngine();
       await store(byId('engine'));
     } finally {
       choosingEngine = false;
-      renderEngineChoice();
+      showEngine();
     }
   });
 }
@@ -270,10 +269,12 @@ function showEngine() {
   renderEngineChoice();
   const engine = byId('engine').value;
   byId('engine-note').textContent = engineNotes[engine]();
-  byId('claude-preferences-row').hidden = engine !== 'claude' && !panel?.prefs.ClaudeDictation?.use_claude_login;
-  byId('codex-streaming-row').hidden = engine !== 'codex';
+  // Draft choices can expose setup for Local/API; cloud panels require the saved engine.
+  const active = panel ? savedEngine() : null;
+  byId('claude-preferences-row').hidden = active !== 'claude';
+  byId('codex-streaming-row').hidden = active !== 'codex';
   const streaming = byId('streaming-asr');
-  streaming.disabled = engine !== 'codex';
+  streaming.disabled = active !== 'codex';
   byId('streaming-asr-note').textContent = streaming.disabled
     ? '實驗功能。使用 Codex 線上辨識時可開啟。'
     : '實驗功能。每次停頓後，剛說完的句子會直接打進錄音開始時游標所在的欄位。開著 AI 潤稿，或「辨識完成後」不是「自動插入並複製文字」時，句子先顯示在浮窗，停錄後才處理全文。錄音片段會經 Codex 傳到 ChatGPT 辨識。';
@@ -460,7 +461,7 @@ function store(control) {
       if (engineChange) engineWaiting = '';
       say(engineWaiting || '已套用。', !engineWaiting);
     } catch (reason) {
-      if (control.id === 'engine' && selected === 'claude') {
+      if (control.id === 'engine' && (selected === 'claude' || selected === 'codex')) {
         // Claude has no editable URL or key on this page. A denied choice must not look active,
         // open a terminal, or retry a recording with a different engine.
         byId('engine').value = savedEngine();
@@ -584,6 +585,22 @@ byId('claude-preferences').addEventListener('change', event => {
         note.textContent = String(reason);
       }
     });
+  }
+});
+
+byId('claude-revoke').addEventListener('click', async () => {
+  const login = byId('claude-login');
+  const button = byId('claude-revoke');
+  button.disabled = true;
+  try {
+    login.checked = false;
+    login.dispatchEvent(new Event('change', { bubbles: true }));
+    await storing;
+    const optedIn = Boolean(panel.prefs.ClaudeDictation?.use_claude_login);
+    login.checked = optedIn;
+    say(optedIn ? byId('claude-pref-status').textContent : '已撤回 Claude 語音授權。', !optedIn);
+  } finally {
+    button.disabled = false;
   }
 });
 

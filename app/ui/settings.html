@@ -249,6 +249,9 @@
         <p class="note" data-mac="自訂詞、辨識紀錄和本機語音辨識都在這台電腦上處理。只有在「語音」頁選用線上辨識時，錄音才會送到你選的服務。開啟「AI 潤稿」時，辨識出的文字（不是錄音）會送到你填的潤稿服務；開啟「用語音改寫選取的文字」時，你選取的文字也會送去。">注音組字、學習資料、自訂詞和本機語音辨識都在這台電腦上處理。只有在「語音」頁選用線上辨識時，錄音才會送到你選的服務。開啟「AI 潤稿」時，辨識出的文字（不是錄音）會送到你填的潤稿服務；開啟「用語音改寫選取的文字」時，你選取的文字也會送去。</p>
         <h2>這台電腦上的資料</h2>
         <div class="card">
+          <div class="row" id="claude-revoke-row" hidden>
+            <div class="what"><span class="name">Claude 語音授權</span><p>撤回後，聽字不再使用 Claude Code 登入辨識語音。</p></div>
+            <button type="button" class="button" id="claude-revoke">撤回授權</button></div>
           <div class="row">
             <div class="what"><label for="keep-history">保留最近 50 則辨識紀錄</label><p id="history-note" data-mac="沒貼上的文字可以從浮窗的紀錄取回，或按 Option+Shift+Z 再貼一次上一則。">沒貼上的文字可以從浮窗的紀錄取回，或按 Alt+Shift+Z 再貼一次上一則。</p></div>
             <div class="group"><button id="history-clear" type="button" class="button" aria-label="清除辨識紀錄">清除</button><input id="keep-history" type="checkbox" role="switch" class="switch"></div></div>
