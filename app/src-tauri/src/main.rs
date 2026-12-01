@@ -5,6 +5,7 @@ mod api;
 mod native_draft;
 mod apps;
 mod claude_live;
+mod claudio_check;
 mod claudio_hotkey;
 mod claudio_trigger;
 mod audio;
@@ -1398,6 +1399,9 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.len() >= 2 && arguments[0] == "--transcribe" {
         std::process::exit(transcribe_files(&arguments[1..]));
+    }
+    if arguments.first().map(String::as_str) == Some("--claudio-check") {
+        std::process::exit(claudio_check::run(&arguments[1..]));
     }
     if arguments.len() >= 2 && arguments[0] == "--refine" {
         std::process::exit(refine_text(&arguments[1..].join(" ")));

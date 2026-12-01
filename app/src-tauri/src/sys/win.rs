@@ -343,6 +343,27 @@ pub fn focused_field_editable() -> bool {
     }
 }
 
+/// The whole text of the focused field, for the real-machine check of live typing: its value, or
+/// for a document its text. None when the field exposes neither.
+pub fn focused_field_text() -> Option<String> {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationTextPattern, IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
+    };
+    // SAFETY: COM is initialised on this thread before use; every call returns an owned object or an error.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let automation = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let focused = automation.GetFocusedElement().ok()?;
+        if let Ok(value) = focused.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            if let Ok(text) = value.CurrentValue() {
+                return Some(text.to_string());
+            }
+        }
+        let text = focused.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?;
+        Some(text.DocumentRange().ok()?.GetText(-1).ok()?.to_string())
+    }
+}
+
 type KeySeen = Box<dyn Fn(u16, bool) -> bool + Send + Sync>;
 static KEYS_SEEN: std::sync::OnceLock<KeySeen> = std::sync::OnceLock::new();
 

@@ -103,6 +103,7 @@ cargo build --release
 - 設定環境變數 `TINGZI_RECORD_KEY` 為一個字母（例如 `T`）再啟動開發版，它會改用該字母當錄音鍵，並使用另一組執行個體名稱，可以和已安裝的版本同時執行。
 - 程式執行中時，再執行一次並加上 `--show`、`--settings`、`--edit` 或 `--open-wav 音檔.wav`，要求會交給執行中的那一份。
 - `Tingzi.exe --transcribe 音檔.wav` 不開視窗，直接用 Codex 線上辨識；在音檔前加上 `--local` 改用本機辨識，`--api` 改用設定裡的自選線上服務，`--codex` 明確指定 Codex。
+- `Tingzi.exe --claudio-check typing [說明]` 不錄音也不連網：倒數 5 秒讓你點進一個空白文字欄位，再用即時出字的程式碼打一串固定的暫定稿、分段與定稿（含中英相接、改中間的字、組合字與表情、整段退掉、定稿加標點），每一步讀回欄位內容比對。`Tingzi.exe --claudio-check keys [space|right_option|right_command|caps_lock|f13|f14|f15] [hold|toggle] [秒數]` 安裝觸發鍵的鍵盤掛鉤，列出每次按下、放開與觸發鍵的決定（開始錄音、照常送出、結束），按住空白鍵開始時會退掉打出的空格、結束時補回。兩者的結果都存在資料夾裡的 `claudio-check-typing.txt`、`claudio-check-keys.txt`；在 PowerShell 用 `& .\Tingzi.exe --claudio-check typing | Out-Host` 執行可以同時看到輸出。
 
 ## 已知限制
 

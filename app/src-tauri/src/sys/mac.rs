@@ -371,6 +371,37 @@ pub fn focused_field_editable() -> bool {
     }
 }
 
+/// The whole text of the focused field (its AXValue), for the real-machine check of live typing.
+/// None when the field has no text value.
+pub fn focused_field_text() -> Option<String> {
+    // SAFETY: every object copied here is released here; a failed copy leaves the pointer null.
+    unsafe {
+        let system = AXUIElementCreateSystemWide();
+        if system.is_null() {
+            return None;
+        }
+        let focused_name = CFString::from_static_string("AXFocusedUIElement");
+        let mut focused: *const c_void = std::ptr::null();
+        let found = AXUIElementCopyAttributeValue(system, focused_name.as_concrete_TypeRef(), &mut focused) == 0 && !focused.is_null();
+        CFRelease(system);
+        if !found {
+            return None;
+        }
+        let value_name = CFString::from_static_string("AXValue");
+        let mut value: *const c_void = std::ptr::null();
+        let copied = AXUIElementCopyAttributeValue(focused, value_name.as_concrete_TypeRef(), &mut value) == 0 && !value.is_null();
+        CFRelease(focused);
+        if !copied {
+            return None;
+        }
+        if core_foundation::base::CFGetTypeID(value) != CFString::type_id() {
+            CFRelease(value);
+            return None;
+        }
+        Some(CFString::wrap_under_create_rule(value as CFStringRef).to_string())
+    }
+}
+
 type KeySeen = Box<dyn Fn(u16, bool) -> bool + Send + Sync>;
 static KEYS_SEEN: OnceLock<KeySeen> = OnceLock::new();
 static KEY_TAP: std::sync::atomic::AtomicPtr<c_void> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
