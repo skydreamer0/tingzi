@@ -4513,6 +4513,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-global-shortcut",
  "tempfile",
+ "unicode-segmentation",
  "windows 0.58.0",
  "winreg",
 ]

@@ -1,13 +1,17 @@
 //! Tauri edge for the shared B2 worker. This never resolves a provider or touches
 //! credentials. Registration/preflight are the recogniser's responsibility.
 use crate::{
-    deliver::{self, Desktop},
+    deliver::{self, Desk, Desktop},
+    live_diff::{self, Shown, Typist},
     recognise::claude::{self, RoundControl, Update},
     settings::Settings,
     Session,
 };
-use std::{num::NonZeroU64, sync::atomic::Ordering::SeqCst};
+use std::{num::NonZeroU64, sync::atomic::Ordering::SeqCst, time::Duration};
 use tauri::{AppHandle, Manager};
+
+/// Shown when a live-typed recording ends without its text being finished in the field.
+const KEPT_IN_FIELD: &str = "已即時輸入的文字留在欄位";
 
 pub(crate) fn start(app: &AppHandle, prefs: &Settings) {
     // Fail closed before reserving generation, target or opening I/O.
@@ -30,6 +34,14 @@ pub(crate) fn start(app: &AppHandle, prefs: &Settings) {
     let here = crate::apps::effective(prefs, rule.as_ref());
     let control = admitted.control();
     *session.claude_live.lock().unwrap() = Some(control.clone());
+    // Claudio types into the focused field while the user speaks. Here that happens only when
+    // this recording's text is to be inserted and recording started from a known place.
+    let live = here.mode() == deliver::Mode::Insert && target.window != 0;
+    let sound = prefs.claude_dictation.sound;
+    // Claudio plays "Tink" as recording is armed.
+    if sound {
+        crate::sys::play_cue(true);
+    }
     // Retained audio from an earlier engine is neither reused nor sent to Claude.
     crate::show(
         app,
@@ -41,48 +53,157 @@ pub(crate) fn start(app: &AppHandle, prefs: &Settings) {
     let app = app.clone();
     std::thread::spawn(move || {
         let current = || app.state::<Session>().run.load(SeqCst) == id.get();
+        let mut typist = Typist::new(live);
+        let mut keys = FieldKeys(Desktop::new(target));
         admitted.run(id, target, here.microphone_name.as_deref(), |update| {
             if !current() {
+                typist.stop();
                 return;
             }
             match update {
                 Update::Ready => post_live(&app, id, &control, |app| {
                     crate::show(app, "recording", "Claude 錄音中", "", false);
                 }),
-                Update::Finalizing => post_live(&app, id, &control, |app| {
-                    crate::show(app, "working", "Claude 定稿中・再點一下取消", "", false);
-                }),
-                Update::Preview(value) => post_live(&app, id, &control, move |app| {
-                    crate::change_streaming_preview(app, |preview| preview.adopt(id.get(), value));
-                }),
+                Update::Finalizing => {
+                    // Claudio plays "Pop" when the key is released.
+                    if sound {
+                        crate::sys::play_cue(false);
+                    }
+                    post_live(&app, id, &control, |app| {
+                        crate::show(app, "working", "Claude 定稿中・再點一下取消", "", false);
+                    })
+                }
+                Update::Preview(value) => {
+                    if !control.cancelled() {
+                        let shown = live_text(&value, &here);
+                        typist.show(&shown, &mut keys);
+                    }
+                    post_live(&app, id, &control, move |app| {
+                        crate::change_streaming_preview(app, |preview| preview.adopt(id.get(), value));
+                    })
+                }
                 Update::Done(result) => {
                     if control.cancelled() {
-                        return post_terminal(&app, id, &control, Terminal::Cancelled);
+                        typist.stop();
+                        return post_terminal(&app, id, &control, Terminal::Cancelled, typist.typed());
                     }
-                    let terminal = if let Some((spot, mut confirmed)) = result {
-                        let raw = std::mem::take(&mut confirmed.text);
-                        confirmed.text = format_final(&raw, &here, rule.as_ref());
-                        let visible = confirmed.text.clone();
-                        let accepted =
-                            confirmed.deliver(here.mode(), &mut Desktop::new(spot), || {
-                                if control.cancelled() {
-                                    0
-                                } else {
-                                    app.state::<Session>().run.load(SeqCst)
-                                }
-                            });
-                        let text = accepted.preview.unwrap_or(visible);
-                        Terminal::from_delivery(accepted.outcome, text)
-                    } else {
-                        Terminal::Error("Claude 未辨識到文字。".into())
+                    let terminal = match result {
+                        Some((spot, mut confirmed)) => {
+                            let raw = std::mem::take(&mut confirmed.text);
+                            confirmed.text = format_final(&raw, &here, rule.as_ref());
+                            if typist.live() || !typist.typed().is_empty() {
+                                finish_live(&mut typist, &mut keys, confirmed.text, &control)
+                            } else {
+                                let visible = confirmed.text.clone();
+                                let accepted =
+                                    confirmed.deliver(here.mode(), &mut Desktop::new(spot), || {
+                                        if control.cancelled() {
+                                            0
+                                        } else {
+                                            app.state::<Session>().run.load(SeqCst)
+                                        }
+                                    });
+                                let text = accepted.preview.unwrap_or(visible);
+                                Terminal::from_delivery(accepted.outcome, text)
+                            }
+                        }
+                        None => {
+                            // Claudio renders the final over the live text; an empty final clears it.
+                            if typist.live() && !typist.typed().is_empty() {
+                                wait_for_keys_up(&control);
+                                typist.show("", &mut keys);
+                            }
+                            Terminal::Error("Claude 未辨識到文字。".into())
+                        }
                     };
-                    post_terminal(&app, id, &control, terminal);
+                    post_terminal(&app, id, &control, terminal, typist.typed());
                 }
-                Update::Cancelled => post_terminal(&app, id, &control, Terminal::Cancelled),
-                Update::Error(reason) => post_terminal(&app, id, &control, Terminal::Error(reason)),
+                Update::Cancelled => {
+                    typist.stop();
+                    post_terminal(&app, id, &control, Terminal::Cancelled, typist.typed())
+                }
+                Update::Error(reason) => {
+                    typist.stop();
+                    post_terminal(&app, id, &control, Terminal::Error(reason), typist.typed())
+                }
             }
         });
     });
+}
+
+/// The keys of the real desktop, aimed at the field recording started from.
+struct FieldKeys(Desktop);
+
+impl live_diff::Keys for FieldKeys {
+    fn here(&mut self) -> bool {
+        self.0.still_there()
+    }
+    fn held(&mut self) -> bool {
+        crate::sys::modifier_held()
+    }
+    fn backspaces(&mut self, count: usize) -> bool {
+        crate::sys::press_backspaces(count)
+    }
+    fn type_text(&mut self, text: &str) -> bool {
+        crate::sys::type_text(text)
+    }
+}
+
+/// What the field shows while the user speaks: the preview's committed segments and tail joined
+/// as Claudio does, in the script the user chose. Tidying, the user's words and program rules
+/// wait for the final, whose diff then rewrites only what they changed.
+fn live_text(view: &crate::streaming_preview::Preview, prefs: &Settings) -> String {
+    let committed = view.segments.min(view.sentences.len());
+    let tail = view.sentences.get(committed).map(String::as_str);
+    let text = live_diff::target_of(&view.sentences[..committed], tail);
+    deliver::convert_script(&text, prefs.simplified)
+}
+
+/// A shortcut held to talk is still down for a moment after release; Ctrl or Alt with Backspace
+/// would be a shortcut in the user's program, so wait as the paste path does.
+fn wait_for_keys_up(control: &RoundControl) {
+    for _ in 0..40 {
+        if !crate::sys::modifier_held() || control.cancelled() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Claudio's final: the last render turns the live text into the confirmed text in place, and
+/// nothing is pasted. When that cannot happen, the field keeps what was typed and the whole
+/// result opens in the preview, without the clipboard.
+fn finish_live(typist: &mut Typist, keys: &mut FieldKeys, text: String, control: &RoundControl) -> Terminal {
+    if typist.live() {
+        wait_for_keys_up(control);
+        if control.cancelled() {
+            typist.stop();
+            return Terminal::Cancelled;
+        }
+        if typist.show(&text, keys) == Shown::Typed {
+            return Terminal::Done {
+                outcome: deliver::Outcome {
+                    copied: false,
+                    inserted: true,
+                    cancelled: false,
+                    expand: false,
+                    message: "已即時輸入文字",
+                },
+                text: String::new(),
+            };
+        }
+        typist.stop();
+    }
+    Terminal::Done {
+        outcome: deliver::Outcome {
+            copied: false,
+            inserted: false,
+            cancelled: false,
+            expand: true,
+            message: "輸入位置已變更，已即時輸入的文字留在欄位，完整結果在預覽",
+        },
+        text,
+    }
 }
 
 fn format_final(heard: &str, prefs: &Settings, rule: Option<&crate::apps::AppRule>) -> String {
@@ -132,10 +253,15 @@ impl Terminal {
     }
 }
 
-fn post_terminal(app: &AppHandle, id: NonZeroU64, control: &RoundControl, terminal: Terminal) {
+fn post_terminal(app: &AppHandle, id: NonZeroU64, control: &RoundControl, terminal: Terminal, typed: &str) {
     let ctl = control.clone();
+    let kept = !typed.is_empty();
     post(app, id, move |app| {
-        let (state, message, text, expand) = terminal.apply(&ctl);
+        let (state, mut message, text, expand) = terminal.apply(&ctl);
+        // Text typed while speaking is not taken back on cancel or failure, as in Claudio.
+        if kept && matches!(state, "idle" | "error") {
+            message = format!("{message}・{KEPT_IN_FIELD}");
+        }
         finish(app, state, message, text, expand);
     });
 }

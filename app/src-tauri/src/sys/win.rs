@@ -28,7 +28,8 @@ use windows::Win32::UI::Controls::Dialogs::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_C, VK_V,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    VK_C, VK_V,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -243,6 +244,58 @@ fn press_with_control(letter: VIRTUAL_KEY) -> bool {
     // SAFETY: the slice and the element size describe the same array.
     let sent = unsafe { SendInput(&strokes, std::mem::size_of::<INPUT>() as i32) };
     sent as usize == strokes.len()
+}
+
+/// Types `text` at the caret of the program in front, as key presses that carry the characters
+/// themselves (Claudio posts `keyboardSetUnicodeString` events, 40 characters at a time). It goes
+/// through neither the clipboard nor the input method. False when not every key could be sent.
+pub fn type_text(text: &str) -> bool {
+    let mut strokes = Vec::new();
+    for unit in text.encode_utf16() {
+        for up in [false, true] {
+            strokes.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(0),
+                        wScan: unit,
+                        dwFlags: if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE },
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            });
+        }
+    }
+    send_all(&strokes)
+}
+
+/// Presses Backspace `count` times, each one deleting the character before the caret.
+pub fn press_backspaces(count: usize) -> bool {
+    let strokes: Vec<INPUT> = (0..count).flat_map(|_| [key(VK_BACK, false), key(VK_BACK, true)]).collect();
+    send_all(&strokes)
+}
+
+/// Sends key events in batches of 40 key presses, as Claudio does, so no single call floods the queue.
+fn send_all(strokes: &[INPUT]) -> bool {
+    strokes.chunks(80).all(|batch| {
+        // SAFETY: the slice and the element size describe the same array.
+        let sent = unsafe { SendInput(batch, std::mem::size_of::<INPUT>() as i32) };
+        sent as usize == batch.len()
+    })
+}
+
+/// Claudio plays macOS "Tink" when recording starts and "Pop" when it stops. Windows has its own
+/// pair for speech recognition turning on and off, which is used here. Plays without waiting.
+pub fn play_cue(start: bool) {
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
+    let folder = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let file = folder.join("Media").join(if start { "Speech On.wav" } else { "Speech Off.wav" });
+    let path = HSTRING::from(file.as_os_str());
+    // SAFETY: the path is a null-terminated string that outlives the call; PlaySound copies what it needs.
+    unsafe {
+        let _ = PlaySoundW(&path, windows::Win32::Foundation::HMODULE::default(), SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+    }
 }
 
 /// A number that changes whenever any program writes to the clipboard.

@@ -229,6 +229,7 @@ mod tests {
         let choices = ClaudeDictation {
             language: "zh-TW".into(),
             keyterms: vec!["台大醫院".into()],
+            ..Default::default()
         };
         for action in [Action::Dictate, Action::Wav, Action::Rewrite] {
             assert_eq!(problem(action, &choices), Some(PRODUCT_UNAVAILABLE));

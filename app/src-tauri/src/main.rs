@@ -16,6 +16,7 @@ mod instance;
 mod layout;
 mod learn;
 mod live;
+mod live_diff;
 mod panel;
 mod paths;
 mod recognise;
