@@ -6,6 +6,9 @@ use clocked_io::ClockedIo;
 use std::task::Poll;
 #[path = "../../../src/recognise/adapter.rs"]
 mod adapter;
+#[cfg(test)]
+#[path = "../../../src/recognise/claude_wire.rs"]
+mod claude_wire;
 #[path = "../../../src/recognise/opening.rs"]
 mod opening;
 use opening::{OpenSlot, Opening};
