@@ -46,6 +46,9 @@ jobs:
             node "app/qa/overlay-${suite}-smoke.mjs" $edge
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Test x64 and x86 TSF activation without registering a keyboard
+        shell: cmd
+        run: windows\test_tsf_activation.cmd
       - name: Build
         shell: cmd
         run: windows\build.cmd
