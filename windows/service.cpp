@@ -19,9 +19,21 @@ class KeyEdit final:public ITfEditSession {
     Service* owner;
     std::optional<WPARAM> key;
     std::optional<unsigned long long> generation;
+    ComPtr<ITfComposition> retired;
+    Text retiredPreview;
+    bool retirement=false;
+    TfClientId retirementClient=TF_CLIENTID_NULL;
 public:
     KeyEdit(Service* owner,ITfContext* context,std::optional<WPARAM> key,std::optional<unsigned long long> generation={});
     ~KeyEdit();
+    void retire(ITfComposition* old,Text preview,TfClientId id){retirement=true;retired=old;retiredPreview=std::move(preview);retirementClient=id;}
+    void beforeFieldReuse(TfEditCookie ec,TfClientId id){
+        // A write lock from a different client must never end the old client's composition.
+        // Its own queued edit can end it, but must not erase text subsequently written here.
+        if(id==retirementClient)finishRetired(ec);else retiredPreview.clear();
+    }
+    bool retiringIn(ITfContext* c) const {return retired && context.Get()==c;}
+    HRESULT finishRetired(TfEditCookie ec);
     STDMETHODIMP QueryInterface(REFIID iid,void** ptr) override {
         if(!ptr)return E_POINTER;
         *ptr=nullptr;
@@ -46,6 +58,8 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
     HWND anchorParent=nullptr;
     bool losingFocus=false;
     unsigned long long compositionGeneration=0;
+    // Non-owning: a queued edit holds the service alive and removes itself on destruction.
+    std::vector<KeyEdit*> retiringEdits;
     DWORD activationFlags=0;
     DWORD learningStatus=0;
     Dictionary& dictionary() {
@@ -293,7 +307,28 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
         auto c=composingIn; auto session=new KeyEdit(this,c.Get(),0,compositionGeneration);HRESULT hr=E_FAIL;
         c->RequestEditSession(client,session,TF_ES_ASYNCDONTCARE|TF_ES_READWRITE,&hr);session->Release();
     }
+    void retireInput(){
+        auto c=composingIn;
+        KeyEdit* cleanup=nullptr;
+        if(composition && c){
+            cleanup=new KeyEdit(this,c.Get(),std::nullopt);
+            cleanup->retire(composition.Get(),input && input->active()?input->preview():Text{},client);
+            retiringEdits.push_back(cleanup);
+        }
+        hideCompositionUI();detachLayout();++compositionGeneration;
+        composition.Reset();composingIn.Reset();input.reset();losingFocus=false;shiftPending=false;
+        if(cleanup){
+            HRESULT result=E_FAIL;
+            // Cleanup needs the old client's lock. Rejection never leaves old state in the new keyboard.
+            HRESULT request=c->RequestEditSession(client,cleanup,TF_ES_ASYNCDONTCARE|TF_ES_READWRITE,&result);
+            if(FAILED(request) || FAILED(result))noteOften(editFailures,L"停用時無法清理舊組字 "+hex(FAILED(request)?request:result));
+            cleanup->Release();
+        }
+    }
 public:
+    void forgetRetired(KeyEdit* edit){
+        retiringEdits.erase(std::remove(retiringEdits.begin(),retiringEdits.end(),edit),retiringEdits.end());
+    }
     Service(){InterlockedIncrement(&liveObjects);}
     ~Service(){if(launchingFloat)CloseHandle(launchingFloat);hideCompositionUI();InterlockedDecrement(&liveObjects);}
     STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
@@ -338,7 +373,7 @@ public:
             }
         }else note(L"無法接收焦點變化 "+hex(hr));
         if(FAILED(hr)){
-            focusCookie=TF_INVALID_COOKIE;thread.Reset();client=TF_CLIENTID_NULL;input.reset();
+            retireInput();focusCookie=TF_INVALID_COOKIE;thread.Reset();client=TF_CLIENTID_NULL;
             return hr;
         }
         Text mode;
@@ -350,12 +385,12 @@ public:
         return S_OK;
     }
     STDMETHODIMP Deactivate() override {
-        endLater();detachLayout(); ComPtr<ITfKeystrokeMgr> keys;
+        retireInput();ComPtr<ITfKeystrokeMgr> keys;
         ComPtr<ITfSource> source;
         if(thread && focusCookie!=TF_INVALID_COOKIE && SUCCEEDED(thread.As(&source)))source->UnadviseSink(focusCookie);
         focusCookie=TF_INVALID_COOKIE;
         if(thread && SUCCEEDED(thread.As(&keys)))keys->UnadviseKeyEventSink(client);
-        thread.Reset();return S_OK;
+        thread.Reset();client=TF_CLIENTID_NULL;return S_OK;
     }
     STDMETHODIMP OnSetFocus(BOOL foreground) override {shiftPending=false;if(!foreground || losingFocus)endLater();else {startFloat();indicateMode();}return S_OK;}
     STDMETHODIMP OnSetFocus(ITfDocumentMgr* doc,ITfDocumentMgr*) override {
@@ -450,6 +485,14 @@ public:
         if(key && losingFocus){noteOften(keysWhileEnding,L"還在結束上一段組字時收到按鍵，這個鍵直接交給程式");return S_FALSE;}
         if(!input || (composingIn && composingIn.Get()!=c))return S_FALSE;
         if(!key && !composition)return S_FALSE;
+        // If a new activation writes the very same field before its old async cleanup,
+        // settle that specific composition under this field's current write lock first.
+        if(key && !retiringEdits.empty()){
+            std::vector<ComPtr<KeyEdit>> pending;
+            for(auto* edit:retiringEdits)if(edit->retiringIn(c))pending.emplace_back(edit);
+            for(auto& edit:pending)edit->beforeFieldReuse(ec,client);
+            if(!input || losingFocus || (composingIn && composingIn.Get()!=c))return S_FALSE;
+        }
         Input next=*input;
         const bool wasMenuOnly=menuOnly(*input);
         const bool opensMenuOnly=!composition && !input->active() && !input->selecting() && key==VK_OEM_3;
@@ -523,8 +566,23 @@ public:
     }
 };
 KeyEdit::KeyEdit(Service* s,ITfContext* c,std::optional<WPARAM> k,std::optional<unsigned long long> g):context(c),owner(s),key(k),generation(g){owner->AddRef();}
-KeyEdit::~KeyEdit(){owner->Release();}
-HRESULT KeyEdit::DoEditSession(TfEditCookie ec){return key?owner->edit(context.Get(),*key,ec,generation):owner->refresh(context.Get(),ec);}
+KeyEdit::~KeyEdit(){if(retirement)owner->forgetRetired(this);owner->Release();}
+HRESULT KeyEdit::finishRetired(TfEditCookie ec){
+    owner->forgetRetired(this);
+    auto old=std::move(retired);if(!old)return S_FALSE;
+    // Do not move the application's caret or erase changed text. GetRange fails for a
+    // composition the host has already terminated. An empty/menu-only range is untouched.
+    ComPtr<ITfRange> range;
+    if(!retiredPreview.empty() && retiredPreview.size()<ULONG_MAX && SUCCEEDED(old->GetRange(&range)) && range){
+        std::vector<wchar_t> buffer(retiredPreview.size()+1);
+        ULONG read=0;
+        if(SUCCEEDED(range->GetText(ec,0,buffer.data(),ULONG(buffer.size()),&read)) &&
+           read==retiredPreview.size() && !retiredPreview.compare(0,read,buffer.data(),read))
+            range->SetText(ec,0,L"",0);
+    }
+    return old->EndComposition(ec);
+}
+HRESULT KeyEdit::DoEditSession(TfEditCookie ec){if(retirement)return finishRetired(ec);return key?owner->edit(context.Get(),*key,ec,generation):owner->refresh(context.Get(),ec);}
 class Factory final:public IClassFactory {
     long refs=1;
 public:

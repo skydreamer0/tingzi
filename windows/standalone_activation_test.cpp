@@ -1,5 +1,22 @@
 #include "profile.h"
+#include <shlobj.h>
+#include <algorithm>
+#include <filesystem>
 #include <iostream>
+// The source-included test uses only data beside its executable, never the user's
+// learning database, word list or journal. The optional DLL mode is a separate test.
+static HRESULT fixtureFolder(REFKNOWNFOLDERID id,DWORD,HANDLE,PWSTR* out){
+    if(!out || id!=FOLDERID_LocalAppData)return E_INVALIDARG;
+    *out=nullptr;
+    wchar_t file[MAX_PATH]{};
+    DWORD size=GetModuleFileNameW(nullptr,file,MAX_PATH);
+    if(!size || size>=MAX_PATH)return E_FAIL;
+    auto root=std::filesystem::path(file).parent_path().wstring();
+    *out=static_cast<PWSTR>(CoTaskMemAlloc((root.size()+1)*sizeof(wchar_t)));
+    if(!*out)return E_OUTOFMEMORY;
+    std::copy(root.c_str(),root.c_str()+root.size()+1,*out);return S_OK;
+}
+#define SHGetKnownFolderPath fixtureFolder
 static int vendorAttempts=0;
 static constexpr CLSID vendorTestId={0x6ae9c62b,0x4354,0x4c22,{0xb1,0x4d,0x06,0x16,0xe4,0xaf,0xd0,0xbd}};
 static HRESULT interceptedCreate(REFCLSID cls, IUnknown* outer, DWORD context, REFIID iid, void** out) {
@@ -9,6 +26,7 @@ static HRESULT interceptedCreate(REFCLSID cls, IUnknown* outer, DWORD context, R
 #define CoCreateInstance interceptedCreate
 #include "service.cpp"
 #undef CoCreateInstance
+#undef SHGetKnownFolderPath
 #include "standalone_test_thread.h"
 #include "standalone_test_context.h"
 struct ThreadKeyboardState {
@@ -88,7 +106,21 @@ int wmain(int argc,wchar_t** argv){
     second.rejectAsync=false;mgr.sink->OnSetFocus(TRUE);second.flush();
     check(second.text.empty()&&key(first,'U')&&first.text==L"ㄧ","focus return retries failed cleanup");
     key(first,VK_ESCAPE);
+    key(first,'S');int oldSelection=first.selectionWrites;
+    service->Deactivate(); // Do not flush: Windows may deliver a queued cancellation after reactivation.
+    TestThread next;
+    check(SUCCEEDED(service->ActivateEx(&next,43,TF_TMAE_SECUREMODE)) && next.sink,"reactivates while old field cleanup is pending");
+    BOOL ate=FALSE;
+    if(next.sink)next.sink->OnKeyDown(&second,'U',0,&ate);
+    check(ate && second.text==L"ㄧ","first key in new field is not held by old activation");
+    first.flush();
+    check(first.text.empty() && first.selectionWrites==oldSelection && second.text==L"ㄧ","retired field clears only its own preedit and does not move the caret");
+    if(next.sink)next.sink->OnKeyDown(&second,VK_ESCAPE,0,&ate);
+    if(next.sink)next.sink->OnKeyDown(&second,'S',0,&ate);
     service->Deactivate();
+    second.text=L"host-owned"; // The host changed the old range before its pending cancellation.
+    second.flush();
+    check(second.text==L"host-owned","retired cleanup preserves host edits");
     first.flush();second.flush();
     ok=ok&&mgr.unadvised==1&&!mgr.sink;
     // A failed focus subscription must never expose a key sink; a failed key
@@ -104,6 +136,29 @@ int wmain(int argc,wchar_t** argv){
     check(SUCCEEDED(service->ActivateEx(&retry,43,TF_TMAE_SECUREMODE)) && retry.sink,"activation can retry after registration failure");
     service->Deactivate();
     check(!retry.sink && retry.focusRemoved==2,"deactivation removes retried subscriptions");
+    TestThread partial;
+    partial.failAfterCallback=true;
+    partial.whenPublished=[&](ITfKeyEventSink* s){s->OnKeyDown(&first,'S',0,&ate);};
+    check(FAILED(service->ActivateEx(&partial,44,TF_TMAE_SECUREMODE)) && ate && !partial.sink,"rollback handles a composition started inside failed advice");
+    partial.failAfterCallback=false;
+    partial.whenPublished={};
+    check(SUCCEEDED(service->ActivateEx(&partial,44,TF_TMAE_SECUREMODE)) && partial.sink,"retry after reentrant failure");
+    if(partial.sink)partial.sink->OnKeyDown(&first,'U',0,&ate);
+    first.flush();
+    check(ate && first.text==L"ㄧ","late rollback cannot erase a new composition in the same field");
+    if(partial.sink)partial.sink->OnKeyDown(&first,VK_ESCAPE,0,&ate);
+    service->Deactivate();first.flush();second.flush();
+    // Two retired sessions in the same field; the new client's text is identical
+    // to theirs. Content comparison alone would erase the new composition.
+    for(TfClientId id:{TfClientId(51),TfClientId(52),TfClientId(53)}){
+        check(SUCCEEDED(service->ActivateEx(&partial,id,TF_TMAE_SECUREMODE)) && partial.sink,"starts a distinct keyboard client");
+        if(partial.sink)partial.sink->OnKeyDown(&first,'S',0,&ate);
+        if(id!=53)service->Deactivate();
+    }
+    first.flush();
+    check(ate && first.text==L"ㄋ","retired clients cannot erase identical new text");
+    if(partial.sink)partial.sink->OnKeyDown(&first,VK_ESCAPE,0,&ate);
+    service->Deactivate();first.flush();
     compositionSink.Reset();service->Release();
     if(tested)FreeLibrary(tested);
     std::cout<<(ok?"PASS ":"FAIL ")<<"standalone TSF contract deactivation\n";

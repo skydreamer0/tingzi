@@ -6,6 +6,7 @@ public:
     ComPtr<ITfKeyEventSink> sink;
     int advised=0,unadvised=0,focusAdvised=0,focusRemoved=0;
     HRESULT keyResult=S_OK,focusResult=S_OK;
+    bool failAfterCallback=false;
     std::function<void(ITfKeyEventSink*)> whenPublished;
     STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
         if(!out)return E_POINTER;
@@ -33,6 +34,7 @@ public:
         if(FAILED(keyResult))return keyResult;
         sink=pSink;++advised;
         if(whenPublished)whenPublished(pSink);
+        if(failAfterCallback){sink.Reset();return E_FAIL;}
         return S_OK;
     }
     STDMETHODIMP UnadviseKeyEventSink(TfClientId tid) override {sink.Reset();++unadvised;return S_OK;}
