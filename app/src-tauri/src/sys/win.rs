@@ -250,30 +250,72 @@ fn press_with_control(letter: VIRTUAL_KEY) -> bool {
 /// themselves (Claudio posts `keyboardSetUnicodeString` events, 40 characters at a time). It goes
 /// through neither the clipboard nor the input method. False when not every key could be sent.
 ///
-/// Unlike Claudio's batches, each UTF-16 unit is sent alone and the program is given time to take
+/// Unlike Claudio's batches, each character is sent alone and the program is given time to take
 /// it before the next. Sent as one batch, " hello wrld" arrived in Windows 11 Notepad as ten "d":
 /// once the program falls behind, every queued press of this kind reads as the latest character.
+/// macOS hands such key events straight to the field; on Windows an input method in Chinese mode
+/// still takes them (Microsoft Zhuyin turned "hello" into "eello" and moved "。" before English
+/// words), so the program's input method is switched to direct input while typing, then back.
 pub fn type_text(text: &str) -> bool {
-    text.encode_utf16().all(|unit| {
-        let strokes: Vec<INPUT> = [false, true]
-            .into_iter()
-            .map(|up| INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(0),
-                        wScan: unit,
-                        dwFlags: if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE },
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            })
-            .collect();
-        let sent = send_all(&strokes);
-        settle();
-        sent
+    with_input_method_closed(|| {
+        text.chars().all(|character| {
+            let mut units = [0u16; 2];
+            // A character outside the basic plane is two units; they go together, high one first.
+            let strokes: Vec<INPUT> = character
+                .encode_utf16(&mut units)
+                .iter()
+                .flat_map(|&unit| {
+                    [false, true].map(|up| INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VIRTUAL_KEY(0),
+                                wScan: unit,
+                                dwFlags: if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE },
+                                time: 0,
+                                dwExtraInfo: 0,
+                            },
+                        },
+                    })
+                })
+                .collect();
+            let sent = send_all(&strokes);
+            settle();
+            sent
+        })
     })
+}
+
+/// Runs `work` with the input method of the field in front closed (direct input), the way a user
+/// switches it to English, and opens it again afterwards if it was open.
+fn with_input_method_closed<T>(work: impl FnOnce() -> T) -> T {
+    use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
+    const WM_IME_CONTROL: u32 = 0x0283;
+    const IMC_GETOPENSTATUS: usize = 0x0005;
+    const IMC_SETOPENSTATUS: usize = 0x0006;
+    let now = spot();
+    let field = handle(if now.focus != 0 { now.focus } else { now.window });
+    // SAFETY: the messages carry plain numbers; a window that is gone or hung only makes a call fail.
+    let ime = unsafe { ImmGetDefaultIMEWnd(field) };
+    let ask = |command: usize, value: isize| -> Option<usize> {
+        let mut answer = 0usize;
+        // SAFETY: as above.
+        let done = unsafe {
+            SendMessageTimeoutW(ime, WM_IME_CONTROL, WPARAM(command), LPARAM(value), SMTO_ABORTIFHUNG, 200, Some(&mut answer))
+        };
+        (done.0 != 0).then_some(answer)
+    };
+    let close = !ime.0.is_null() && ask(IMC_GETOPENSTATUS, 0).is_some_and(|open| open != 0);
+    if close {
+        let _ = ask(IMC_SETOPENSTATUS, 0);
+        settle();
+    }
+    let result = work();
+    if close {
+        settle();
+        let _ = ask(IMC_SETOPENSTATUS, 1);
+    }
+    result
 }
 
 /// Waits until the program in front has taken the keys sent so far: a moment for Windows to
