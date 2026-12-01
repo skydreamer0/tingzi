@@ -1,13 +1,16 @@
-//! Real-machine checks for the parts of Claudio's live typing and trigger key that need no Claude
-//! service: `--claudio-check typing [label]` types a fixed run of dictation updates into the field
-//! that has the focus and reads the field back after each one; `--claudio-check keys [key] [mode]
-//! [seconds]` watches the physical trigger key and reports what the trigger would do, backspacing
-//! and restoring the held Space as a recording that typed nothing would; `--claudio-check login`
-//! reports which Claude Code sign-in this computer would offer without connecting anywhere.
+//! Real-machine checks that the app cannot make by itself: `--claudio-check typing [label]` types a
+//! fixed run of dictation updates into the field that has the focus and reads the field back after
+//! each one; `--claudio-check keys [key] [mode] [seconds]` watches the physical trigger key and
+//! reports what the trigger would do, backspacing and restoring the held Space as a recording that
+//! typed nothing would; `--claudio-check login` reports which Claude Code sign-in this computer would
+//! offer without connecting anywhere. None of those three records or connects.
+//! `--claudio-check connect [language]` is the exception and says so in its own output: it opens one
+//! real voice-stream connection and closes it again, carrying no audio and no vocabulary, so the one
+//! thing it proves is that the service answers this login on the wire.
 //!
-//! Every check uses the same code the app uses (`live_diff`, `claudio_trigger`, `sys`, `auth`), with
-//! no recording and no network. Results go to the console when it is redirected, and to a text file
-//! in the app's data folder whose path is printed at the end.
+//! Every check uses the same code the app uses (`live_diff`, `claudio_trigger`, `sys`, `auth`,
+//! `claude_transport`). Results go to the console when it is redirected, and to a text file in the
+//! app's data folder whose path is printed at the end.
 
 use crate::claudio_trigger::{Action, Armed, Key, Mode, Trigger, DEFAULT_DELAY_MS};
 use crate::deliver::{Desk, Desktop, Spot};
@@ -45,11 +48,29 @@ pub fn run(arguments: &[String]) -> i32 {
         Some("typing") => typing(arguments.get(1).map(String::as_str).unwrap_or(""), arguments.get(2).map(String::as_str)),
         Some("keys") => keys(&arguments[1..]),
         Some("login") => login(),
+        Some("connect") => connect(arguments.get(1).map(String::as_str).unwrap_or("")),
         _ => {
-            println!("用法：--claudio-check typing [說明] [只打進這個程式，例如 notepad.exe] | --claudio-check keys [space|right_option|right_command|caps_lock|f13|f14|f15] [hold|toggle] [秒數] | --claudio-check login");
+            println!("用法：--claudio-check typing [說明] [只打進這個程式，例如 notepad.exe] | --claudio-check keys [space|right_option|right_command|caps_lock|f13|f14|f15] [hold|toggle] [秒數] | --claudio-check login | --claudio-check connect [en|zh-TW]");
             2
         }
     }
+}
+
+/// One real handshake, so a person can tell whether Claude accepts this computer's sign-in before
+/// trying a recording. Prints no token, no account and no folder, and it does not record.
+fn connect(language: &str) -> i32 {
+    let mut report = Report { lines: Vec::new() };
+    report.say(format!("聽字 {} Claude 連線檢查", env!("CARGO_PKG_VERSION")));
+    let show = if language.trim().is_empty() { "zh-TW（預設）" } else { language.trim() };
+    report.say(format!("語言：{show}（沒有錄音，沒有送出音訊與專業詞彙）"));
+    let outcome = crate::recognise::claude::handshake(language);
+    let ok = outcome.first().is_some_and(|line| line.starts_with("握手成功"));
+    for line in outcome {
+        report.say(line);
+    }
+    report.say("聽字在每次錄音前重新讀取一次登入，不會寫入、更新或刪除它，也不會把它存到別處。");
+    report.save("claudio-check-connect.txt");
+    i32::from(!ok)
 }
 
 /// Reads the Claude Code sign-in this computer would use and says what came of it: which source

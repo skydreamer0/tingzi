@@ -275,7 +275,10 @@ pub(super) fn dial(
     let tcp = tcp.ok_or(DialError::Network)?;
     tcp.set_nodelay(true).map_err(|_| DialError::Network)?;
     let wait = check()?;
-    tcp.set_read_timeout(Some(wait.min(TICK * 10)))
+    // The answer to the upgrade arrives a round trip after the request, which over a real network
+    // is far longer than one streaming tick, so the handshake waits for the rest of the dial budget
+    // instead of timing out on its own read. The short tick goes back below for the stream loop.
+    tcp.set_read_timeout(Some(wait))
         .and_then(|()| tcp.set_write_timeout(Some(wait.min(WRITE_LIMIT))))
         .map_err(|_| DialError::Network)?;
     let stream = if secure {
@@ -300,7 +303,7 @@ pub(super) fn dial(
         .max_frame_size(Some(MAX_WIRE))
         .max_message_size(Some(MAX_WIRE));
     let mut attempt = tungstenite::client::client_with_config(request, stream, Some(config));
-    let socket = loop {
+    let mut socket = loop {
         match attempt {
             Ok((socket, response)) => break upgraded(socket, &response)?,
             Err(HandshakeError::Interrupted(mid)) => {
@@ -321,6 +324,9 @@ pub(super) fn dial(
     if cancelled() {
         return Err(DialError::Cancelled);
     }
+    // Streaming is different: the loop wakes often to look at timers, the uplink and cancellation,
+    // so a read that finds nothing has to give up quickly.
+    let _ = socket.get_mut().tcp().set_read_timeout(Some(TICK * 10));
     ClaudeStream::spawn(run, socket).map_err(|_| DialError::Network)
 }
 

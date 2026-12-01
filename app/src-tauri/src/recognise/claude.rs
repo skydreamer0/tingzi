@@ -79,6 +79,10 @@ trait Approved: Sync {
 pub(crate) const NEEDS_OPT_IN: &str =
     "Claude 語音輸入是非官方整合，預設關閉。請先在「Claude 辨識偏好」開啟「使用 Claude Code 的登入」。";
 
+/// How long a handshake check keeps an accepted connection before closing it, long enough to notice
+/// a service that hangs up right after the upgrade.
+const HANDSHAKE_HOLD: Duration = Duration::from_millis(600);
+
 /// The provider this build will run: the port below, and only while the user's own consent is on.
 /// A saved engine choice, a Lab fixture or a local QA listener is not that consent.
 fn registered(choices: &ClaudeDictation) -> Option<&'static dyn Approved> {
@@ -163,6 +167,63 @@ impl Approved for VoiceStream {
             Err(other) => Err(other.into()),
         }
     }
+}
+
+/// The handshake alone, for `--claudio-check connect`: read this computer's sign-in the way a round
+/// does, open the voice stream, wait briefly to see whether the service keeps it, and close. Nothing
+/// is recorded and no audio or vocabulary is sent, so the one question it answers is whether the
+/// service accepts this login on the wire. Like the login check it reads the sign-in without waiting
+/// for the settings switch, because a person typing the command has already asked for this.
+pub(crate) fn handshake(language: &str) -> Vec<String> {
+    let service = &VOICE_STREAM;
+    let bearer = match auth::round_from(service.sign_in) {
+        Ok(bearer) => bearer,
+        Err(problem) => return vec![format!("沒有可用的登入：{}", problem.message())],
+    };
+    let language = if language.is_empty() { "zh-TW" } else { language };
+    if !service.capabilities().languages.contains(&language) {
+        return vec![format!("這個語言代碼不在支援清單中：{language}")];
+    }
+    let Some(url) = claude_transport::voice_stream_url(claude_transport::VOICE_STREAM_URL, language)
+    else {
+        return vec!["無法組成語音串流網址。".to_owned()];
+    };
+    let agent = user_agent();
+    let dial = Dial {
+        url: &url,
+        bearer: bearer.expose(),
+        user_agent: &agent,
+        keyterms: &[],
+    };
+    // A cold DNS lookup plus TLS and the upgrade together take longer than one round's connect
+    // watchdog, and this check waits for a person, so it gets its own longer budget.
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(10);
+    let mut stream = match claude_transport::dial(NonZeroU64::MIN, &dial, deadline, &|| false) {
+        Ok(stream) => stream,
+        Err(DialError::Refused(status)) => {
+            return vec![format!("握手被拒（HTTP {status}）：服務不認這份登入或這個要求。")]
+        }
+        Err(DialError::Tls) => return vec!["加密連線失敗：可能是憑證問題或攔截流量的代理。".to_owned()],
+        Err(DialError::Network) => return vec!["連不到主機：網路問題、逾時，或代理未設定。".to_owned()],
+        Err(DialError::Address) => return vec!["語音串流網址不合法。".to_owned()],
+        Err(DialError::Protocol) => return vec!["握手的要求被協定層擋下。".to_owned()],
+        Err(DialError::Cancelled) => return vec!["檢查已取消。".to_owned()],
+    };
+    let took = started.elapsed().as_millis();
+    std::thread::sleep(HANDSHAKE_HOLD);
+    let held = stream.check().is_ok();
+    drop(stream);
+    let mut lines = vec![format!(
+        "握手成功（{took} ms）：{language} 的升級要求被接受，並已正常關閉連線。"
+    )];
+    lines.push(if held {
+        "連線在關閉前都維持著。".to_owned()
+    } else {
+        "連線在關閉前已被對方中斷，代表服務接受登入但隨即結束這條連線。".to_owned()
+    });
+    lines.push("這項檢查沒有錄音，也沒有送出音訊與專業詞彙。".to_owned());
+    lines
 }
 
 struct Accepted {
@@ -454,7 +515,12 @@ pub(crate) enum Update<T> {
     Error(String),
 }
 
-const CONNECT_LIMIT: Duration = Duration::from_secs(2);
+/// How long a connection may take before the round gives up. Measured on the real service with this
+/// computer's Claude Code sign-in (2026-12-01): the upgrade answered in 0.85–1.33 s, so two seconds
+/// left no room for a cold DNS lookup or a slower link. While connecting, the Gate holds one second
+/// of what was said and then ends the round rather than dropping it quietly (`session::MAX_PREROLL`),
+/// so a long budget only helps a connection that answers fast enough to be worth waiting for.
+const CONNECT_LIMIT: Duration = Duration::from_secs(4);
 const FINALIZATION_LIMIT: Duration = Duration::from_secs(10);
 
 impl Admitted {
