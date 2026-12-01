@@ -1,4 +1,5 @@
 #include "profile.h"
+#include "shortcuts.h"
 #include <cwchar>
 #include <cstdio>
 int keyboardAction(const wchar_t* action){
@@ -36,7 +37,11 @@ int wmain(int argc,wchar_t** argv){
         int hr=keyboardAction(L"enable");
         return hr?hr:keyboardAction(L"switch");
     }
-    if(argc==2)return keyboardAction(argv[1]);
-    wprintf(L"TingziKeyboard: enable | switch | status | disable\n");
+    if(argc==2){
+        if(!wcscmp(argv[1],L"shortcuts-install"))return voiceShortcuts(false);
+        if(!wcscmp(argv[1],L"shortcuts-remove"))return voiceShortcuts(true);
+        return keyboardAction(argv[1]);
+    }
+    wprintf(L"TingziKeyboard: enable | switch | status | disable | shortcuts-install | shortcuts-remove\n");
     return 2;
 }

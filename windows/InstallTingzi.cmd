@@ -8,8 +8,7 @@ if not errorlevel 1 (
   "%~dp0TingziVersion.exe" upgrade || exit /b
   rem Earlier versions did not declare these; without them Windows will not add the keyboard from Settings.
   "%~dp0TingziSetup64.exe" categories
-  call :voiceShortcuts || exit /b
-  call :keyboards
+  if /i not "%~2"=="/machine-only" call :userSetup
   exit /b 0
 )
 reg query "HKLM\SOFTWARE\Classes\CLSID\{B6ECF4B2-9955-4C24-9BA8-3F7641F0792B}\InprocServer32" /ve /reg:32 >nul 2>&1
@@ -17,11 +16,11 @@ if not errorlevel 1 exit /b 9
 for %%f in (THIRD-PARTY-NOTICES.txt pairs.txt pairs-NOTICE.txt TingziFloat\LICENSE TingziVersion.exe TingziKeyboard.exe TingziLearning.exe TingziFloat\TingziFloat.exe) do (
   if not exist "%~dp0%%f" exit /b 4
 )
-for %%f in (TingziSetup64.exe TingziSetup32.exe TingziTextService64.dll TingziTextService32.dll README.md RemoveTingzi.cmd VoiceShortcuts.ps1) do (
+for %%f in (TingziSetup64.exe TingziSetup32.exe TingziTextService64.dll TingziTextService32.dll README.md RemoveTingzi.cmd) do (
   if not exist "%~dp0%%f" exit /b 4
 )
 if not exist "%TARGET%\" mkdir "%TARGET%" || exit /b 5
-for %%f in (TingziSetup64.exe TingziSetup32.exe TingziTextService64.dll TingziTextService32.dll README.md RemoveTingzi.cmd VoiceShortcuts.ps1) do (
+for %%f in (TingziSetup64.exe TingziSetup32.exe TingziTextService64.dll TingziTextService32.dll README.md RemoveTingzi.cmd TingziKeyboard.exe) do (
   if not exist "%TARGET%\%%f" copy /y /b "%~dp0%%f" "%TARGET%\%%f" >nul || goto copyfailed
 )
 for %%f in (Tingzi.cin phrases.txt McBopomofo-LICENSE.txt ACKNOWLEDGEMENTS.md) do if exist "%~dp0%%f" if not exist "%TARGET%\%%f" (
@@ -32,15 +31,14 @@ for %%f in (Tingzi.cin phrases.txt McBopomofo-LICENSE.txt ACKNOWLEDGEMENTS.md) d
 rem Each install loads its DLL and verifies its TSF profile. A new status process can still see
 rem the pre-install profile list. The upgrade below checks the persisted bindings in both views.
 "%~dp0TingziVersion.exe" upgrade || goto failed
-call :voiceShortcuts || exit /b
-call :keyboards
+if /i not "%~2"=="/machine-only" call :userSetup
 echo Tingzi Zhuyin and voice input installed. Use Win+Space to select it.
 if /i not "%~1"=="/quiet" pause
 exit /b 0
-:voiceShortcuts
-powershell.exe -NoProfile -NonInteractive -File "%~dp0VoiceShortcuts.ps1"
-exit /b
-:keyboards
+:userSetup
+rem This call checks the desktop user and refuses to replace same-named foreign links.
+"%~dp0TingziKeyboard.exe" shortcuts-install
+if errorlevel 1 echo The Start menu shortcuts could not all be created. Other shortcuts were kept.
 rem Windows lists the input method only for users who have it among their keyboards. Add it for the
 rem account running this script; a failure is not fatal, the settings page can add it later.
 "%~dp0TingziKeyboard.exe" enable >nul 2>&1

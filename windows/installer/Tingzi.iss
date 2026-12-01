@@ -76,9 +76,9 @@ Filename: "{app}\v{#AppVersion}\TingziFloat\TingziFloat.exe"; Description: "開�
 Filename: "{app}\v{#AppVersion}\TingziFloat\TingziFloat.exe"; Flags: nowait runasoriginaluser; Check: FloatWasRunning
 
 [UninstallRun]
-; 先關掉語音浮窗，再用既有的移除腳本取消註冊並刪除捷徑。
+; 先關掉語音浮窗，再用固定已安裝版本的移除腳本取消註冊。捷徑由上層另行處理。
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im TingziFloat.exe"; Flags: runhidden; RunOnceId: "StopFloat"
-Filename: "{cmd}"; Parameters: "/c """"{app}\RemoveTingzi.cmd"" /quiet"""; Flags: runhidden; RunOnceId: "RemoveTingzi"
+Filename: "{cmd}"; Parameters: "/c """"{app}\v{#AppVersion}\RemoveTingzi.cmd"" /quiet /machine-only"""; Flags: runhidden; RunOnceId: "RemoveTingzi"
 
 [Code]
 var
@@ -107,6 +107,27 @@ begin
     Log('Leaving reparse-point install root and its target untouched: ' + ExpandConstant('{app}'));
 end;
 
+function TrustedVersionedRemoval: Boolean;
+var
+  Dir, BindingKey: String;
+  Mode, ScriptMode, HelperMode: Cardinal;
+  RegistrationSafe: Boolean;
+begin
+  Dir := ExpandConstant('{app}\v{#AppVersion}');
+  Mode := UninstallFileAttributes(Dir);
+  ScriptMode := UninstallFileAttributes(Dir + '\RemoveTingzi.cmd');
+  HelperMode := UninstallFileAttributes(Dir + '\TingziKeyboard.exe');
+  // An interrupted/retried uninstall can already have removed both COM registrations.
+  // A different or incomplete registration is not ours to remove.
+  BindingKey := 'SOFTWARE\Classes\CLSID\{#ServiceClsid}\InprocServer32';
+  RegistrationSafe := (CompareText(RegisteredUninstallVersion, Dir) = 0) or
+    ((RegisteredUninstallVersion = '') and not RegKeyExists(HKLM64, BindingKey) and not RegKeyExists(HKLM32, BindingKey));
+  Result := RegistrationSafe and
+    (Mode <> $FFFFFFFF) and ((Mode and $410) = $10) and
+    (ScriptMode <> $FFFFFFFF) and ((ScriptMode and $410) = 0) and
+    (HelperMode <> $FFFFFFFF) and ((HelperMode and $410) = 0);
+end;
+
 function InitializeUninstall: Boolean;
 var
   Active: String;
@@ -116,6 +137,13 @@ begin
     'SOFTWARE\Classes\CLSID\{#ServiceClsid}\InprocServer32', '', Active) then
     if CompareText(ExtractFileName(Active), 'TingziTextService64.dll') = 0 then
       RegisteredUninstallVersion := ExtractFileDir(Active);
+  if Result and (not TrustedVersionedRemoval) then
+  begin
+    Log('Refused to start the versioned remover: the registered version directory or a removal component is unsafe or missing.');
+    if not UninstallSilent then
+      MsgBox('無法安全移除目前版本。請重新安裝同版聽字後，再重新執行解除安裝。', mbError, MB_OK);
+    Result := False;
+  end;
 end;
 
 function IsProgramVersion(const Name: String): Boolean;
@@ -511,7 +539,7 @@ begin
     exit;
   end;
   ReportInstallStage('正在複製程式檔並註冊注音輸入法…');
-  if not Exec(ExpandConstant('{cmd}'), '/c ""' + Payload + '\InstallTingzi.cmd" /quiet > "' + Output + '" 2>&1"', Payload, SW_HIDE, ewWaitUntilTerminated, Code) then
+  if not Exec(ExpandConstant('{cmd}'), '/c ""' + Payload + '\InstallTingzi.cmd" /quiet /machine-only > "' + Output + '" 2>&1"', Payload, SW_HIDE, ewWaitUntilTerminated, Code) then
   begin
     Result := '無法執行安裝腳本。';
     exit;
@@ -588,6 +616,27 @@ begin
   end;
 end;
 
+// Create per-user Start menu shortcuts with the original user's token, not the administrator profile.
+// A foreign or inaccessible menu entry is deliberately left alone.
+procedure AddOriginalUserShortcuts;
+var
+  Code: Integer;
+begin
+  Code := -1;
+  try
+    if ExecAsOriginalUser(ExpandConstant('{app}\v{#AppVersion}\TingziKeyboard.exe'), 'shortcuts-install', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    begin
+      Log('Created or retained owned Tingzi shortcuts for the original user.');
+      exit;
+    end;
+  except
+    Log('Could not start the shortcut helper under the original user token.');
+  end;
+  Log('Could not safely complete the original user Start menu shortcuts (code ' + IntToStr(Code) + ').');
+  if not WizardSilent then
+    MsgBox('聽字已安裝，但未能建立全部開始功能表捷徑。原有捷徑不會被覆寫。可使用 Win＋空白鍵切換注音。', mbInformation, MB_OK);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
@@ -595,9 +644,27 @@ begin
     ShowInstallProgress('正在將聽字加入你的鍵盤清單…');
     try
       AddToUserKeyboards;
+      AddOriginalUserShortcuts;
     finally
       HideInstallProgress;
     end;
+  end;
+end;
+
+procedure RemoveCurrentUserShortcuts;
+var
+  Code: Integer;
+begin
+  Code := -1;
+  // Inno does not provide ExecAsOriginalUser during uninstall. The helper verifies
+  // this process belongs to the same interactive desktop user before touching any link.
+  if Exec(ExpandConstant('{app}\v{#AppVersion}\TingziKeyboard.exe'), 'shortcuts-remove', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    Log('Removed only owned Start menu shortcuts for the current desktop user.')
+  else
+  begin
+    Log('Start menu shortcut removal was skipped or incomplete (code ' + IntToStr(Code) + '); other users were not accessed.');
+    if not UninstallSilent then
+      MsgBox('無法安全清理原使用者的開始功能表捷徑。其他帳號不受影響；若仍有舊捷徑，可由原使用者移除。', mbInformation, MB_OK);
   end;
 end;
 
@@ -612,6 +679,7 @@ begin
         '選「否」會保留這些資料，之後重新安裝可以接著用。', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
     if not DeletePersonalData then
       KeepLocalWordLists;
+    RemoveCurrentUserShortcuts;
   end;
   if (CurUninstallStep = usPostUninstall) and DeletePersonalData then
   begin
