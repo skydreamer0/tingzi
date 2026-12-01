@@ -132,6 +132,8 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
                     }
                     post_terminal(&app, id, &control, terminal, typist.typed());
                 }
+                // Shown by the live-typing status work; until then the round just continues.
+                Update::Notice(_) => {}
                 Update::Cancelled => {
                     typist.stop();
                     if restore_space {

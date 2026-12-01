@@ -1,0 +1,392 @@
+//! Local two-endpoint checks of the ported connection. The peer below is a plain
+//! `ws://127.0.0.1` listener scripted with the original helper's frames; it is not a
+//! recognizer and proves nothing about the real service.
+use super::*;
+use crate::recognise::{adapter::Adapter, session::Output};
+use std::net::TcpListener;
+use std::thread::JoinHandle;
+use tungstenite::handshake::server::{Request, Response as ServerResponse};
+
+fn id(n: u64) -> NonZeroU64 {
+    NonZeroU64::new(n).unwrap()
+}
+
+const AGENT: &str = "tingzi-test";
+
+struct Peer {
+    url: String,
+    thread: JoinHandle<Vec<String>>,
+}
+
+/// One connection. `script` gets the socket after checking the upgrade headers and the
+/// initial KeepAlive, and returns a log of what it read.
+fn spawn_peer(
+    script: impl FnOnce(&mut WebSocket<TcpStream>, &mut Vec<String>) + Send + 'static,
+) -> Peer {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!(
+        "ws://{}/api/ws/speech_to_text/voice_stream",
+        listener.local_addr().unwrap()
+    );
+    let url = voice_stream_url(&base, "en", &[]).unwrap();
+    let thread = std::thread::spawn(move || {
+        let (tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut log = Vec::new();
+        let mut socket = tungstenite::accept_hdr(tcp, |req: &Request, res: ServerResponse| {
+            let h = req.headers();
+            assert_eq!(h["authorization"], "Bearer secret-token");
+            assert_eq!(h["x-app"], "cli");
+            assert_eq!(h["user-agent"], AGENT);
+            assert!(req.uri().query().unwrap().contains("encoding=linear16"));
+            Ok(res)
+        })
+        .unwrap();
+        let first = socket.read().unwrap();
+        assert_eq!(first.to_text().unwrap(), r#"{"type":"KeepAlive"}"#);
+        script(&mut socket, &mut log);
+        log
+    });
+    Peer { url, thread }
+}
+
+fn connect(url: &str, run: NonZeroU64) -> Result<ClaudeStream, DialError> {
+    dial(
+        run,
+        &Dial {
+            url,
+            bearer: "secret-token",
+            user_agent: AGENT,
+        },
+        Instant::now() + Duration::from_secs(5),
+        &|| false,
+    )
+}
+
+fn text(socket: &mut WebSocket<TcpStream>, body: &str) {
+    socket.send(Message::text(body)).unwrap();
+}
+
+/// Read until the next data frame, logging audio sizes and control text.
+fn next(socket: &mut WebSocket<TcpStream>, log: &mut Vec<String>) -> String {
+    loop {
+        let entry = match socket.read() {
+            Ok(Message::Binary(b)) => format!("pcm:{}", b.len()),
+            Ok(Message::Text(t)) => t.to_string(),
+            Ok(Message::Close(_)) => "close".into(),
+            Ok(_) => continue,
+            Err(_) => "eof".into(),
+        };
+        log.push(entry.clone());
+        return entry;
+    }
+}
+
+/// Poll the adapter until something other than Pending happens or the time is up.
+fn notice(adapter: &mut Adapter<ClaudeStream>, within: Duration) -> Option<Output> {
+    let end = Instant::now() + within;
+    while Instant::now() < end {
+        match adapter.poll() {
+            Ok(Poll::Ready(Some(n))) => return Some(n.output),
+            Ok(Poll::Ready(None)) | Ok(Poll::Pending) => {
+                let _ = adapter.transport().wait();
+            }
+            Err(why) => return Some(Output::Error(why)),
+        }
+    }
+    None
+}
+
+const SECOND: Duration = Duration::from_secs(3);
+
+#[test]
+fn builds_the_original_query_with_keyterms_capped_at_fifty() {
+    let mine: Vec<String> = (0..60).map(|i| format!("詞{i}")).collect();
+    let url = voice_stream_url(VOICE_STREAM_URL, "", &mine).unwrap();
+    let parsed = url::Url::parse(&url).unwrap();
+    let pairs: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
+    let head: Vec<_> = pairs
+        .iter()
+        .take(8)
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    assert_eq!(
+        head,
+        [
+            "encoding=linear16",
+            "sample_rate=16000",
+            "channels=1",
+            "endpointing_ms=300",
+            "utterance_end_ms=1000",
+            "language=en",
+            "use_conversation_engine=true",
+            "stt_provider=deepgram-nova3",
+        ]
+    );
+    let terms: Vec<_> = pairs
+        .iter()
+        .filter(|(k, _)| k == "keyterms")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    assert_eq!(terms.len(), MAX_KEYTERMS);
+    assert_eq!(terms[0], "MCP");
+    assert_eq!(terms[14], "詞0");
+    assert_eq!(terms[49], "詞35");
+    assert!(url.starts_with("wss://claude.ai/api/ws/speech_to_text/voice_stream?"));
+
+    let url = voice_stream_url(VOICE_STREAM_URL, "zh-TW", &["台大醫院".into()]).unwrap();
+    assert!(url.contains("language=zh-TW"));
+    assert!(voice_stream_url("https://claude.ai/x", "en", &[]).is_none());
+}
+
+#[test]
+fn streams_pcm_then_close_stream_and_delivers_one_whole_round_after_the_endpoint() {
+    let peer = spawn_peer(|socket, log| {
+        for _ in 0..3 {
+            assert_eq!(next(socket, log), "pcm:640");
+        }
+        text(socket, r#"{"type":"TranscriptText","data":"你好"}"#);
+        text(socket, r#"{"type":"TranscriptEndpoint"}"#);
+        text(socket, r#"{"type":"TranscriptText","data":"世"}"#);
+        // The stop request queued behind two more packets: CloseStream must follow them.
+        assert_eq!(next(socket, log), "pcm:640");
+        assert_eq!(next(socket, log), "pcm:640");
+        assert_eq!(next(socket, log), r#"{"type":"CloseStream"}"#);
+        text(socket, r#"{"type":"TranscriptText","data":"世界"}"#);
+        text(socket, r#"{"type":"TranscriptEndpoint"}"#);
+        assert_eq!(next(socket, log), "close");
+    });
+    let mut adapter = Adapter::new(id(7), "zh-TW", connect(&peer.url, id(7)).unwrap()).unwrap();
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Ready));
+    for _ in 0..3 {
+        adapter.audio(&[0; 640]).unwrap();
+    }
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Interim("你好".into()))
+    );
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Segment {
+            sequence: 1,
+            text: "你好".into()
+        })
+    );
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Interim("世".into()))
+    );
+    adapter.audio(&[0; 640]).unwrap();
+    adapter.audio(&[0; 640]).unwrap();
+    adapter.stop_after_tail().unwrap();
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Interim("世界".into()))
+    );
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Segment {
+            sequence: 2,
+            text: "世界".into()
+        })
+    );
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Final));
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Completed(Some(crate::live_diff::join(
+            "你好", "世界"
+        ))))
+    );
+    adapter.finish_close();
+    let log = peer.thread.join().unwrap();
+    assert_eq!(log.iter().filter(|e| *e == "pcm:640").count(), 5);
+}
+
+#[test]
+fn promotes_the_interim_when_no_data_follows_close_stream() {
+    let peer = spawn_peer(|socket, log| {
+        text(socket, r#"{"type":"TranscriptText","data":"hold"}"#);
+        assert_eq!(next(socket, log), r#"{"type":"CloseStream"}"#);
+        // Say nothing: the 1.5 s no-data timer resolves the round.
+        assert_eq!(next(socket, log), "close");
+    });
+    let mut adapter = Adapter::new(id(3), "en", connect(&peer.url, id(3)).unwrap()).unwrap();
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Ready));
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Interim("hold".into()))
+    );
+    let stopped = Instant::now();
+    adapter.stop_after_tail().unwrap();
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Segment {
+            sequence: 1,
+            text: "hold".into()
+        })
+    );
+    let waited = stopped.elapsed();
+    assert!(
+        waited >= Duration::from_millis(1_450) && waited < Duration::from_millis(2_500),
+        "{waited:?}"
+    );
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Final));
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Completed(Some("hold".into())))
+    );
+    adapter.finish_close();
+    peer.thread.join().unwrap();
+}
+
+#[test]
+fn peer_close_after_stop_resolves_but_during_recording_is_an_error() {
+    let peer = spawn_peer(|socket, log| {
+        text(socket, r#"{"type":"TranscriptText","data":"tail"}"#);
+        assert_eq!(next(socket, log), r#"{"type":"CloseStream"}"#);
+        socket.close(None).unwrap();
+        let _ = socket.flush();
+    });
+    let mut adapter = Adapter::new(id(4), "en", connect(&peer.url, id(4)).unwrap()).unwrap();
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Ready));
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Interim("tail".into()))
+    );
+    adapter.stop_after_tail().unwrap();
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Segment {
+            sequence: 1,
+            text: "tail".into()
+        })
+    );
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Final));
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Completed(Some("tail".into())))
+    );
+    peer.thread.join().unwrap();
+
+    let peer = spawn_peer(|socket, _| {
+        socket.close(None).unwrap();
+        let _ = socket.flush();
+    });
+    let mut adapter = Adapter::new(id(5), "en", connect(&peer.url, id(5)).unwrap()).unwrap();
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Ready));
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Error(Failure::Transport))
+    );
+    peer.thread.join().unwrap();
+}
+
+#[test]
+fn service_errors_are_kept_as_notices_without_ending_the_round() {
+    let peer = spawn_peer(|socket, log| {
+        text(
+            socket,
+            r#"{"type":"TranscriptError","error_code":"INVALID_AUDIO","description":"bad audio"}"#,
+        );
+        text(socket, "not json");
+        text(socket, r#"{"type":"TranscriptText","data":"still here"}"#);
+        let end = next(socket, log);
+        assert!(end == "close" || end == "eof", "{end}");
+    });
+    let mut adapter = Adapter::new(id(6), "en", connect(&peer.url, id(6)).unwrap()).unwrap();
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Ready));
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Interim("still here".into()))
+    );
+    assert_eq!(
+        adapter.transport().notice(),
+        Some(ServiceNotice {
+            code: Some("INVALID_AUDIO".into()),
+            description: Some("bad audio".into())
+        })
+    );
+    let (seq, latest) = latest_notice(id(6)).unwrap();
+    assert!(seq >= 1);
+    assert_eq!(latest.code.as_deref(), Some("INVALID_AUDIO"));
+    assert!(latest_notice(id(60)).is_none());
+    adapter.cancel();
+    peer.thread.join().unwrap();
+}
+
+#[test]
+fn heartbeat_repeats_every_eight_seconds_while_quiet() {
+    let peer = spawn_peer(|socket, log| {
+        let started = Instant::now();
+        assert_eq!(next(socket, log), r#"{"type":"KeepAlive"}"#);
+        let gap = started.elapsed();
+        assert!(
+            gap >= Duration::from_millis(7_900) && gap < Duration::from_millis(9_000),
+            "{gap:?}"
+        );
+    });
+    let mut stream = connect(&peer.url, id(8)).unwrap();
+    let _ = stream.poll();
+    peer.thread.join().unwrap();
+    stream.close();
+}
+
+#[test]
+fn refused_upgrade_reports_the_status_and_cancel_stops_before_dialing() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("ws://{}/v", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (tcp, _) = listener.accept().unwrap();
+        let _ = tungstenite::accept_hdr(tcp, |_: &Request, _| {
+            let mut res = tungstenite::handshake::server::ErrorResponse::new(None);
+            *res.status_mut() = tungstenite::http::StatusCode::UNAUTHORIZED;
+            Err(res)
+        });
+    });
+    assert_eq!(connect(&url, id(9)).err(), Some(DialError::Refused(401)));
+    server.join().unwrap();
+
+    let result = dial(
+        id(9),
+        &Dial {
+            url: &url,
+            bearer: "x",
+            user_agent: AGENT,
+        },
+        Instant::now() + SECOND,
+        &|| true,
+    );
+    assert_eq!(result.err(), Some(DialError::Cancelled));
+    let expired = dial(
+        id(9),
+        &Dial {
+            url: &url,
+            bearer: "x",
+            user_agent: AGENT,
+        },
+        Instant::now(),
+        &|| false,
+    );
+    assert_eq!(expired.err(), Some(DialError::Network));
+}
+
+#[test]
+fn cancel_releases_the_connection_promptly_and_refuses_more_audio() {
+    let peer = spawn_peer(|socket, log| {
+        let started = Instant::now();
+        // The original `shutdown` control: ws.close(), not a dropped socket.
+        assert_eq!(next(socket, log), "close");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    });
+    let mut adapter = Adapter::new(id(10), "en", connect(&peer.url, id(10)).unwrap()).unwrap();
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Ready));
+    adapter.cancel();
+    assert!(adapter.transport().send_pcm(&[0; 640]).is_err());
+    peer.thread.join().unwrap();
+}
+
+#[test]
+fn tls_configuration_uses_the_bundled_roots() {
+    let config = tls_config().unwrap();
+    assert!(config.alpn_protocols.is_empty());
+}
