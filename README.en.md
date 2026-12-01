@@ -79,7 +79,7 @@ If you'd rather hold a key while you talk and send on release, choose 按住說�
 
 When live dictation detects that you have moved away, any remaining text stays in the preview. Tingzi does not paste it automatically or rewrite text it already inserted.
 
-- **An always-available bar**: normally just an icon at the screen edge, which you can drag to the left or right side. It expands while recording, recognizing and refining, and shows whether the current sentence is being recognized online or locally. The editor and bar fold back toward the edge where the icon sits.
+- **An always-available bar**: normally just an icon at the screen edge, which you can drag to the left or right side. It expands while recording, recognizing and refining, and shows whether the current sentence is being recognized online or locally. The editor and bar fold back toward the edge where the icon sits. Edited drafts no longer fold away when idle; you can still copy or collapse them.
 - **No pasting into the wrong field**: if you move to another field while recording, the text isn't pasted there. It stays in an editable card and is already on the clipboard.
 - **Spoken-language cleanup**: removes leading fillers such as 嗯 and 呃 and stuttered repeats, and adds Chinese punctuation, without rewriting the sentence.
 - **Custom words and replacement rules**: names and terms you add are spelled correctly first. For words that are always misheard, or English capitalization, add rules of the form "what was heard → what to write".

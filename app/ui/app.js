@@ -135,10 +135,13 @@ function receive(next) {
     else if (next.state === 'done' && was !== 'done') tap();
   }
   if (next.state !== 'done') stopSettling();
-  // A new dictation stops a fold that was under way, and one the page was about to start.
-  if (dictating(next.state) && !dictating(was)) {
-    round++;
-    capsule.classList.remove('closing', 'card-closing');
+  // Invalidate pending dismissal even for a second result without an intervening recording
+  // (e.g. opening a history item). Recording → working is the same native shrink.
+  if (!(dictating(was) && next.state === 'working') &&
+      (next.state !== was || next.text !== voice.text || next.message !== voice.message)) {
+    abandonFold();
+    stopSettling();
+    editedDraft = false;
   }
   // A dictation that ends before its pill has shortened gives the pill back whole.
   if (!dictating(next.state)) capsule.classList.remove('shortening');
@@ -174,6 +177,8 @@ async function loadRecent() {
 }
 recent.addEventListener('change', () => {
   if (recent.value !== '') {
+    abandonFold();
+    stopSettling();
     const [index, which] = recent.value.split(':');
     invoke('history_use', { index: Number(index), before: which === 'before' });
   }
@@ -193,15 +198,20 @@ const wait = ms => new Promise(done => setTimeout(done, ms));
 const timers = { grow: 0, card: 0 };
 // Counts the put-aways asked for; a newer one, a new dictation or typing makes an older one stand down.
 let round = 0;
+function abandonFold() {
+  capsule.classList.remove('closing', 'card-closing');
+  return ++round;
+}
 
 // Plays the fold from the current shape towards `to`; resolves when the window may shrink.
-async function fold(to) {
+async function fold(to, mine = round) {
   const from = capsule.dataset.layout;
   if (still.matches || from === to || from === 'docked') return;
   capsule.classList.remove('opening', 'card-opening');
   if (from === 'editor') {
     capsule.classList.add('card-closing');
     await wait(CARD_MS);
+    if (mine !== round) return;
   }
   if (to === 'docked') {
     capsule.style.setProperty('--shown', '72px');
@@ -214,29 +224,31 @@ async function fold(to) {
 // folds back to `width`, the short pill's length. The Rust side shrinks the window once both have played.
 async function shorten(width) {
   if (still.matches) return;
+  const mine = round;
   capsule.classList.remove('opening', 'card-opening');
   if (capsule.dataset.layout === 'editor') {
     capsule.classList.add('card-closing');
     await wait(CARD_MS);
-    if (!dictating(voice.state)) return;
+    if (mine !== round || !dictating(voice.state)) return;
   }
   capsule.style.setProperty('--shown', `${width}px`);
   capsule.classList.add('shortening');
 }
 
 // Folds the window back to `to`, after `delay` so a confirmation such as "copied" can be read.
-async function putAway(to, delay = 0) {
+async function putAway(to, delay = 0, mine = abandonFold()) {
   stopSettling();
-  const mine = ++round;
   if (delay) await wait(delay);
   if (mine !== round || capsule.dataset.layout === to) return;
-  await fold(to);
+  await fold(to, mine);
   if (mine === round) invoke('arrange', { shape: to });
 }
 
 // Back to the keycap or the pill, whichever the user had before the dictation opened the window.
-async function goHome(delay = 0) {
-  putAway(await invoke('home'), delay);
+async function goHome(delay = 0, mine = abandonFold()) {
+  stopSettling();
+  const to = await invoke('home');
+  if (mine === round) await putAway(to, delay, mine);
 }
 
 // The window has already grown when this runs, so the pill is clipped back to its old width and opens from there.
@@ -273,7 +285,7 @@ function setLayout(shape) {
 // When the preview opened over text that was already inserted, it folds back by itself once the user has
 // left it alone for a while. Using the window (pointing, typing, scrolling, the recent list) starts the
 // wait again; the Rust side says how long it is, and only for text that was inserted.
-let settleMs = 0, settleTimer = 0, pointerInside = false;
+let settleMs = 0, settleTimer = 0, pointerInside = false, composing = false, editedDraft = false;
 function settleLater() {
   clearTimeout(settleTimer);
   if (settleMs) settleTimer = setTimeout(settle, settleMs);
@@ -281,7 +293,7 @@ function settleLater() {
 function settle() {
   if (!settleMs || voice.state !== 'done' || capsule.dataset.layout !== 'editor') return stopSettling();
   // Still being read or chosen from: wait another round.
-  if (pointerInside || document.activeElement === recent) return settleLater();
+  if (pointerInside || composing || document.activeElement === recent) return settleLater();
   goHome();
 }
 function stopSettling() {
@@ -296,7 +308,8 @@ document.documentElement.addEventListener('pointerleave', () => { pointerInside 
 
 // Copying is usually the last thing done with the text, so the window then folds back by itself.
 async function copyAndPutAway() {
-  if (await invoke('copy_preview')) goHome(700);
+  const mine = abandonFold();
+  if (await invoke('copy_preview') && mine === round) goHome(700, mine);
 }
 
 // Dragging the button moves the window; a press that stays put is a click.
@@ -323,19 +336,42 @@ mic.addEventListener('click', event => {
 mic.addEventListener('contextmenu', event => { event.preventDefault(); invoke('arrange', { shape: 'bar' }); });
 byId('copy').addEventListener('click', copyAndPutAway);
 byId('copy-all').addEventListener('click', copyAndPutAway);
-byId('edit').addEventListener('click', () => { round++; invoke('arrange', { shape: 'editor' }); });
+byId('edit').addEventListener('click', () => { abandonFold(); invoke('arrange', { shape: 'editor' }); });
 byId('collapse').addEventListener('click', () => goHome());
 byId('dock').addEventListener('click', () => putAway('docked'));
 byId('discard').addEventListener('click', () => invoke('discard_result'));
 byId('convert').addEventListener('click', () => invoke('convert_clipboard_script'));
 byId('settings').addEventListener('click', () => invoke('open_settings'));
-editor.addEventListener('input', () => { round++; voice.text = editor.value; invoke('set_preview', { text: editor.value }); });
-document.addEventListener('keydown', event => { if (event.key === 'Escape' && capsule.dataset.layout === 'editor') goHome(); });
+editor.addEventListener('compositionstart', () => {
+  composing = true;
+  abandonFold();
+});
+editor.addEventListener('compositionend', () => { composing = false; settleLater(); });
+editor.addEventListener('input', () => {
+  abandonFold();
+  // The edited draft is not the text previously inserted in the target app.
+  editedDraft = true;
+  stopSettling();
+  voice.text = editor.value;
+  invoke('set_preview', { text: editor.value });
+});
+document.addEventListener('keydown', event => {
+  // Escape first belongs to an active IME composition, not the surrounding editor.
+  if (event.key === 'Escape' && !composing && !event.isComposing && event.keyCode !== 229 && capsule.dataset.layout === 'editor') goHome();
+});
 
-listen('settle', event => { settleMs = Number(event.payload) * 1000; settleLater(); });
+listen('settle', event => {
+  if (editedDraft || voice.state !== 'done') return;
+  settleMs = Number(event.payload) * 1000;
+  settleLater();
+});
 listen('notice', event => notice(event.payload));
 listen('microphone', event => { substitute = event.payload; render(); });
-listen('closing', () => fold('docked'));
+listen('closing', () => {
+  // Rust only auto-folds a borrowed result/idle bar. An already queued event may
+  // arrive after a recording opens it again; don't leave that bar visually shut.
+  if ((voice.state === 'done' || voice.state === 'idle') && capsule.dataset.layout === 'bar') fold('docked');
+});
 listen('shorten', event => shorten(Number(event.payload)));
 // Square root keeps quiet speech visible on the meter.
 listen('level', event => {
