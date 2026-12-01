@@ -385,12 +385,12 @@ mod tests {
         use crate::settings::{Engine, Settings};
 
         // A well-shaped login status is enough for the parked manual host check,
-        // but says nothing about product access to a direct speech provider.
+        // but says nothing about consent to run this app's unofficial speech provider.
         assert!(auth_shape(br#"{"loggedIn":true,"authMethod":"claude.ai"}"#));
         let prefs = Settings { engine: Some(Engine::Claude), ..Settings::default() };
         assert_eq!(
             crate::recognise::problem(prefs.engine(), &prefs).as_deref(),
-            Some(crate::recognise::CLAUDE_UNAVAILABLE)
+            Some(crate::recognise::claude::NEEDS_OPT_IN)
         );
     }
     #[test]

@@ -6,7 +6,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
 
 /// Local preferences only. Keeping a choice never connects a provider, selects an engine,
-/// or sends a word list. Provider support must be checked separately before use.
+/// or sends a word list. `use_claude_login` is the user's consent for one engine to read this
+/// computer's Claude Code sign-in; even that connects nothing until a recording starts.
+/// Provider support must be checked separately before use.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClaudeDictation {
@@ -20,6 +22,10 @@ pub struct ClaudeDictation {
     pub trigger_mode: crate::claudio_trigger::Mode,
     /// Claudio's hold delay before a held key records, 50-600 ms.
     pub hold_delay_ms: u32,
+    /// The user's consent to this unofficial integration: lets a round sign in with the
+    /// Claude Code login on this computer. Off until turned on, and saving the engine choice
+    /// is not this consent.
+    pub use_claude_login: bool,
 }
 
 impl Default for ClaudeDictation {
@@ -31,6 +37,7 @@ impl Default for ClaudeDictation {
             trigger_key: None,
             trigger_mode: crate::claudio_trigger::Mode::Hold,
             hold_delay_ms: crate::claudio_trigger::DEFAULT_DELAY_MS,
+            use_claude_login: false,
         }
     }
 }
@@ -443,11 +450,37 @@ mod tests {
     }
 
     #[test]
+    fn the_consent_to_use_claude_code_s_login_is_stored_like_the_other_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, br#"{"Engine":"codex","Online":true}"#).unwrap();
+        let saved = Settings::store_claude_dictation_at(
+            &file,
+            ClaudeDictation { use_claude_login: true, ..Default::default() },
+        )
+        .unwrap();
+        assert!(saved.use_claude_login);
+        let read = serde_json::from_slice::<Settings>(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(read.claude_dictation.use_claude_login);
+        // Turning it back off is stored too; nothing remembers the first yes.
+        Settings::store_claude_dictation_at(
+            &file,
+            ClaudeDictation { use_claude_login: false, ..saved },
+        )
+        .unwrap();
+        let off = serde_json::from_slice::<Settings>(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(!off.claude_dictation.use_claude_login);
+    }
+
+    #[test]
     fn claudio_choices_default_like_claudio_and_keep_the_delay_on_its_slider() {
         let saved: Settings = serde_json::from_str(r#"{"ClaudeDictation":{"language":"en"}}"#).unwrap();
         let claude = &saved.claude_dictation;
         assert!(claude.sound);
         assert_eq!((claude.trigger_key, claude.trigger_mode, claude.hold_delay_ms), (None, crate::claudio_trigger::Mode::Hold, 200));
+        // An install from before the consent switch has no key for it, and stays off: nothing
+        // already saved, least of all the engine choice, can stand in for that consent.
+        assert!(!claude.use_claude_login);
         let read: Settings = serde_json::from_str(
             r#"{"ClaudeDictation":{"sound":false,"trigger_key":"f13","trigger_mode":"toggle","hold_delay_ms":5}}"#,
         ).unwrap();

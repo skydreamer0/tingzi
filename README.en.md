@@ -105,17 +105,19 @@ The full key table and settings reference are in the [Windows manual](windows/RE
 
 ## Recognition and privacy
 
-Choose a recognition method on the 語音 (Voice) settings page. Select an engine icon; the current label shows the saved choice. Claude shortcut dictation is not available yet. Where your audio goes depends on the method:
+Choose a recognition method on the 語音 (Voice) settings page. Select an engine icon; the current label shows the saved choice. Claude shortcut dictation has to be switched on in settings before you can select it. Where your audio goes depends on the method:
 
 | Method | Where the audio goes | What you need |
 | --- | --- | --- |
 | Local Whisper | Stays on your computer | Download a model and whisper.cpp from the settings page with one click; the source, size and license are listed before downloading, and models you no longer need can be deleted; you do not need to install the Visual C++ runtime separately. With an NVIDIA GPU you can also download an acceleration package |
 | Your own online service | The OpenAI-compatible transcription service you enter (for example OpenAI or Groq), along with your custom words | Your own API key, billed by that service. If the URL is `localhost`, the audio stays on your computer |
-| Claude (not yet connected) | Tingzi does not record or send audio for Claude | Settings shows when Claude is unavailable and prevents switching to it |
+| Claude shortcut dictation (unofficial) | Claude. Until the switch is on, Tingzi does not record or send audio for Claude | Turn on 使用 Claude Code 的登入 (Use Claude Code's sign-in) under Claude preferences in settings, and be signed in to Claude Code on this computer |
 | Codex online recognition (unofficial) | ChatGPT | A working Codex sign-in on this computer |
 
 > [!WARNING]
 > Codex online recognition uses [codex-asr](https://crates.io/crates/codex-asr), an unofficial third-party component that reuses the ChatGPT sign-in of Codex on this computer to transcribe your audio. It is not provided or supported by OpenAI and may stop working at any time if OpenAI changes the service. If you need it to work reliably, use local Whisper or your own online service instead.
+>
+> Claude recognition uses the voice endpoint inside Claude Code. It is likewise not provided or supported by Anthropic, and may stop working whenever Claude Code updates. Tingzi only reads the Claude Code sign-in on this computer: it never changes, renews or copies it, and never writes it into settings, logs or problem reports.
 
 With AI refinement on, Tingzi sends the recognized **text** (not the audio), with your custom words and any notes you wrote. With it off, nothing is sent. API keys are stored in Windows Credential Manager, not in the settings file. History, learned words and local learning data stay on your computer and can be cleared on the 隱私 (Privacy) page.
 

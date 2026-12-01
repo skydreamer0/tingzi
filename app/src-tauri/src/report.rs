@@ -190,10 +190,14 @@ fn choices(prefs: &Settings) -> Vec<String> {
     let mut lines = vec![format!("辨識方式：{}", engine_name(prefs.engine()))];
     match prefs.engine() {
         Engine::Claude => {
-            let state = if crate::recognise::problem(Engine::Claude, prefs).is_some() {
-                "尚未接通"
-            } else {
-                "可用"
+            // Says which gate stopped it, in words that carry no account or path: the unofficial
+            // integration is off until the user turns it on, and a missing or stale sign-in is its
+            // own case.
+            let state = match crate::recognise::problem(Engine::Claude, prefs) {
+                None => "可用".to_string(),
+                Some(reason) if reason == crate::recognise::claude::NEEDS_OPT_IN =>
+                    "未開啟非官方整合".to_string(),
+                Some(reason) => reason,
             };
             lines.push(format!("Claude 辨識：{state}"));
             // Claudio's bug report names the trigger the same way: mode and key.
@@ -286,12 +290,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn claude_report_uses_product_provider_without_a_terminal_instruction() {
+    fn claude_report_names_the_gate_without_a_terminal_instruction() {
         let prefs = Settings { engine: Some(Engine::Claude), ..Settings::default() };
         let lines = choices(&prefs);
         assert_eq!(lines[0], "辨識方式：Claude");
-        assert!(matches!(lines[1].as_str(), "Claude 辨識：尚未接通" | "Claude 辨識：可用"));
-        assert!(lines.iter().all(|line| !line.contains("Claude Code")));
+        // A fresh install never consented, and that is what the report says, in the settings page's
+        // own words rather than as something to type in a terminal.
+        assert_eq!(lines[1], "Claude 辨識：未開啟非官方整合");
+        assert!(lines
+            .iter()
+            .all(|line| !line.contains("claude auth") && !line.contains("--claudio")));
     }
 
     #[test]

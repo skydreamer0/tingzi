@@ -20,8 +20,6 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-pub(crate) use adapter::PRODUCT_UNAVAILABLE as CLAUDE_UNAVAILABLE;
-
 // Every product transport uses Adapter's existing gate, never raw wire text/EOF.
 impl<T: adapter::Transport> coordinator::ProviderRound for adapter::Adapter<T> {
     fn audio(&mut self, pcm: &[u8]) -> Result<(), session::Failure> { self.audio(pcm) }
@@ -47,7 +45,7 @@ pub fn problem(engine: Engine, prefs: &Settings) -> Option<String> {
 /// What the window says while `engine` works; a service on this computer counts as local.
 pub fn working_label(engine: Engine, prefs: &Settings) -> &'static str {
     match engine {
-        Engine::Claude => CLAUDE_UNAVAILABLE,
+        Engine::Claude => "Claude 線上辨識中・再點一下取消",
         Engine::Local => "本機辨識中・再點一下取消",
         Engine::Codex => "Codex 線上辨識中・再點一下取消",
         Engine::Api if destination(engine, prefs).is_none() => "本機服務辨識中・再點一下取消",
@@ -58,7 +56,9 @@ pub fn working_label(engine: Engine, prefs: &Settings) -> &'static str {
 /// Where a recording goes, in words for asking first; None when it stays on this computer.
 pub fn destination(engine: Engine, prefs: &Settings) -> Option<String> {
     match engine {
-        Engine::Local | Engine::Claude => None,
+        Engine::Local => None,
+        // Claude sends audio out once the user's own consent is on; the WAV path above still refuses.
+        Engine::Claude => Some("經 Claude 傳到 Anthropic".into()),
         Engine::Codex => Some("經 Codex 傳到 ChatGPT".into()),
         Engine::Api => match crate::api::Service::parse(&prefs.api_url) {
             Ok(service) if service.on_this_computer => None,
@@ -83,7 +83,9 @@ static CODEX_REQUEST: Mutex<()> = Mutex::new(());
 /// Recognises 16 kHz mono WAV bytes with `engine`. Blocks; call it off the UI thread.
 pub fn run(engine: Engine, prefs: &Settings, wav: Vec<u8>, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
     match engine {
-        Engine::Claude => Err(claude::problem(claude::Action::Wav, &prefs.claude_dictation).unwrap_or(CLAUDE_UNAVAILABLE).into()),
+        Engine::Claude => Err(claude::problem(claude::Action::Wav, &prefs.claude_dictation)
+            .unwrap_or(claude::WAV_UNSUPPORTED)
+            .into()),
         Engine::Local => local(prefs.local_model.as_deref(), prefs.gpu, &wav, cancelled),
         Engine::Codex => {
             if cancelled() {

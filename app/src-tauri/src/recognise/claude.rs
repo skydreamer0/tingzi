@@ -1,7 +1,8 @@
-//! Release-only admission for independent Claude dictation. No configuration, Lab,
-//! host login, or plugin can register a provider. Only reviewed product code can.
+//! Release-only admission for independent Claude dictation. A Lab fixture, a local QA listener or
+//! a saved engine choice can never register a provider: only the reviewed port below can, and only
+//! while the user's own consent (`ClaudeDictation::use_claude_login`) is on.
 use super::{
-    adapter::{Adapter, Transport, PRODUCT_UNAVAILABLE},
+    adapter::{Adapter, Transport},
     auth::{self, AuthProblem},
     claude_transport::{self, Dial, DialError},
     coordinator::Provider,
@@ -18,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const WAV_UNSUPPORTED: &str = "Claude 目前沒有音檔辨識入口。";
+pub(crate) const WAV_UNSUPPORTED: &str = "Claude 目前沒有音檔辨識入口。";
 const REWRITE_UNSUPPORTED: &str = "Claude 目前沒有語音改寫入口。";
 
 #[derive(Clone, Copy)]
@@ -73,12 +74,15 @@ trait Approved: Sync {
     ) -> Result<Box<dyn Transport + Send>, Failure>;
 }
 
-fn registered() -> Option<&'static dyn Approved> {
-    // The port below is complete and runs on Claude Code's own login (`auth::CLAUDE_CODE`), which
-    // the user has accepted as the access condition for this app (issue #98). Registering it is
-    // `Some(&VOICE_STREAM)` once the settings page carries the opt-in it must respect (issue #98),
-    // so no install talks to the service before its user turns the feature on.
-    None
+/// What a user has to do before this unofficial integration may run at all. Written for the
+/// settings page, so it names the controls as they appear there.
+pub(crate) const NEEDS_OPT_IN: &str =
+    "Claude 語音輸入是非官方整合，預設關閉。請先在「Claude 辨識偏好」開啟「使用 Claude Code 的登入」。";
+
+/// The provider this build will run: the port below, and only while the user's own consent is on.
+/// A saved engine choice, a Lab fixture or a local QA listener is not that consent.
+fn registered(choices: &ClaudeDictation) -> Option<&'static dyn Approved> {
+    choices.use_claude_login.then_some(&VOICE_STREAM)
 }
 
 /// Claudio's cloud helper (`helper/claudio-voice.ts` at `e89fde0`) as a provider: the sign-in
@@ -167,12 +171,13 @@ struct Accepted {
 }
 
 fn select(action: Action, choices: &ClaudeDictation) -> Result<Accepted, &'static str> {
-    let service = registered().ok_or(PRODUCT_UNAVAILABLE)?;
     match action {
         Action::Dictate => {}
         Action::Wav => return Err(WAV_UNSUPPORTED),
         Action::Rewrite => return Err(REWRITE_UNSUPPORTED),
     }
+    // Consent before the sign-in: a round that was never allowed should say so, not blame the login.
+    let service = registered(choices).ok_or(NEEDS_OPT_IN)?;
     let options = choices.clone().checked()?;
     service.capabilities().accept(&options)?;
     service.readiness()?;
@@ -309,16 +314,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stored_engine_preferences_cannot_open_any_release_entry_point() {
+    fn a_saved_choice_without_consent_cannot_start_a_round() {
         let choices = ClaudeDictation {
             language: "zh-TW".into(),
             keyterms: vec!["台大醫院".into()],
             ..Default::default()
         };
-        for action in [Action::Dictate, Action::Wav, Action::Rewrite] {
-            assert_eq!(problem(action, &choices), Some(PRODUCT_UNAVAILABLE));
+        assert_eq!(problem(Action::Dictate, &choices), Some(NEEDS_OPT_IN));
+        assert_eq!(prepare(&choices).err(), Some(NEEDS_OPT_IN));
+        // Actions this build does not offer stay refused for what they are, consent or not.
+        for consent in [false, true] {
+            let choices = ClaudeDictation {
+                use_claude_login: consent,
+                ..choices.clone()
+            };
+            assert_eq!(problem(Action::Wav, &choices), Some(WAV_UNSUPPORTED));
+            assert_eq!(problem(Action::Rewrite, &choices), Some(REWRITE_UNSUPPORTED));
         }
-        assert_eq!(prepare(&choices).err(), Some(PRODUCT_UNAVAILABLE));
     }
 
     /// A sign-in source with nothing to give, so no round it admits can reach the network.

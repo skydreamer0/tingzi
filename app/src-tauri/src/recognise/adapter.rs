@@ -8,11 +8,6 @@
 use super::session::{Event, Failure, Finish, Gate, Notice, Output, Pcm16Le};
 use std::{num::NonZeroU64, task::Poll};
 
-/// Report production eligibility before starting a capture, reading a WAV, or opening I/O.
-/// A saved engine choice, a Lab fixture or a local QA listener must never make a provider ready,
-/// and neither does the sign-in it runs on: the user's choice on the settings page does (#98).
-pub(crate) const PRODUCT_UNAVAILABLE: &str = "Claude 語音直連目前未開放：尚無可用的服務接入設定。";
-
 /// Exactly one connection and provider session per round. Translate wire events here rather
 /// than in capture or the desktop. The session ID must come from a verified provider-session
 /// binding, not be overwritten with the current local ID just because an event arrived.

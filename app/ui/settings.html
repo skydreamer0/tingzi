@@ -96,7 +96,9 @@
           <div class="row sub">
             <details class="what" id="claude-preferences">
               <summary>Claude 辨識偏好</summary>
-              <p>只儲存在這台電腦，不會啟用 Claude、上傳詞彙或影響其他辨識方式。語言與詞彙提示尚未經 Claude 服務驗證。</p>
+              <p>以下的語言、詞彙與觸發設定只儲存在這台電腦，不會上傳，也不影響其他辨識方式。語言與詞彙提示尚未經 Claude 服務驗證。</p>
+              <label for="claude-login">使用 Claude Code 的登入</label>
+              <p><input id="claude-login" type="checkbox" role="switch" class="switch" aria-describedby="claude-login-note"> <span id="claude-login-note">開啟後才能選 Claude 辨識。錄音會透過這台電腦上 Claude Code 的登入送到 Claude 辨識；聽字只讀取這個登入，不會修改、更新或另存，也不會顯示它的內容。這是非官方整合，可能隨時失效。</span></p>
               <label for="claude-language">口述語言</label>
               <select id="claude-language"><option value="">未指定</option><option value="zh-TW">繁體中文（台灣）</option><option value="en">英文</option></select>
               <label for="claude-terms">專業詞彙</label>

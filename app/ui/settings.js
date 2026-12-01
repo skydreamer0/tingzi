@@ -86,6 +86,7 @@ function fill() {
   byId('claude-trigger').value = prefs.ClaudeDictation?.trigger_key ?? '';
   byId('claude-mode').value = prefs.ClaudeDictation?.trigger_mode ?? 'hold';
   byId('claude-delay').value = prefs.ClaudeDictation?.hold_delay_ms ?? 200;
+  byId('claude-login').checked = Boolean(prefs.ClaudeDictation?.use_claude_login);
   for (const option of byId('claude-trigger').options) {
     if (option.dataset.win) option.textContent = onMac() ? option.dataset.mac : option.dataset.win;
   }
@@ -184,7 +185,7 @@ function collect(engineFromPage) {
 
 // Recognition engine
 const engineNotes = {
-  claude: () => claudeProblem() ? '' : '在聽字錄音，語音會送到 Claude 辨識。',
+  claude: () => claudeProblem() ? '' : '錄音會透過這台電腦上 Claude Code 的登入送到 Claude 辨識；這是非官方整合。',
   local: () => local.ready ? '在這台電腦辨識，錄音不會離開電腦。' : '這台電腦還沒有模型，請在下面下載一個；下載後錄音不會離開電腦。',
   api: () => '錄音會傳到你填的服務，費用依該服務計算；網址是 localhost 時錄音留在這台電腦。',
   codex: () => '錄音會經第三方的 codex-asr 傳到 ChatGPT，需要這台電腦上有效的 Codex 登入。',
@@ -518,7 +519,7 @@ function showClaudeDelay() {
 }
 byId('claude-delay').addEventListener('input', showClaudeDelay);
 byId('claude-preferences').addEventListener('change', event => {
-  if (['claude-language', 'claude-terms', 'claude-sound', 'claude-trigger', 'claude-mode', 'claude-delay'].includes(event.target.id)) {
+  if (['claude-login', 'claude-language', 'claude-terms', 'claude-sound', 'claude-trigger', 'claude-mode', 'claude-delay'].includes(event.target.id)) {
     showClaudeDelay();
     event.stopPropagation(); // This card moves between the page and the first-run wizard.
     // Queue with other preference writes but never choose Claude or submit the entire settings form.
@@ -529,12 +530,15 @@ byId('claude-preferences').addEventListener('change', event => {
     const trigger_key = byId('claude-trigger').value || null;
     const trigger_mode = byId('claude-mode').value;
     const hold_delay_ms = Number(byId('claude-delay').value);
+    const use_claude_login = byId('claude-login').checked;
     storing = storing.then(async () => {
       const note = byId('claude-pref-status');
       try {
-        const choices = await invoke('save_claude_dictation', { choices: { language, keyterms: draft.split('\n'), sound, trigger_key, trigger_mode, hold_delay_ms } });
-        panel.prefs.ClaudeDictation = choices;
+        const choices = await invoke('save_claude_dictation', { choices: { language, keyterms: draft.split('\n'), sound, trigger_key, trigger_mode, hold_delay_ms, use_claude_login } });
         if (terms.value === draft) terms.value = choices.keyterms.join('\n');
+        // The consent changes whether Claude may be chosen at all, and that reason comes from Rust.
+        panel = await invoke('load_settings');
+        showEngine();
         note.textContent = '已儲存在這台電腦。';
       } catch (reason) {
         note.textContent = String(reason);
