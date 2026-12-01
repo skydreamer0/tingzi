@@ -394,10 +394,15 @@ pub fn watch_keys(seen: impl Fn(u16, bool) -> bool + Send + Sync + 'static) -> b
         let mask = (1 << KEY_DOWN) | (1 << KEY_UP) | (1 << FLAGS_CHANGED);
         // SAFETY: the callback is a plain function; this thread runs the tap's run loop forever.
         unsafe {
-            let tap = CGEventTapCreate(SESSION, HEAD, DEFAULT, mask, key_tap, std::ptr::null_mut());
+            let mut tap = CGEventTapCreate(SESSION, HEAD, DEFAULT, mask, key_tap, std::ptr::null_mut());
             let _ = sender.send(!tap.is_null());
+            // Claudio: without the accessibility permission, ask once and try again every 3 seconds.
             if tap.is_null() {
-                return;
+                let _ = may_press_keys();
+            }
+            while tap.is_null() {
+                std::thread::sleep(Duration::from_secs(3));
+                tap = CGEventTapCreate(SESSION, HEAD, DEFAULT, mask, key_tap, std::ptr::null_mut());
             }
             KEY_TAP.store(tap, Ordering::SeqCst);
             let source = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
