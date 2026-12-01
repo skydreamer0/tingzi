@@ -1,0 +1,22 @@
+name: B2 Lab experiment
+on:
+  pull_request:
+    paths: ['experiments/b2-lab/**', 'app/src-tauri/src/recognise/session.rs', '.github/workflows/b2-lab-experiment.yml']
+permissions:
+  contents: read
+jobs:
+  loopback:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: experiments/b2-lab
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --all-targets
+      - name: Compile the independent Windows GUI
+        if: runner.os == 'Windows'
+        run: cargo build --locked --release --bin B2Lab
