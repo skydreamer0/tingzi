@@ -14,20 +14,31 @@ use tauri::{AppHandle, Manager};
 const KEPT_IN_FIELD: &str = "已即時輸入的文字留在欄位";
 
 pub(crate) fn start(app: &AppHandle, prefs: &Settings) {
+    start_with(app, prefs, false);
+}
+
+/// Starts a Claude recording. `restore_space` is set when Claudio's held Space trigger already
+/// typed a space and took it back; if the recording then types nothing, the space is put back
+/// (Claudio `resolveFinalize`). False when no recording started.
+pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool) -> bool {
     // Fail closed before reserving generation, target or opening I/O.
     let admitted = match claude::prepare(&prefs.claude_dictation) {
         Ok(candidate) => candidate,
-        Err(reason) => return crate::show(app, "error", reason, "", false),
+        Err(reason) => {
+            crate::show(app, "error", reason, "", false);
+            return false;
+        }
     };
     if crate::busy(app) {
-        return;
+        return false;
     }
     let session = app.state::<Session>();
     let previous = session
         .run
         .fetch_update(SeqCst, SeqCst, |id| id.checked_add(1));
     let Some(id) = previous.ok().and_then(|id| NonZeroU64::new(id + 1)) else {
-        return crate::show(app, "error", "無法開始新錄音，請重新啟動聽字。", "", false);
+        crate::show(app, "error", "無法開始新錄音，請重新啟動聽字。", "", false);
+        return false;
     };
     let target = deliver::begin();
     let rule = crate::rule_for(Some(target));
@@ -116,21 +127,48 @@ pub(crate) fn start(app: &AppHandle, prefs: &Settings) {
                             Terminal::Error("Claude 未辨識到文字。".into())
                         }
                     };
+                    if restore_space && !terminal.inserted() {
+                        put_back_space(&typist, &mut keys);
+                    }
                     post_terminal(&app, id, &control, terminal, typist.typed());
                 }
                 // Shown by the live-typing status work; until then the round just continues.
-                Update::Notice(_) => {}
+                Update::Notice(_) => {
+                    // Claudio shows its warning icon for two seconds on a non-fatal service error.
+                    // The service's own words are not shown or logged; recording continues.
+                    let (state, warning, usual) = if control.recording() {
+                        ("recording", "Claude 回報辨識問題，繼續錄音", "Claude 錄音中")
+                    } else {
+                        ("working", "Claude 回報辨識問題，仍在定稿", "Claude 定稿中・再點一下取消")
+                    };
+                    post_live(&app, id, &control, move |app| crate::show(app, state, warning, "", false));
+                    let (later, ctl, recording) = (app.clone(), control.clone(), control.recording());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(2));
+                        // Only if the round is still in the same phase; a later status wins.
+                        if ctl.recording() == recording && !ctl.cancelled() {
+                            post_live(&later, id, &ctl, move |app| crate::show(app, state, usual, "", false));
+                        }
+                    });
+                }
                 Update::Cancelled => {
                     typist.stop();
+                    if restore_space {
+                        put_back_space(&typist, &mut keys);
+                    }
                     post_terminal(&app, id, &control, Terminal::Cancelled, typist.typed())
                 }
                 Update::Error(reason) => {
                     typist.stop();
+                    if restore_space {
+                        put_back_space(&typist, &mut keys);
+                    }
                     post_terminal(&app, id, &control, Terminal::Error(reason), typist.typed())
                 }
             }
         });
     });
+    true
 }
 
 /// The keys of the real desktop, aimed at the field recording started from.
@@ -148,6 +186,15 @@ impl live_diff::Keys for FieldKeys {
     }
     fn type_text(&mut self, text: &str) -> bool {
         crate::sys::type_text(text)
+    }
+}
+
+/// Claudio types one space when a recording ends with nothing typed, giving back the space its
+/// held trigger produced. Only into the field recording started from.
+fn put_back_space(typist: &Typist, keys: &mut FieldKeys) {
+    use live_diff::Keys;
+    if typist.typed().is_empty() && keys.here() {
+        keys.type_text(" ");
     }
 }
 
@@ -222,6 +269,10 @@ enum Terminal {
 }
 
 impl Terminal {
+    fn inserted(&self) -> bool {
+        matches!(self, Self::Done { outcome, .. } if outcome.inserted)
+    }
+
     fn from_delivery(outcome: deliver::Outcome, text: String) -> Self {
         if !outcome.cancelled || outcome.inserted || outcome.copied {
             Self::Done { outcome, text }
@@ -300,6 +351,7 @@ fn finish(
     expand: bool,
 ) {
     app.state::<Session>().claude_live.lock().unwrap().take();
+    crate::claudio_hotkey::ended();
     deliver::end();
     crate::show(app, state, message, text, expand);
 }
