@@ -100,7 +100,13 @@ fn typing(label: &str) -> i32 {
     let spot = Spot::current();
     let program = crate::sys::program(spot.process).unwrap_or_else(|| "（不明）".into());
     report.say(format!("程式：{program}"));
-    report.say(format!("判斷為文字欄位：{}", if crate::sys::focused_field_editable() { "是" } else { "否" }));
+    // Claudio only records into a text field; typing into anything else (a terminal, say) could
+    // run commands, and reading it back could copy what is on screen into the result file.
+    if !crate::sys::focused_field_editable() {
+        report.say("焦點不在文字欄位，沒有打字。請在倒數時點進一個空白的文字欄位再試一次。");
+        report.save("claudio-check-typing.txt");
+        return 1;
+    }
     let before = crate::sys::focused_field_text();
     match &before {
         Some(text) if !text.is_empty() => report.say(format!("欄位原本有文字（{} 字），比對時會保留它", text.chars().count())),
@@ -128,8 +134,12 @@ fn typing(label: &str) -> i32 {
         }
         report.say(format!("{}. {name}：{verdict}（{shown:?}，{took} ms）", step + 1));
         report.say(format!("   應為：{target}"));
+        // Only the part this check typed is written down; the field's own text never is.
         if let Some(read) = read {
-            report.say(format!("   讀到：{}", read.strip_prefix(before.as_deref().unwrap_or("")).unwrap_or(&read)));
+            match read.strip_prefix(before.as_deref().unwrap_or("")) {
+                Some(typed) => report.say(format!("   讀到：{typed}")),
+                None => report.say(format!("   讀到：欄位原有的文字被改動了（共 {} 字，內容不記錄）", read.chars().count())),
+            }
         }
         if !matches!(shown, Shown::Typed) {
             report.say("   即時輸入已停止：焦點離開了欄位、按著修飾鍵，或按鍵送不出去。");
