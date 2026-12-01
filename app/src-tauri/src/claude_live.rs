@@ -133,7 +133,24 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
                     post_terminal(&app, id, &control, terminal, typist.typed());
                 }
                 // Shown by the live-typing status work; until then the round just continues.
-                Update::Notice(_) => {}
+                Update::Notice(_) => {
+                    // Claudio shows its warning icon for two seconds on a non-fatal service error.
+                    // The service's own words are not shown or logged; recording continues.
+                    let (state, warning, usual) = if control.recording() {
+                        ("recording", "Claude 回報辨識問題，繼續錄音", "Claude 錄音中")
+                    } else {
+                        ("working", "Claude 回報辨識問題，仍在定稿", "Claude 定稿中・再點一下取消")
+                    };
+                    post_live(&app, id, &control, move |app| crate::show(app, state, warning, "", false));
+                    let (later, ctl, recording) = (app.clone(), control.clone(), control.recording());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(2));
+                        // Only if the round is still in the same phase; a later status wins.
+                        if ctl.recording() == recording && !ctl.cancelled() {
+                            post_live(&later, id, &ctl, move |app| crate::show(app, state, usual, "", false));
+                        }
+                    });
+                }
                 Update::Cancelled => {
                     typist.stop();
                     if restore_space {
