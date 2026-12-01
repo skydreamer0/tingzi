@@ -311,9 +311,9 @@ public:
     STDMETHODIMP_(ULONG) Release() override {long n=InterlockedDecrement(&refs);if(!n)delete this;return n;}
     STDMETHODIMP Activate(ITfThreadMgr* mgr,TfClientId id) override {return ActivateEx(mgr,id,0);}
     STDMETHODIMP ActivateEx(ITfThreadMgr* mgr,TfClientId id,DWORD flags) override {
-        activationFlags=flags;
         if(!mgr)return E_INVALIDARG;
         if(thread)return E_UNEXPECTED;
+        activationFlags=flags;
         auto& data=dictionary();
 #ifdef TINGZI_STANDALONE
         // The standalone keyboard has no voice window to fall back to.
@@ -323,21 +323,31 @@ public:
 #endif
         ComPtr<ITfKeystrokeMgr> keys;
         HRESULT hr=mgr->QueryInterface(IID_PPV_ARGS(&keys));if(FAILED(hr))return hr;
-        hr=keys->AdviseKeyEventSink(id,this,TRUE);
+        ComPtr<ITfSource> source;
+        hr=mgr->QueryInterface(IID_PPV_ARGS(&source));if(FAILED(hr))return hr;
+        // Publish the foreground key sink last. An incoming first key must see a valid
+        // client, input state and focus observer, even if advice re-enters this object.
+        try{input=std::make_unique<Input>(data);}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
+        thread=mgr;client=id;
+        hr=source->AdviseSink(IID_ITfThreadMgrEventSink,static_cast<ITfThreadMgrEventSink*>(this),&focusCookie);
         if(SUCCEEDED(hr)){
-            ComPtr<ITfSource> source;
-            hr=mgr->QueryInterface(IID_PPV_ARGS(&source));
-            if(SUCCEEDED(hr))hr=source->AdviseSink(IID_ITfThreadMgrEventSink,static_cast<ITfThreadMgrEventSink*>(this),&focusCookie);
-            if(FAILED(hr)){keys->UnadviseKeyEventSink(id);note(L"無法接收焦點變化 "+hex(hr));return hr;}
-            thread=mgr;client=id;input=std::make_unique<Input>(data);
-            Text mode;
-            if(flags&TF_TMAE_SECUREMODE)mode+=L"，安全模式";
-            if(flags&TF_TMAE_CONSOLE)mode+=L"，主控台";
-            if(flags&TF_TMAE_COMLESS)mode+=L"，無 COM";
-            startFloat();
-            noteOften(activations,L"啟用"+mode);
-        } else note(L"無法接收按鍵 "+hex(hr));
-        return hr;
+            hr=keys->AdviseKeyEventSink(id,this,TRUE);
+            if(FAILED(hr)){
+                source->UnadviseSink(focusCookie);
+                note(L"無法接收按鍵 "+hex(hr));
+            }
+        }else note(L"無法接收焦點變化 "+hex(hr));
+        if(FAILED(hr)){
+            focusCookie=TF_INVALID_COOKIE;thread.Reset();client=TF_CLIENTID_NULL;input.reset();
+            return hr;
+        }
+        Text mode;
+        if(flags&TF_TMAE_SECUREMODE)mode+=L"，安全模式";
+        if(flags&TF_TMAE_CONSOLE)mode+=L"，主控台";
+        if(flags&TF_TMAE_COMLESS)mode+=L"，無 COM";
+        startFloat();
+        noteOften(activations,L"啟用"+mode);
+        return S_OK;
     }
     STDMETHODIMP Deactivate() override {
         endLater();detachLayout(); ComPtr<ITfKeystrokeMgr> keys;

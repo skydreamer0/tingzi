@@ -1,9 +1,12 @@
 #pragma once
 #include "profile.h"
+#include <functional>
 class TestThread final:public ITfThreadMgr,public ITfKeystrokeMgr,public ITfSource {
 public:
     ComPtr<ITfKeyEventSink> sink;
-    int advised=0,unadvised=0;
+    int advised=0,unadvised=0,focusAdvised=0,focusRemoved=0;
+    HRESULT keyResult=S_OK,focusResult=S_OK;
+    std::function<void(ITfKeyEventSink*)> whenPublished;
     STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
         if(!out)return E_POINTER;
         *out=nullptr;
@@ -26,7 +29,12 @@ public:
     STDMETHODIMP GetFunctionProvider(REFCLSID clsid, ITfFunctionProvider **ppFuncProv) override {return E_NOTIMPL;}
     STDMETHODIMP EnumFunctionProviders(IEnumTfFunctionProviders **ppEnum) override {return E_NOTIMPL;}
     STDMETHODIMP GetGlobalCompartment(ITfCompartmentMgr **ppCompMgr) override {return E_NOTIMPL;}
-    STDMETHODIMP AdviseKeyEventSink(TfClientId tid, ITfKeyEventSink *pSink, BOOL fForeground) override {sink=pSink;++advised;return S_OK;}
+    STDMETHODIMP AdviseKeyEventSink(TfClientId tid, ITfKeyEventSink *pSink, BOOL fForeground) override {
+        if(FAILED(keyResult))return keyResult;
+        sink=pSink;++advised;
+        if(whenPublished)whenPublished(pSink);
+        return S_OK;
+    }
     STDMETHODIMP UnadviseKeyEventSink(TfClientId tid) override {sink.Reset();++unadvised;return S_OK;}
     STDMETHODIMP GetForeground(CLSID *pclsid) override {return E_NOTIMPL;}
     STDMETHODIMP TestKeyDown(WPARAM wParam, LPARAM lParam, BOOL *pfEaten) override {return E_NOTIMPL;}
@@ -40,6 +48,9 @@ public:
     STDMETHODIMP SetPreservedKeyDescription(REFGUID rguid, const WCHAR *pchDesc, ULONG cchDesc) override {return E_NOTIMPL;}
     STDMETHODIMP GetPreservedKeyDescription(REFGUID rguid, BSTR *pbstrDesc) override {return E_NOTIMPL;}
     STDMETHODIMP SimulatePreservedKey(ITfContext *pic, REFGUID rguid, BOOL *pfEaten) override {return E_NOTIMPL;}
-    STDMETHODIMP AdviseSink(REFIID riid, IUnknown *punk, DWORD *pdwCookie) override {*pdwCookie=1;return S_OK;}
-    STDMETHODIMP UnadviseSink(DWORD dwCookie) override {return S_OK;}
+    STDMETHODIMP AdviseSink(REFIID riid, IUnknown *punk, DWORD *pdwCookie) override {
+        if(FAILED(focusResult))return focusResult;
+        *pdwCookie=1;++focusAdvised;return S_OK;
+    }
+    STDMETHODIMP UnadviseSink(DWORD dwCookie) override {++focusRemoved;return S_OK;}
 };

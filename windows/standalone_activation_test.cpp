@@ -37,12 +37,26 @@ int wmain(int argc,wchar_t** argv){
     }else service=new Service;
     ComPtr<ITfCompositionSink> compositionSink;
     service->QueryInterface(IID_PPV_ARGS(&compositionSink));
-    HRESULT result=service->ActivateEx(&mgr,42,0);
+    // Re-enter the sink at publication: no real key injection, window, or profile switch.
+    // Install both observers before the new IME can receive its first keystroke.
+    TestContext early;
+    bool firstReady=false;
+    mgr.whenPublished=[&](ITfKeyEventSink* sink){
+        BOOL wants=FALSE,ate=FALSE,discarded=FALSE;
+        sink->OnSetFocus(TRUE);
+        sink->OnTestKeyDown(&early,'S',0,&wants);
+        sink->OnKeyDown(&early,'S',0,&ate);
+        std::cout<<"Publication: focus="<<mgr.focusAdvised<<" wants="<<wants<<" eaten="<<ate<<" preedit="<<(early.text==L"ㄋ")<<"\n";
+        firstReady=mgr.focusAdvised==1 && wants && ate && early.text==L"ㄋ";
+        if(ate)sink->OnKeyDown(&early,VK_ESCAPE,0,&discarded);
+    };
+    HRESULT result=service->ActivateEx(&mgr,42,TF_TMAE_SECUREMODE);
     bool ok=SUCCEEDED(result)&&vendorAttempts==0&&mgr.advised==1&&mgr.sink;
     std::cout<<(ok?"PASS ":"FAIL ")<<(tested?"packaged DLL factory/sink activation":"included service activation without external services")<<" own sink="<<mgr.advised<<" hr="<<std::hex<<result<<"\n";
     if(!tested)std::cout<<"External service attempts="<<vendorAttempts<<"\n";
     if(!ok){compositionSink.Reset();service->Release();if(tested)FreeLibrary(tested);return 1;}
     auto check=[&](bool condition,const char* name){std::cout<<(condition?"PASS ":"FAIL ")<<name<<"\n";ok=ok&&condition;};
+    check(firstReady,"immediate callback sees ready input and focus subscription");
     TestContext first,second;
     auto key=[&](TestContext& c,WPARAM k){BOOL eaten=FALSE;mgr.sink->OnKeyDown(&c,k,0,&eaten);return eaten!=FALSE;};
     BYTE control[256]{};control[VK_CONTROL]=0x80;
@@ -77,6 +91,19 @@ int wmain(int argc,wchar_t** argv){
     service->Deactivate();
     first.flush();second.flush();
     ok=ok&&mgr.unadvised==1&&!mgr.sink;
+    // A failed focus subscription must never expose a key sink; a failed key
+    // subscription must roll back focus advice and allow an immediate retry.
+    TestThread retry;
+    retry.focusResult=E_FAIL;
+    check(FAILED(service->ActivateEx(&retry,43,TF_TMAE_SECUREMODE)) && !retry.sink && !retry.advised,
+          "failure to subscribe focus never publishes a partially active keyboard");
+    retry.focusResult=S_OK;retry.keyResult=E_FAIL;
+    check(FAILED(service->ActivateEx(&retry,43,TF_TMAE_SECUREMODE)) && !retry.sink &&
+          retry.focusAdvised==1 && retry.focusRemoved==1,"failed keyboard registration rolls back focus");
+    retry.keyResult=S_OK;
+    check(SUCCEEDED(service->ActivateEx(&retry,43,TF_TMAE_SECUREMODE)) && retry.sink,"activation can retry after registration failure");
+    service->Deactivate();
+    check(!retry.sink && retry.focusRemoved==2,"deactivation removes retried subscriptions");
     compositionSink.Reset();service->Release();
     if(tested)FreeLibrary(tested);
     std::cout<<(ok?"PASS ":"FAIL ")<<"standalone TSF contract deactivation\n";
