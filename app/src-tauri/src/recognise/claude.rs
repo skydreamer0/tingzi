@@ -2,6 +2,8 @@
 //! host login, or plugin can register a provider. Only reviewed product code can.
 use super::{
     adapter::{Adapter, Transport, PRODUCT_UNAVAILABLE},
+    auth::{self, AuthProblem},
+    claude_transport::{self, Dial, DialError},
     coordinator::Provider,
     opening::{OpenSignal, OpenSlot, Opening},
     session::Failure,
@@ -11,7 +13,7 @@ use std::{
     num::NonZeroU64,
     sync::{
         atomic::{AtomicU8, Ordering::SeqCst},
-        Arc, LazyLock,
+        Arc, LazyLock, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -74,7 +76,81 @@ trait Approved: Sync {
 fn registered() -> Option<&'static dyn Approved> {
     // No supported, authorized service contract for the installed desktop is registered.
     // A Lab-only fixture, Claude Code login, or user-configured API is not a provider.
+    // `VoiceStream` below is the complete port of Claudio's cloud helper; registering it is
+    // `Some(&VOICE_STREAM)` once an access condition for this app exists (issue #98).
     None
+}
+
+/// Claudio's cloud helper (`helper/claudio-voice.ts` at `e89fde0`) as a provider: the sign-in
+/// comes from `auth` once per round, the connection and its timers from `claude_transport`.
+struct VoiceStream;
+static VOICE_STREAM: VoiceStream = VoiceStream;
+
+/// The service's answer to the last upgrade when it refused the sign-in, shown in place of the
+/// generic connection error (Claudio: the key icon). Taken once by the round that reports it.
+static REFUSED: Mutex<Option<AuthProblem>> = Mutex::new(None);
+
+fn take_refusal() -> Option<AuthProblem> {
+    REFUSED.lock().ok()?.take()
+}
+
+fn user_agent() -> String {
+    // Claudio sends `claudio/1.3 (macOS)`; the port names itself and the platform it runs on.
+    format!(
+        "tingzi/{} ({})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS
+    )
+}
+
+impl Approved for VoiceStream {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            // Claudio always sends `en`. Tingzi's settings also offer zh-TW; whether the service
+            // honours it is part of the real-service acceptance, not something verified here.
+            languages: &["en", "zh-TW"],
+            auto_language: false,
+            max_keyterms: claude_transport::MAX_KEYTERMS - claude_transport::GLOBAL_KEYTERMS.len(),
+            max_keyterm_bytes: 2048,
+        }
+    }
+
+    fn readiness(&self) -> Result<(), &'static str> {
+        auth::problem().map_or(Ok(()), |problem| Err(problem.message()))
+    }
+
+    fn open(
+        &self,
+        run: NonZeroU64,
+        options: &ClaudeDictation,
+        cancel: RoundControl,
+        opening: OpenSignal,
+    ) -> Result<Box<dyn Transport + Send>, Failure> {
+        let bearer = auth::for_round().map_err(|_| Failure::Transport)?;
+        let url = claude_transport::voice_stream_url(
+            claude_transport::VOICE_STREAM_URL,
+            &options.language,
+            &options.keyterms,
+        )
+        .ok_or(Failure::Protocol)?;
+        let agent = user_agent();
+        let dial = Dial {
+            url: &url,
+            bearer: bearer.expose(),
+            user_agent: &agent,
+        };
+        let stopped = || opening.cancelled() || cancel.cancelled();
+        match claude_transport::dial(run, &dial, opening.deadline(), &stopped) {
+            Ok(stream) => Ok(Box::new(stream)),
+            Err(DialError::Refused(status)) => {
+                if let (Some(problem), Ok(mut slot)) = (auth::refused(status), REFUSED.lock()) {
+                    *slot = Some(problem);
+                }
+                Err(Failure::Transport)
+            }
+            Err(other) => Err(other.into()),
+        }
+    }
 }
 
 struct Accepted {
@@ -234,6 +310,40 @@ mod tests {
             assert_eq!(problem(action, &choices), Some(PRODUCT_UNAVAILABLE));
         }
         assert_eq!(prepare(&choices).err(), Some(PRODUCT_UNAVAILABLE));
+    }
+
+    #[test]
+    fn the_ported_helper_needs_a_sign_in_before_any_connection() {
+        let options = ClaudeDictation {
+            language: "zh-TW".into(),
+            keyterms: vec!["台大醫院".into()],
+        };
+        let service: &dyn Approved = &VOICE_STREAM;
+        assert!(service.capabilities().accept(&options).is_ok());
+        assert_eq!(service.readiness(), Err(PRODUCT_UNAVAILABLE));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let slot = Arc::new(OpenSlot::default());
+        let mut wire = Opening::start(
+            slot,
+            deadline,
+            || {},
+            move |signal| {
+                VOICE_STREAM.open(
+                    NonZeroU64::new(1).unwrap(),
+                    &options,
+                    RoundControl::default(),
+                    signal,
+                )
+            },
+        )
+        .unwrap();
+        let mut answer = Ok(());
+        while Instant::now() < deadline && answer.is_ok() {
+            answer = wire.wait();
+        }
+        assert_eq!(answer, Err(Failure::Transport));
+        assert!(take_refusal().is_none());
+        assert!(user_agent().starts_with("tingzi/"));
     }
 
     #[test]
@@ -434,9 +544,10 @@ impl Admitted {
                     ))
                 }
                 Err(Failure::Transport) => {
-                    return emit(Update::Error(
-                        "Claude 語音連線或錄音中斷，本輪未交付文字。".into(),
-                    ))
+                    return emit(Update::Error(match take_refusal() {
+                        Some(problem) => problem.message().into(),
+                        None => "Claude 語音連線或錄音中斷，本輪未交付文字。".into(),
+                    }))
                 }
             }
         }

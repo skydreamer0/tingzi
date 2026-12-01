@@ -69,6 +69,34 @@ Claudio README 宣告 MIT 是程式碼授權，不是服務授權。[Claude Code
 
 最後一列是唯一沒有移植的部分。它不是程式缺口：讀取另一個程式的登入資料來連線，需要該服務允許獨立應用這樣登入。有可用的登入方式後，只需要新增一個 `Source` 實作並在 `registered()` 登錄，上面各列的判斷不必更動。
 
+### 網路傳輸逐項對照
+
+基準同上，對照 Claudio [雲端 Helper](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/helper/claudio-voice.ts)。右欄在 [`claude_transport.rs`](../../app/src-tauri/src/recognise/claude_transport.rs)，計時與幀解碼沿用 [`claude_wire.rs`](../../app/src-tauri/src/recognise/claude_wire.rs)，Provider 在 [`claude.rs`](../../app/src-tauri/src/recognise/claude.rs) 的 `VoiceStream`。
+
+| Claudio 固定版 | 聽字 Rust | 狀態 |
+| --- | --- | --- |
+| Swift 啟動 Node 子程序，stdin 送「長度＋型別＋內容」的音訊與控制訊息，stdout 回 JSON 事件。 | 開線執行緒完成握手後，由一條專用 I/O 執行緒代替子程序；有界通道代替 stdin／stdout，事件直接是 `session::Event`。 | 已移植（平台差異：同程序執行緒，不需 Node） |
+| `buildURL()`：`voice_stream` 網址與 8 個查詢參數（linear16、16000、1 聲道、端點 300 ms、語句結束 1000 ms、語言、`use_conversation_engine`、`deepgram-nova3`）。 | `voice_stream_url()`，參數與順序相同。 | 已移植 |
+| 語言固定 `en`。 | 設定的語言；未設定時送 `en`。 | 已移植；`zh-TW` 是否被服務接受未驗 |
+| `keyterms` 重複參數，全部詞彙取前 50 個；前 14 個是 Claude Code 的通用詞，其餘是作者自己的專案詞。 | 同樣的 14 個通用詞，後面接使用者在設定填的詞彙，總數上限 50。 | 已移植（作者私人詞表以使用者詞彙取代） |
+| 標頭 `Authorization: Bearer`、`x-app: cli`、`User-Agent: claudio/1.3 (macOS)`。 | 前兩個相同，權杖標成敏感值；`User-Agent` 為 `tingzi/<版本> (<作業系統>)`。 | 已移植 |
+| `ws` 套件連線，系統預設憑證。 | tungstenite＋rustls，Mozilla 根憑證（webpki-roots），不走系統代理。 | 已移植；真實 TLS 主機未連 |
+| 連上後先送一次 `KeepAlive`，之後每 8 秒一次，再通知 `ready`。 | 相同順序：I/O 執行緒送首個 `KeepAlive` 後才發出 `Ready`，計時由 `CloudRound` 決定。 | 已移植，本機測得第二次在 8 秒 |
+| 只在連線開啟且尚未結束時送裸 PCM 二進位幀。 | 相同；另檢查 PCM16LE 長度。 | 已移植 |
+| 停錄時延後一個事件迴圈才送 `CloseStream`，讓佇列中的音訊先送完。 | 音訊與停錄走同一條有序佇列，停錄前收到的音訊一定先送出。 | 已移植，本機驗證順序 |
+| `TranscriptText` 更新暫定稿；`TranscriptEndpoint` 把暫定稿升格為定稿段落。 | `Interim` 與由 1 起算的 `Segment`。 | 已移植 |
+| 停錄後收到 Endpoint、1.5 秒無新文字、5 秒安全期限或對端關閉，任一即結束：升格剩下的暫定稿，送出 `finalized`。 | 同樣四種結束條件；剩下的暫定稿先送一個 `Segment`，再送整輪 `Final` 與 `Completed`。整輪文字依序相接所有段落，相接規則與即時出字共用。 | 已移植，本機驗證 Endpoint、無資料、對端關閉三種 |
+| 錄音中對端關閉：升格暫定稿後子程序結束，Swift 結束這一輪。 | 先送升格的 `Segment`，再回報傳輸錯誤；這一輪不交付文字。 | 平台差異：聽字只在停錄後交付 |
+| `TranscriptError` 與 `error` 不中斷錄音，只顯示警告圖示。 | 不中斷，保留最近一則 `ServiceNotice`（代碼與說明）供狀態顯示讀取。 | 已移植；浮窗顯示待接 |
+| 無法解析的訊息略過。 | 相同；超過 128 KiB 的訊息改為協定錯誤。 | 已移植（多一個大小上限） |
+| 連上前的 `ws` 錯誤是致命錯誤；握手被拒時顯示鑰匙圖示。 | 握手失敗本輪不開始；401／403 交給 `auth::refused()`，浮窗顯示重新登入訊息。 | 已移植 |
+| `shutdown` 控制或 stdin 結束：`ws.close()`。 | 取消時 I/O 執行緒在 10 ms 內送 Close 後釋放；完成後送 Close 並最多等對端 450 ms。呼叫端不會被網路卡住。 | 已移植，本機驗證取消在 1 秒內收到 Close |
+| Swift 另有 5.5 秒的後備期限。 | 產品既有的 10 秒停錄期限。 | 平台差異 |
+| Ready 前的音訊無上限暫存。 | Ready 前最多 1 秒、上行佇列最多 256 包（約 5 秒），滿了就結束這一輪。 | 平台差異：有界記憶體 |
+| 停錄計時從使用者放開按鍵起算。 | 從最後一包音訊送出、`CloseStream` 送出時起算，相差一次佇列清空的時間。 | 平台差異 |
+
+`registered()` 仍回傳 `None`，安裝版不會開啟這條連線。真實服務需要可供聽字使用的登入方式（見上方「認證逐項對照」最後一列）；在那之前，上表只有本機兩端測試，沒有連到 Claude。
+
 ## Codex 逐句辨識
 
 使用者錄音時，每次停頓後，剛說完的句子會經 Codex 辨識。符合下節「逐句打字」條件時，句子辨識好就打進錄音開始時游標所在的欄位；不符合時，句子先顯示在浮條，停止錄音後才把全文送出一次。這裡的「一句」指兩個切點之間的語音，語意上可能還沒說完。

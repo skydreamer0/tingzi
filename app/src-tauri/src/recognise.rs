@@ -3,6 +3,7 @@
 
 mod adapter;
 pub(crate) mod auth;
+mod claude_transport;
 mod claude_wire;
 mod opening;
 pub(crate) mod claude;
