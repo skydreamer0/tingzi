@@ -29,6 +29,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test
         run: cargo test --locked --manifest-path app/src-tauri/Cargo.toml
+      - name: Verify native Start menu links in an isolated fixture
+        shell: cmd
+        run: windows\test_shortcuts.cmd "%RUNNER_TEMP%\tingzi-shortcut-check"
       - name: Test the Zhuyin engine and word choice
         shell: cmd
         run: windows\test_engine.cmd
