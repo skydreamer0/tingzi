@@ -153,6 +153,9 @@ jobs:
           $present = @($confirmed | ForEach-Object { $_.InputMethodTips }) -contains $tip
           Write-Host "TSF diagnostic readback: userZhTw=$([bool]$confirmed) stockBopomofoInUserList=$present"
           if (!$confirmed -or !$present) { throw 'Disposable language profile did not read back; no upgrade result.' }
+      - name: Build read-only x86 and x64 TSF observers
+        shell: cmd
+        run: windows\test_tsf_profile_probe.cmd "%RUNNER_TEMP%\tingzi-profile-probe"
       - name: Upgrade from and roll back to the immutable published installer
         shell: powershell
         run: |
@@ -165,6 +168,7 @@ jobs:
             PreviousInstaller = $previous
             PreviousSha256 = '6ec6d9eee8933d9a1e90a27cdbcba82529b81b3165c6d1e7e55d68230b6a427d'
             CandidateManifest = (Get-ChildItem .build/release/*.manifest.json).FullName
+            ProfileProbeDirectory = (Join-Path $env:RUNNER_TEMP 'tingzi-profile-probe')
           }
           windows/test_installer.ps1 @suite
       - uses: actions/upload-artifact@v4

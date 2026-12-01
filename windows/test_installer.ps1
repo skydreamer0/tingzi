@@ -1,6 +1,6 @@
 ﻿# Installs, upgrades over, and removes the single installer on a disposable Windows machine, such as the
 # GitHub runner. It really registers the input method, so do not run it on a computer you use.
-param([Parameter(Mandatory)][string]$Installer, [switch]$LockProgramFiles, [string]$PreviousInstaller, [string]$PreviousSha256, [string]$CandidateManifest)
+param([Parameter(Mandatory)][string]$Installer, [switch]$LockProgramFiles, [string]$PreviousInstaller, [string]$PreviousSha256, [string]$CandidateManifest, [string]$ProfileProbeDirectory)
 $ErrorActionPreference = 'Stop'
 $uninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{D8B8670C-C282-48DE-8673-AFC4631934BA}_is1'
 $serviceKey = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{B6ECF4B2-9955-4C24-9BA8-3F7641F0792B}\InprocServer32'
@@ -75,7 +75,38 @@ if ($PreviousInstaller) {
         }
     }
 
-    Check ((Run 'previous-install' $PreviousInstaller) -eq 0) 'previous installer starts from a clean machine'
+    # Optional passive readback. This does not alter identity, registry, keyboard state,
+    # or the old Setup; a missed transition is diagnostic-only, never a success.
+    $observers = @()
+    foreach ($architecture in @('x64', 'x86')) {
+        if (!$ProfileProbeDirectory) { break }
+        try {
+            $probe = (Get-Item -LiteralPath (Join-Path $ProfileProbeDirectory "$architecture.exe")).FullName
+            $beforeLog = Join-Path $logs "legacy-tsf-$architecture-before.txt"
+            & $probe --once | Out-File -LiteralPath $beforeLog -Encoding utf8
+            $duringLog = Join-Path $logs "legacy-tsf-$architecture-during.txt"
+            $proc = Start-Process -FilePath $probe -ArgumentList '--wait-for-bindings' -WindowStyle Hidden -PassThru -RedirectStandardOutput $duringLog
+            $observers += [PSCustomObject]@{ Architecture = $architecture; Exe = $probe; Process = $proc }
+        } catch {
+            Write-Warning "Legacy TSF diagnostic $architecture could not start."
+        }
+    }
+    try {
+        $previousExit = Run 'previous-install' $PreviousInstaller
+    } finally {
+        foreach ($observer in $observers) {
+            # This is the post-setup state; old cleanup may already have removed the profile.
+            try {
+                & $observer.Exe --once | Out-File -LiteralPath (Join-Path $logs "legacy-tsf-$($observer.Architecture)-after.txt") -Encoding utf8
+                if (!$observer.Process.WaitForExit(27000)) {
+                    Write-Warning "Legacy TSF observer $($observer.Architecture) has no bounded result."
+                }
+            } catch {
+                Write-Warning "Legacy TSF diagnostic $($observer.Architecture) could not collect its result."
+            }
+        }
+    }
+    Check ($previousExit -eq 0) 'previous installer starts from a clean machine'
     $previous = @(InstalledBinaries)
     Check ($previous.Count -eq $binaries.Count) 'baseline contains all three program binaries'
     New-Item -ItemType Directory -Force -Path $data | Out-Null
