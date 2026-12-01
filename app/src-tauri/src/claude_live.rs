@@ -25,6 +25,7 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
     let admitted = match claude::prepare(&prefs.claude_dictation) {
         Ok(candidate) => candidate,
         Err(reason) => {
+            crate::claudio_hotkey::mark(app, crate::claudio_hotkey::error_mark(reason));
             crate::show(app, "error", reason, "", false);
             return false;
         }
@@ -49,6 +50,7 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
     // this recording's text is to be inserted and recording started from a known place.
     let live = here.mode() == deliver::Mode::Insert && target.window != 0;
     let sound = prefs.claude_dictation.sound;
+    crate::claudio_hotkey::mark(app, crate::claudio_hotkey::Mark::Recording);
     // Claudio plays "Tink" as recording is armed.
     if sound {
         crate::sys::play_cue(true);
@@ -141,7 +143,11 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
                     } else {
                         ("working", "Claude 回報辨識問題，仍在定稿", "Claude 定稿中・再點一下取消")
                     };
-                    post_live(&app, id, &control, move |app| crate::show(app, state, warning, "", false));
+                    post_live(&app, id, &control, move |app| {
+                        // Back to the recording mark if the round is still running then.
+                        crate::claudio_hotkey::mark_then(app, crate::claudio_hotkey::Mark::Warning, crate::claudio_hotkey::Mark::Recording);
+                        crate::show(app, state, warning, "", false)
+                    });
                     let (later, ctl, recording) = (app.clone(), control.clone(), control.recording());
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_secs(2));
@@ -352,6 +358,11 @@ fn finish(
 ) {
     app.state::<Session>().claude_live.lock().unwrap().take();
     crate::claudio_hotkey::ended();
+    let message = message.into();
+    crate::claudio_hotkey::mark(
+        app,
+        if state == "error" { crate::claudio_hotkey::error_mark(&message) } else { crate::claudio_hotkey::Mark::Idle },
+    );
     deliver::end();
     crate::show(app, state, message, text, expand);
 }

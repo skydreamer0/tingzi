@@ -365,11 +365,19 @@ pub fn watch_keys(seen: impl Fn(u16, bool) -> bool + Send + Sync + 'static) -> b
             if hook.is_err() {
                 return;
             }
+            HOOKED.store(true, std::sync::atomic::Ordering::SeqCst);
             let mut message = MSG::default();
             while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {}
         }
     });
     installed.recv().unwrap_or(false)
+}
+
+static HOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the keyboard hook is running.
+pub fn keys_watched() -> bool {
+    HOOKED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> windows::Win32::Foundation::LRESULT {

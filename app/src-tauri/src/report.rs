@@ -196,6 +196,12 @@ fn choices(prefs: &Settings) -> Vec<String> {
                 "可用"
             };
             lines.push(format!("Claude 辨識：{state}"));
+            // Claudio's bug report names the trigger the same way: mode and key.
+            let claude = &prefs.claude_dictation;
+            lines.push(match claude.trigger_key {
+                Some(key) => format!("Claude 觸發鍵：{:?}・{:?}・{} ms・提示音：{}", claude.trigger_mode, key, claude.hold_delay_ms, on(claude.sound)),
+                None => format!("Claude 觸發鍵：錄音快捷鍵・提示音：{}", on(claude.sound)),
+            });
         }
         Engine::Local => {
             lines.push(format!("本機模型：{}・顯示卡加速：{}", prefs.local_model.as_deref().unwrap_or("預設"), on(prefs.gpu)))

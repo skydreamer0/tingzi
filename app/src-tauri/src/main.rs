@@ -1261,6 +1261,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
+            &claudio_hotkey::hint_item(app)?,
+            &line()?,
             &item("settings", "開啟設定…")?,
             &item("show", "顯示／找回浮窗")?,
             &item("record", "開始／停止錄音")?,

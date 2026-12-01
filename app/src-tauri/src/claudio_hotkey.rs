@@ -27,6 +27,9 @@ fn code(key: Key) -> u16 {
 pub(crate) fn configure(app: &AppHandle) {
     let _ = APP.set(app.clone());
     let prefs = Settings::load();
+    if let Some(item) = HINT.get() {
+        let _ = item.set_text(hint(&prefs));
+    }
     let choice = &prefs.claude_dictation;
     let wanted = (prefs.engine() == Engine::Claude).then_some(choice.trigger_key).flatten();
     DELAY_MS.store(crate::claudio_trigger::clamp_delay(choice.hold_delay_ms), SeqCst);
@@ -43,6 +46,18 @@ pub(crate) fn configure(app: &AppHandle) {
     // polling); Windows does not refuse a hook to an ordinary program.
     if wanted.is_some() && !WATCHING.swap(true, SeqCst) && !crate::sys::watch_keys(seen) {
         crate::show(app, "error", "觸發鍵還不能使用；macOS 請在「隱私權與安全性」的「輔助使用」允許聽字。", "", false);
+        // Claudio keeps its warning title until the permission arrives.
+        if let Some(tray) = app.tray_by_id(crate::VOICE_TRAY_ID) {
+            let _ = tray.set_title(Some("🎙⚠️"));
+        }
+        let app = app.clone();
+        std::thread::spawn(move || {
+            while !crate::sys::keys_watched() {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || mark(&handle, Mark::Idle));
+        });
     }
 }
 
@@ -116,5 +131,87 @@ fn finish(app: &AppHandle) {
 pub(crate) fn ended() {
     if let Some(trigger) = TRIGGER.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
         trigger.ended();
+    }
+}
+
+/// Claudio's menu bar title: 🎙 idle, ● recording, 🎙⚠️ after an error, 🎙🔑 when the sign-in must
+/// be renewed; an error mark returns to idle after 2 seconds. The app's own tray icon stands for
+/// 🎙, so idle clears the title. macOS shows the title beside the icon; Windows has none, and its
+/// tray tooltip already names the state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
+    Idle,
+    Recording,
+    Warning,
+    SignIn,
+}
+
+static MARKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn mark(app: &AppHandle, mark: Mark) {
+    mark_then(app, mark, Mark::Idle);
+}
+
+/// As `mark`, but an error mark returns to `back` instead of idle.
+pub(crate) fn mark_then(app: &AppHandle, mark: Mark, back: Mark) {
+    let title = match mark {
+        Mark::Idle => None,
+        Mark::Recording => Some("●"),
+        Mark::Warning => Some("🎙⚠️"),
+        Mark::SignIn => Some("🎙🔑"),
+    };
+    let shown = MARKS.fetch_add(1, SeqCst) + 1;
+    if let Some(tray) = app.tray_by_id(crate::VOICE_TRAY_ID) {
+        let _ = tray.set_title(title);
+    }
+    if matches!(mark, Mark::Warning | Mark::SignIn) {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if MARKS.load(SeqCst) == shown {
+                    self::mark(&handle, back);
+                }
+            });
+        });
+    }
+}
+
+/// The key icon is only for a sign-in that has expired or that the service refused (401/403).
+pub(crate) fn error_mark(reason: &str) -> Mark {
+    use crate::recognise::auth::AuthProblem;
+    if [AuthProblem::Expired, AuthProblem::Rejected].iter().any(|p| p.needs_login() && reason.starts_with(p.message())) {
+        Mark::SignIn
+    } else {
+        Mark::Warning
+    }
+}
+
+static HINT: OnceLock<tauri::menu::MenuItem<tauri::Wry>> = OnceLock::new();
+
+/// Claudio's first menu line, "Hold Space to dictate", kept up to date with the choices.
+pub(crate) fn hint_item(app: &tauri::App) -> tauri::Result<tauri::menu::MenuItem<tauri::Wry>> {
+    let item = tauri::menu::MenuItem::with_id(app, "claude-trigger-hint", hint(&Settings::load()), false, None::<&str>)?;
+    let _ = HINT.set(item.clone());
+    Ok(item)
+}
+
+fn hint(prefs: &Settings) -> String {
+    let choice = &prefs.claude_dictation;
+    let Some(key) = choice.trigger_key else { return "Claude 觸發鍵：使用錄音快捷鍵".into() };
+    let mac = crate::sys::PLATFORM == "macos";
+    let name = match key {
+        Key::Space => "空白鍵",
+        Key::RightOption => if mac { "右 Option" } else { "右 Alt" },
+        Key::RightCommand => if mac { "右 Command" } else { "右 Windows 鍵" },
+        Key::CapsLock => "Caps Lock",
+        Key::F13 => "F13",
+        Key::F14 => "F14",
+        Key::F15 => "F15",
+    };
+    match choice.trigger_mode {
+        crate::claudio_trigger::Mode::Hold => format!("按住 {name} 以 Claude 口述"),
+        crate::claudio_trigger::Mode::Toggle => format!("按一下 {name} 以 Claude 口述"),
     }
 }

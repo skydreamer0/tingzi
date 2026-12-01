@@ -414,6 +414,11 @@ pub fn watch_keys(seen: impl Fn(u16, bool) -> bool + Send + Sync + 'static) -> b
     installed.recv().unwrap_or(false)
 }
 
+/// Whether the key tap is running.
+pub fn keys_watched() -> bool {
+    !KEY_TAP.load(Ordering::SeqCst).is_null()
+}
+
 extern "C" fn key_tap(_proxy: *mut c_void, kind: u32, event: *mut c_void, _info: *mut c_void) -> *mut c_void {
     const KEY_DOWN: u32 = 10;
     const KEY_UP: u32 = 11;
