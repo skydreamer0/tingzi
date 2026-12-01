@@ -37,19 +37,88 @@
 
 | Claudio 固定版的行為與來源 | 聽字 Rust 實作與待補項目 |
 | --- | --- |
-| Swift 和雲端 Helper 在每輪讀原生 Claude 登入資料、以有效期判斷重登提示；Claude Code 負責刷新（[`dictate.swift` 認證](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L109-L140)、[雲端 Helper](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/helper/claudio-voice.ts#L34-L65)）。 | **未移植／外部條件**：`Approved::readiness/open` 有介面，沒有取得或更新 Claude 訂閱憑證的產品程式，未讀取、複製或傳送既有登入資料。登入官方客戶端不等於授權第三方直連。需要可供聽字使用的認證契約，再實作有效期、刷新、拒絕與重登提示。 |
+| Swift 和雲端 Helper 在每輪讀原生 Claude 登入資料、以有效期判斷重登提示；Claude Code 負責刷新（[`dictate.swift` 認證](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L109-L140)、[雲端 Helper](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/helper/claudio-voice.ts#L34-L65)）。 | **判斷流程已移植，登入來源為外部條件**：[`auth.rs`](../../app/src-tauri/src/recognise/auth.rs) 承接每輪重讀、有效期判斷、不自行刷新、重新登入提示與錯誤分類，見下方「認證逐項對照」。聽字沒有登錄任何登入來源，未讀取、複製或傳送既有登入資料；登入官方客戶端不等於授權第三方直連。 |
 | 雲端 Helper：每輪建立 WebSocket、設定語言、語音端點參數與詞彙提示，成功後通知 Ready，先發一次應用層保活並週期重送。 | **部分等效**：一輪一連線、背景握手、Ready 與帶期限的關閉已備；#101 驗到的是本機 WebSocket。固定版的服務請求、遠端 Ready、8 秒應用層保活、握手回應尚未登錄或驗證。Rust 已實作應用層保活／停錄文字幀、開啟後首個保活及 8 秒節奏；尚未接正式 socket。通用 WebSocket Ping 不等於服務 KeepAlive。 |
 | Swift：麥克風擷取、重採樣、16 kHz 單聲道 Int16、小包持續傳送；Swift 和 Helper 透過帶長度的 stdin 音訊／控制與 stdout 事件溝通（[`dictate.swift` Helpers 與音訊](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L455-L609)）。 | **已有 Rust 等效**：CPAL、PCM16LE、原生有界佇列、Ready 前音訊、背壓及尾包由產品核心直接呼叫，不需 Swift、Bun 或程序 IPC。本輪可檢查裸 PCM 二進位幀；實際送往 Claude 尚未驗。 |
 | 雲端 Helper：解析當輪暫定文字、段落端點、轉寫錯誤及一般錯誤；忽略空暫定或無法辨識的事件（[Helper 接收事件](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/helper/claudio-voice.ts#L148-L194)）。 | **本輪補上 Rust 解碼**：[`claude_wire.rs`](../../app/src-tauri/src/recognise/claude_wire.rs) 對照固定版與 #95，區分暫定、段落端點及兩類服務錯誤，保留 UTF‑8 並限制訊息大小；端點只封存當前暫定前段，不會自行產生整輪完成。解碼不讀帳號、不連線、不登錄 Provider；服務回應的目前版本、錯誤致命性與完整一輪的事件轉譯仍待驗。 |
-| Claudio：最後一段先放在暫定槽；段落完成才累入已定稿前段。Live Diff Renderer 直接改寫焦點欄位未變部分之外的尾字（[`dictate.swift` 文字呈現](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L666-L726)）。 | **部分等效**：聽字浮窗只更新可變尾段、保留已確認前段；目標欄位只在同輪整體定稿後交付一次。**未移植** Claudio 在錄音中直接刪改外部欄位的行為；焦點、選字及取消語意不等效，應獨立驗收，不能算已移植。 |
-| Claudio：停錄送尾音與應用層結束命令，分別處理段落端點、無新資料、最後安全期限和連線關閉；超時或無端點關閉時可能升格暫定文字（[Helper finalize](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/helper/claudio-voice.ts#L195-L294)）。 | **部分等效／行為差異**：尾音、取消、逾時、晚到隔離、定稿一次及 WebSocket 關閉交握已有驗證。Rust 歷史輪次已對照 1.5 s 無資料、5 s 安全期限、停錄後端點及對端關閉；原始暫定尾稿和結束原因分開保留。未把 Close、EOF、時間到或 Endpoint 單獨轉成產品整輪成功。現行 Claude 的停止／完成映射仍需服務證據。 |
-| 固定版雲端語言與詞彙：英文預設、固定英文 Keyterms 及其上限／編碼規則。 | **部分等效**：聽字設定與詞庫支援 UTF‑8、語言與能力上限的本機驗證。送出的語言、服務端是否接受繁中／混語、Keyterms 是否生效及字元／長度規則仍未驗。 |
-| Swift：可調熱鍵、Hold/Toggle、長按門檻與短按透傳、焦點資格判斷，對部分瀏覽器有額外回退。 | **部分等效**：沿用聽字跨平台熱鍵、Hold/Toggle 與已捕捉焦點。Claudio 可調長按門檻、短按透傳與瀏覽器放寬規則並非已驗等效；不得以相似按鍵設定代替。 |
-| Swift：選單列狀態、錄音停止提示音、特定錯誤／登入圖示、偏好視窗和本機日誌。 | **部分等效**：沿用聽字的系統匣、浮窗、設定和錯誤文本。Claudio 專用的可選停止音效、登入過期圖示與事件／狀態逐項對齊尚未驗證；不輸出憑證、原始回應或私人逐字稿到日誌。 |
+| Claudio：最後一段先放在暫定槽；段落完成才累入已定稿前段。Live Diff Renderer 直接改寫焦點欄位未變部分之外的尾字（[`dictate.swift` 文字呈現](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L662-L726)）。 | **已移植（待實機）**：[`live_diff.rs`](../../app/src-tauri/src/live_diff.rs) 逐行對應 `applyTranscript`／`renderLive`：已定稿段落不再退格，只改暫定尾段；以共同前綴計算退格數與要打的尾字，字元單位同 Swift `Character`（擴充字素叢集）。[`claude_live.rs`](../../app/src-tauri/src/claude_live.rs) 在錄音中每次預覽更新就對錄音開始的欄位送出退格與 Unicode 按鍵（`sys::press_backspaces`、`sys::type_text`，macOS 每 40 字一批），定稿時再以同一個 diff 改成最終文字，不經剪貼簿。差異見下方「即時出字的平台差異」。 |
+| Claudio：停錄送尾音與應用層結束命令，分別處理段落端點、無新資料、最後安全期限和連線關閉；超時或無端點關閉時升格暫定文字（[Helper finalize](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/helper/claudio-voice.ts#L195-L294)）。 | **已移植（待服務驗收）**：[`claude_transport.rs`](../../app/src-tauri/src/recognise/claude_transport.rs) 照原 Helper 停錄後等端點、1.5 s 無資料、5 s 安全期限或對端關閉，結束時把未升格的暫定尾稿升格成最後一段，再送整輪 `Final` 與 `Completed`。錄音中服務關閉時同樣升格、自動停錄並照常結束，不顯示錯誤；已即時輸入的字保留，最後以整輪文字做一次 diff。真實服務的事件順序仍待驗收。 |
+| 固定版雲端語言與詞彙：英文預設、固定英文 Keyterms 及其上限／編碼規則。 | **已移植（待服務驗收）**：連線網址照原 Helper 帶入語言（未指定時用 `en`）、端點參數與 Keyterms（Claudio 的全域詞彙加上使用者詞彙，上限 50）。服務端是否接受繁中／混語、使用者詞彙是否生效仍未驗。 |
+| Swift：觸發鍵（Space、右 Option、右 Command、Caps Lock、F13–F15）、Hold/Toggle、長按門檻 0.20 秒（0.05–0.60）與短按透傳、Space 觸發時先退格、沒打出字時補回空白、焦點資格判斷與瀏覽器放行（[`dictate.swift` 按鍵狀態機](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L338-L433)、[可輸入判斷](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L727-L789)）。 | **已移植（待實機）**：[`claudio_trigger.rs`](../../app/src-tauri/src/claudio_trigger.rs) 逐行對應 `handleHold`／`handleToggle`／`armRecording` 的狀態機；[`claudio_hotkey.rs`](../../app/src-tauri/src/claudio_hotkey.rs) 以 Windows 低階鍵盤掛鉤（`WH_KEYBOARD_LL`）或 macOS 事件攔截（`CGEventTap`）餵入按鍵並決定吞鍵。設定在「Claude 辨識偏好」：觸發鍵（預設沿用錄音快捷鍵）、口述方式、按住多久開始。`sys::focused_field_editable` 在 macOS 照搬四種 AX 角色、19 個瀏覽器與可設值排除清單；Windows 以 UI Automation 對應。只在引擎是 Claude 且選了觸發鍵時作用。 |
+| Swift：選單列狀態（🎙／●／🎙⚠️／🎙🔑，錯誤 2 秒後恢復）、錄音開始「Tink」與停止「Pop」提示音（`soundFeedback`，預設開）、選單第一行「Hold Space to dictate」、偏好視窗和本機日誌。 | **已移植（待實機）**：[`claudio_hotkey.rs`](../../app/src-tauri/src/claudio_hotkey.rs) 的 `mark` 在 macOS 選單列圖示旁顯示 ●、🎙⚠️、🎙🔑，錯誤 2 秒後回到原狀；🎙🔑 只用於登入過期或服務拒絕登入（`AuthProblem::needs_login`，即 401／403），其他錯誤與服務的非致命錯誤用 🎙⚠️。閒置時不加文字，由聽字自己的選單列圖示代表 🎙。Windows 系統匣沒有標題文字，狀態由既有的提示文字顯示。系統匣選單第一行顯示「按住 〈鍵〉 以 Claude 口述」或「按一下…」，隨設定更新。提示音為「Claude 辨識偏好」的「提示音」開關，macOS 播放同一組系統音效，Windows 用系統的「Speech On／Speech Off」。日誌刻意不寫逐字稿，見下方差異。 |
 | 固定版原始碼附的 wrapper 路由至 [Python／MLX 本機 Helper](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/helper/claudio-voice-local.py)，採停止後辨識，首次模型下載可能耗時；這不是雲端流程；DMG 另編譯 TypeScript 雲端 Helper。 | **有產品替代但非逐項移植**：聽字原有本機語音引擎、模型管理與安裝路徑。未移植原 MLX Wrapper 或完全相同的模型、等待及錯誤語意；不得算作 Claude 雲端接入，也不為此新增 Python runtime。 |
 | [`install.sh`](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/install.sh)、[`build-dmg.sh`](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/build-dmg.sh) 與 LaunchAgent：安裝、簽章、macOS 權限提示、登入啟動及移除。 | **平台對應**：沿用聽字既有 Windows 安裝器／macOS 包裝與權限路徑，不把 Claudio 的 LaunchAgent、固定路徑或 Helper 安裝器照搬。安裝後的採證與正式簽署屬產品驗收，不是 Claude 服務證據。 |
 
+### 即時出字的平台差異
+
+以下是 Claudio 原始行為在聽字刻意或必要的改變，其餘行為照原樣移植。
+
+| Claudio 原始行為 | 聽字的做法與原因 |
+| --- | --- |
+| 段落一律以一個空白相接。 | 相接兩側都是中日韓文字或全形標點時不加空白，其餘仍加一個空白。中文不以空白分詞。傳輸層的整輪文字使用同一個 `live_diff::join`。 |
+| 錄音中打出服務回傳的原文。 | 錄音中只轉成使用者選的繁體或簡體；整理口語、個人詞彙、改字學習與程式規則在定稿時套用，再以同一個 diff 改寫欄位。 |
+| 只要有焦點就打字，不檢查使用者是否換了欄位。 | 只打進錄音開始時的欄位；離開後這一輪不再打字，已打的字留著，完整結果放在預覽。沿用聽字「離開視窗就停止打字」的既有規則。 |
+| 觸發鍵是沒有修飾鍵的 Space 等鍵，打字時不會有 Ctrl／Alt 按著。 | 聽字的錄音快捷鍵可能含 Ctrl 或 Alt；按著時送退格會變成刪字或復原，所以修飾鍵按著時先不送，放開後的下一次更新再一次補上。 |
+| 沒有取消功能。 | 取消或出錯時不收回已打的字（與 Claudio 遇到錯誤時一致），狀態會說明「已即時輸入的文字留在欄位」。 |
+| 日誌記錄每一段暫定與定稿全文。 | 不寫逐字稿到日誌或操作記錄。 |
+| 切換模式從閒置按鍵時呼叫 `armRecording`，但它的 `state == .waiting` 檢查讓這次呼叫直接返回，固定版的切換模式實際上不會錄音。 | 依 Claudio 設定頁描述的行為實作：按一下開始、再按一下停止；焦點不是文字欄位時回到閒置，按鍵照常。 |
+| 監聽 keyDown／keyUp，但右 Option、右 Command、Caps Lock 在 macOS 只送修飾鍵變化事件，這三個選項在固定版不會觸發。 | macOS 另外監聽修飾鍵變化，以右側修飾鍵旗標判斷按下與放開；Caps Lock 只能讀到鎖定狀態，所以按一下算按下、再按一下算放開，系統的大寫燈號仍會切換。 |
+| 非致命的服務錯誤顯示警示圖示 2 秒，`showErrorIcon` 同時把按鍵狀態設回閒置，之後放開按鍵不再結束錄音。 | 浮窗與系統匣顯示「Claude 回報辨識問題」2 秒後回到原狀態，錄音與按鍵狀態不變；不顯示也不記錄服務回傳的說明文字。 |
+| 沒有輔助使用權限時選單列顯示警示，並每 3 秒重試建立事件攔截；選單列有「按住某鍵口述」提示、設定、回報錯誤、關於與結束。 | macOS 同樣每 3 秒重試，第一次失敗時浮窗說明要到「輔助使用」允許。選單沿用聽字系統匣既有的設定、問題回報與結束，不另做 Claudio 的關於與 GitHub 回報連結。 |
+| 只有 macOS。 | Windows 以 `WH_KEYBOARD_LL` 攔截相同位置的鍵：右 Option 對應右 Alt，右 Command 對應右 Windows 鍵。忽略程式自己或其他程式送出的按鍵。可輸入判斷：文字方塊、下拉方塊、文件型控制項視為可輸入；瀏覽器（Chrome、Edge、Firefox、Brave、Opera、Vivaldi、Arc、Zen、Floorp）一律放行；其他控制項要能設值且不是窗格、群組、按鈕、清單、圖片或自訂型別。 |
+| 觸發鍵預設是按住 Space。 | 預設沿用聽字的錄音快捷鍵，觸發鍵要在「Claude 辨識偏好」選擇後才生效。聽字已有自己的錄音快捷鍵，且多數使用者用聽字的注音輸入法打字；預設攔截空白鍵會讓已安裝的使用者升級後，按住空白鍵（例如連續輸入空白）突然開始錄音。選了空白鍵之後的行為與 Claudio 相同。 |
+| 沒打出字時一律補一個空白。 | 只在按住空白鍵觸發、而且已經退格吃掉那個空白時才補回，並且只補回錄音開始的欄位；用其他觸發鍵時不打出多餘的空白。 |
+| 開錄前不檢查登入（雲端檢查被註解掉）就退格。 | 先確認 Claude 可以開始錄音再退格；不能開始時按鍵照常，空白不會被吃掉。 |
+| 錄音在連上服務前就放開，仍送出定稿要求。 | 沿用共用核心：連上前放開就取消這一輪，不交付文字。 |
+| Windows 無對應。 | 打字用 `SendInput` 的 Unicode 按鍵，不經剪貼簿與輸入法；退格一次刪一個使用者看到的字。表情符號與組合字元在各種欄位的退格行為需要實機驗收。 |
+
 Claudio README 宣告 MIT 是程式碼授權，不是服務授權。[Claude Code 語音文件](https://code.claude.com/docs/en/voice-dictation) 描述的是原生客戶端；[作者提交的 cookbook 建議](https://github.com/anthropics/claude-cookbooks/issues/653) 尚不是受支援的接入契約。**真實服務驗收：未執行。** 未以 Claude 訂閱憑證開啟連線或送音訊；需先確認合法認證方式及可供第三方使用的音訊上行、暫定稿和整輪完成事件，才用固定非敏感音檔驗證，然後補平台實機和跨 App 驗收。
+
+### 認證逐項對照
+
+基準同上。右欄的函式都在 [`auth.rs`](../../app/src-tauri/src/recognise/auth.rs)。
+
+| Claudio 固定版 | 聽字 Rust | 狀態 |
+| --- | --- | --- |
+| 每次開始錄音時重新取得登入資料，不快取。 | `for_round()` 每輪向來源讀一次；`problem()` 在開麥前做同樣的本機檢查。 | 已移植 |
+| 需要存取權杖；Swift 另要求有效期欄位，雲端 Helper 則容許沒有有效期。 | `SignIn` 的有效期可有可無，沒有時照 Helper 直接使用；權杖必須是單行可列印字元。 | 已移植（採 Helper 的寬鬆規則） |
+| 有效期以 1970 年起的毫秒計；現在時間到達或超過就算過期，沒有提前量。 | `SignIn::with_expiry_millis` 與 `expired()`，同樣不加提前量；零或負值視為已過期。 | 已移植 |
+| 不自行刷新。擁有登入的程式在背景更新，下一次錄音重讀就取得新的。 | `Source::renew` 預設回報過期；每輪重讀取得來源已更新的登入。擁有自己登入的來源可以覆寫 `renew`，更新後仍過期就拒絕。 | 已移植，另留刷新介面 |
+| 過期時顯示鑰匙圖示並要求重新登入，不連線。 | `AuthProblem::Expired`，`needs_login()` 為真，訊息請使用者重新登入。 | 已移植；狀態顯示由浮窗負責 |
+| 讀取失敗或內容無法解析時顯示警告圖示，不連線。 | `AuthProblem::Unreadable`、`Malformed`，`needs_login()` 為假。 | 已移植 |
+| 連線階段的致命錯誤同樣顯示鑰匙圖示。 | `refused()` 只把握手的 401、403 轉成 `Rejected`；其他狀態維持傳輸失敗。 | 已移植（範圍收窄到登入被拒） |
+| 權杖放在連線的授權標頭，不寫入磁碟，不寫入日誌。 | `Bearer` 不能複製、列印或序列化，只有寫標頭的程式能取值，用完覆寫記憶體。 | 已移植 |
+| 登入資料取自另一個程式存在系統裡的登入。 | 沒有對應實作。`registered()` 回傳 `None`，所以每輪都是 `NoSource`，訊息與「尚未開放」相同。 | **外部條件，未實作** |
+
+最後一列是唯一沒有移植的部分。它不是程式缺口：讀取另一個程式的登入資料來連線，需要該服務允許獨立應用這樣登入。有可用的登入方式後，只需要新增一個 `Source` 實作並在 `registered()` 登錄，上面各列的判斷不必更動。
+
+### 網路傳輸逐項對照
+
+基準同上，對照 Claudio [雲端 Helper](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/helper/claudio-voice.ts)。右欄在 [`claude_transport.rs`](../../app/src-tauri/src/recognise/claude_transport.rs)，計時與幀解碼沿用 [`claude_wire.rs`](../../app/src-tauri/src/recognise/claude_wire.rs)，Provider 在 [`claude.rs`](../../app/src-tauri/src/recognise/claude.rs) 的 `VoiceStream`。
+
+| Claudio 固定版 | 聽字 Rust | 狀態 |
+| --- | --- | --- |
+| Swift 啟動 Node 子程序，stdin 送「長度＋型別＋內容」的音訊與控制訊息，stdout 回 JSON 事件。 | 開線執行緒完成握手後，由一條專用 I/O 執行緒代替子程序；有界通道代替 stdin／stdout，事件直接是 `session::Event`。 | 已移植（平台差異：同程序執行緒，不需 Node） |
+| `buildURL()`：`voice_stream` 網址與 8 個查詢參數（linear16、16000、1 聲道、端點 300 ms、語句結束 1000 ms、語言、`use_conversation_engine`、`deepgram-nova3`）。 | `voice_stream_url()`，參數與順序相同。 | 已移植 |
+| 語言固定 `en`。 | 送設定的語言。`VoiceStream` 只接受 `en` 與 `zh-TW`，未設定語言時在開麥克風前就拒絕，不會連線。 | 自行改變：多開放 `zh-TW`；服務是否接受未驗 |
+| `keyterms` 重複參數，全部詞彙取前 50 個；前 14 個是 Claude Code 的通用詞，其餘是作者自己的專案詞。 | 同樣的 14 個通用詞，後面接使用者在設定填的詞彙，總數上限 50。 | 已移植（作者私人詞表以使用者詞彙取代） |
+| 標頭 `Authorization: Bearer`、`x-app: cli`、`User-Agent: claudio/1.3 (macOS)`。 | 前兩個相同，權杖標成敏感值；`User-Agent` 為 `tingzi/<版本> (<作業系統>)`。 | 已移植 |
+| `ws` 套件連線，系統預設憑證。 | tungstenite＋rustls，Mozilla 根憑證（webpki-roots），不走系統代理。 | 已移植；真實 TLS 主機未連 |
+| 連上後先送一次 `KeepAlive`，之後每 8 秒一次，再通知 `ready`。 | 相同順序：I/O 執行緒送首個 `KeepAlive` 後才發出 `Ready`，計時由 `CloudRound` 決定。 | 已移植，本機測得第二次在 8 秒 |
+| 只在連線開啟且尚未結束時送裸 PCM 二進位幀。 | 相同；另檢查 PCM16LE 長度。 | 已移植 |
+| 停錄時延後一個事件迴圈才送 `CloseStream`，讓佇列中的音訊先送完。 | 音訊與停錄走同一條有序佇列，停錄前收到的音訊一定先送出。 | 已移植，本機驗證順序 |
+| `TranscriptText` 更新暫定稿；`TranscriptEndpoint` 把暫定稿升格為定稿段落。 | `Interim` 與由 1 起算的 `Segment`。 | 已移植 |
+| 停錄後收到 Endpoint、1.5 秒無新文字、5 秒安全期限或對端關閉，任一即結束：升格剩下的暫定稿，送出 `finalized`。 | 同樣四種結束條件；剩下的暫定稿先送一個 `Segment`，再送整輪 `Final` 與 `Completed`。整輪文字依序相接所有段落，相接規則與即時出字共用。 | 已移植，本機驗證 Endpoint、無資料、對端關閉三種 |
+| 錄音中對端關閉：升格暫定稿、送 `closed`，Swift 照常結束這一輪，不顯示錯誤，已打出的字留著。 | 先送升格的 `Segment`，通知錄音執行緒停錄；收完尾音後照常送整輪 `Final` 與 `Completed`，不回報錯誤。只改 Claude 傳輸層，共用閘門與 Codex、本機引擎不變。 | 已移植（維護者 2026-12-01 決定照原樣），本機驗證 |
+| `TranscriptError` 與 `error` 不中斷錄音，只顯示警告圖示。 | 不中斷，保留最近一則 `ServiceNotice`（代碼與說明）供狀態顯示讀取。 | 部分等效：`Update::Notice` 已每則送出一次，浮窗與系統匣的顯示由即時出字工作接上 |
+| 無法解析的訊息略過。 | 相同；超過 128 KiB 的訊息改為協定錯誤。 | 已移植（多一個大小上限） |
+| 連上前的 `ws` 錯誤是致命錯誤，所有致命錯誤都顯示鑰匙圖示（包括網路錯誤）。 | 握手失敗本輪不開始；只有 401／403 交給 `auth::refused()` 顯示重新登入訊息，其他失敗顯示一般錯誤。 | 刻意差異（維護者 2026-12-01 已決定）：網路錯誤不是登入問題 |
+| `shutdown` 控制或 stdin 結束：`ws.close()`。 | 取消時 I/O 執行緒在 10 ms 內送 Close 後釋放；完成後送 Close 並最多等對端 450 ms。呼叫端不會被網路卡住。 | 已移植，本機驗證取消在 1 秒內收到 Close |
+| Swift 另有 5.5 秒的後備期限。 | 產品既有的 10 秒停錄期限。 | 自行改變：沿用產品既有期限 |
+| Ready 前的音訊無上限暫存。 | Ready 前最多 1 秒、上行佇列最多 256 包（約 5 秒），滿了就結束這一輪。 | 自行改變：限制記憶體用量 |
+| 停錄計時從使用者放開按鍵起算。 | 從最後一包音訊送出、`CloseStream` 送出時起算，相差一次佇列清空的時間。 | 自行改變：確保尾包送完才開始計時 |
+
+`registered()` 仍回傳 `None`，安裝版不會開啟這條連線。真實服務需要可供聽字使用的登入方式（見上方「認證逐項對照」最後一列）；在那之前，上表只有本機兩端測試，沒有連到 Claude。
 
 ## Codex 逐句辨識
 

@@ -2,6 +2,8 @@
 //! or through a transcription service the user chose and holds a key for.
 
 mod adapter;
+pub(crate) mod auth;
+mod claude_transport;
 mod claude_wire;
 mod opening;
 pub(crate) mod claude;

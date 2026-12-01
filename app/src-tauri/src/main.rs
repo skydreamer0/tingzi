@@ -5,6 +5,9 @@ mod api;
 mod native_draft;
 mod apps;
 mod claude_live;
+mod claudio_check;
+mod claudio_hotkey;
+mod claudio_trigger;
 mod audio;
 mod codex;
 mod deliver;
@@ -16,6 +19,7 @@ mod instance;
 mod layout;
 mod learn;
 mod live;
+mod live_diff;
 mod panel;
 mod paths;
 mod recognise;
@@ -1258,6 +1262,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
+            &claudio_hotkey::hint_item(app)?,
+            &line()?,
             &item("settings", "開啟設定…")?,
             &item("show", "顯示／找回浮窗")?,
             &item("record", "開始／停止錄音")?,
@@ -1394,6 +1400,9 @@ fn main() {
     if arguments.len() >= 2 && arguments[0] == "--transcribe" {
         std::process::exit(transcribe_files(&arguments[1..]));
     }
+    if arguments.first().map(String::as_str) == Some("--claudio-check") {
+        std::process::exit(claudio_check::run(&arguments[1..]));
+    }
     if arguments.len() >= 2 && arguments[0] == "--refine" {
         std::process::exit(refine_text(&arguments[1..].join(" ")));
     }
@@ -1513,6 +1522,7 @@ fn main() {
             // Another program may hold this one; pasting the last dictation is then only in the window.
             let _ = app.global_shortcut().register(last_keys());
             rewrite_follows(app.handle(), &Settings::load());
+            claudio_hotkey::configure(app.handle());
             build_tray(app)?;
             panel::follow_upgrade();
             panel::welcome_first_run(app.handle());

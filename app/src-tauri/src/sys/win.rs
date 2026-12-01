@@ -28,7 +28,8 @@ use windows::Win32::UI::Controls::Dialogs::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_C, VK_V,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    VK_C, VK_V,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -243,6 +244,180 @@ fn press_with_control(letter: VIRTUAL_KEY) -> bool {
     // SAFETY: the slice and the element size describe the same array.
     let sent = unsafe { SendInput(&strokes, std::mem::size_of::<INPUT>() as i32) };
     sent as usize == strokes.len()
+}
+
+/// Types `text` at the caret of the program in front, as key presses that carry the characters
+/// themselves (Claudio posts `keyboardSetUnicodeString` events, 40 characters at a time). It goes
+/// through neither the clipboard nor the input method. False when not every key could be sent.
+pub fn type_text(text: &str) -> bool {
+    let mut strokes = Vec::new();
+    for unit in text.encode_utf16() {
+        for up in [false, true] {
+            strokes.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(0),
+                        wScan: unit,
+                        dwFlags: if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE },
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            });
+        }
+    }
+    send_all(&strokes)
+}
+
+/// Presses Backspace `count` times, each one deleting the character before the caret.
+pub fn press_backspaces(count: usize) -> bool {
+    let strokes: Vec<INPUT> = (0..count).flat_map(|_| [key(VK_BACK, false), key(VK_BACK, true)]).collect();
+    send_all(&strokes)
+}
+
+/// Sends key events in batches of 40 key presses, as Claudio does, so no single call floods the queue.
+fn send_all(strokes: &[INPUT]) -> bool {
+    strokes.chunks(80).all(|batch| {
+        // SAFETY: the slice and the element size describe the same array.
+        let sent = unsafe { SendInput(batch, std::mem::size_of::<INPUT>() as i32) };
+        sent as usize == batch.len()
+    })
+}
+
+/// Claudio plays macOS "Tink" when recording starts and "Pop" when it stops. Windows has its own
+/// pair for speech recognition turning on and off, which is used here. Plays without waiting.
+pub fn play_cue(start: bool) {
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
+    let folder = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let file = folder.join("Media").join(if start { "Speech On.wav" } else { "Speech Off.wav" });
+    let path = HSTRING::from(file.as_os_str());
+    // SAFETY: the path is a null-terminated string that outlives the call; PlaySound copies what it needs.
+    unsafe {
+        let _ = PlaySoundW(&path, windows::Win32::Foundation::HMODULE::default(), SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+    }
+}
+
+/// Browsers whose web text fields are not exposed as text controls, where Claudio assumes the
+/// user is in one (its `isBrowserFrontmost`, here by Windows program name).
+const BROWSERS: [&str; 9] =
+    ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe", "zen.exe", "floorp.exe"];
+
+/// Claudio `focusedElementIsEditable`, with UI Automation in place of the macOS accessibility API:
+/// a text box or combo box (AXTextField, AXTextArea, AXSearchField, AXComboBox) or a document;
+/// anything in a browser; otherwise a control whose value can be set, except the kinds Claudio
+/// leaves out (scroll area, web area, group, button, list, image, unknown).
+pub fn focused_field_editable() -> bool {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationValuePattern, UIA_ButtonControlTypeId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId,
+        UIA_DocumentControlTypeId, UIA_GroupControlTypeId, UIA_ImageControlTypeId, UIA_ListControlTypeId,
+        UIA_PaneControlTypeId, UIA_ValuePatternId,
+    };
+    let browser = program(spot().process).is_some_and(|name| BROWSERS.contains(&name.to_ascii_lowercase().as_str()));
+    // SAFETY: COM is initialised on this thread before use; every call returns an owned object or an error.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(automation) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return browser };
+        let Ok(focused) = automation.GetFocusedElement() else { return browser };
+        let Ok(kind) = focused.CurrentControlType() else { return browser };
+        if [UIA_EditControlTypeId, UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId].contains(&kind) {
+            return true;
+        }
+        if browser {
+            return true;
+        }
+        let settable = focused
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .and_then(|value| value.CurrentIsReadOnly())
+            .is_ok_and(|read_only| !read_only.as_bool());
+        settable
+            && ![
+                UIA_PaneControlTypeId,
+                UIA_GroupControlTypeId,
+                UIA_ButtonControlTypeId,
+                UIA_ListControlTypeId,
+                UIA_ImageControlTypeId,
+                UIA_CustomControlTypeId,
+            ]
+            .contains(&kind)
+    }
+}
+
+/// The whole text of the focused field, for the real-machine check of live typing: its value, or
+/// for a document its text. None when the field exposes neither.
+pub fn focused_field_text() -> Option<String> {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationTextPattern, IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
+    };
+    // SAFETY: COM is initialised on this thread before use; every call returns an owned object or an error.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let automation = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let focused = automation.GetFocusedElement().ok()?;
+        if let Ok(value) = focused.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            if let Ok(text) = value.CurrentValue() {
+                return Some(text.to_string());
+            }
+        }
+        let text = focused.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?;
+        Some(text.DocumentRange().ok()?.GetText(-1).ok()?.to_string())
+    }
+}
+
+type KeySeen = Box<dyn Fn(u16, bool) -> bool + Send + Sync>;
+static KEYS_SEEN: std::sync::OnceLock<KeySeen> = std::sync::OnceLock::new();
+
+/// Claudio's event tap: every physical key press and release (not ones this or another program
+/// sent) goes to `seen` with its virtual key and whether it went down; true swallows it.
+/// Installed once for the life of the app. False when Windows refused the hook.
+pub fn watch_keys(seen: impl Fn(u16, bool) -> bool + Send + Sync + 'static) -> bool {
+    use windows::Win32::Foundation::HINSTANCE;
+    use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, SetWindowsHookExW, MSG, WH_KEYBOARD_LL};
+    if KEYS_SEEN.set(Box::new(seen)).is_err() {
+        return true;
+    }
+    let (sender, installed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: the hook procedure is a plain function; the message loop keeps this thread
+        // pumping, which low-level hooks require, for the life of the app.
+        unsafe {
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), HINSTANCE::default(), 0);
+            let _ = sender.send(hook.is_ok());
+            if hook.is_err() {
+                return;
+            }
+            HOOKED.store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {}
+        }
+    });
+    installed.recv().unwrap_or(false)
+}
+
+static HOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the keyboard hook is running.
+pub fn keys_watched() -> bool {
+    HOOKED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+    if code == HC_ACTION as i32 {
+        // SAFETY: for HC_ACTION, lparam points at the event's KBDLLHOOKSTRUCT.
+        let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        let message = wparam.0 as u32;
+        let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+        let up = message == WM_KEYUP || message == WM_SYSKEYUP;
+        if (down || up) && info.flags.0 & LLKHF_INJECTED.0 == 0 {
+            if KEYS_SEEN.get().is_some_and(|seen| seen(info.vkCode as u16, down)) {
+                return windows::Win32::Foundation::LRESULT(1);
+            }
+        }
+    }
+    CallNextHookEx(HHOOK::default(), code, wparam, lparam)
 }
 
 /// A number that changes whenever any program writes to the clipboard.

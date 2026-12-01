@@ -82,6 +82,14 @@ function fill() {
   byId('streaming-asr').checked = Boolean(prefs.StreamingAsr);
   byId('claude-language').value = prefs.ClaudeDictation?.language ?? '';
   byId('claude-terms').value = (prefs.ClaudeDictation?.keyterms ?? []).join('\n');
+  byId('claude-sound').checked = prefs.ClaudeDictation?.sound ?? true;
+  byId('claude-trigger').value = prefs.ClaudeDictation?.trigger_key ?? '';
+  byId('claude-mode').value = prefs.ClaudeDictation?.trigger_mode ?? 'hold';
+  byId('claude-delay').value = prefs.ClaudeDictation?.hold_delay_ms ?? 200;
+  for (const option of byId('claude-trigger').options) {
+    if (option.dataset.win) option.textContent = onMac() ? option.dataset.mac : option.dataset.win;
+  }
+  showClaudeDelay();
   showLocal();
   byId('api-url').value = prefs.ApiUrl;
   byId('api-model').value = prefs.ApiModel;
@@ -502,17 +510,29 @@ refineTest.addEventListener('click', async () => {
   // Disabling the button drops keyboard focus; give it back.
   if (document.activeElement === document.body) refineTest.focus();
 });
+// Claudio's hold delay applies to holding only, and reads in seconds as on its slider.
+function showClaudeDelay() {
+  const delay = byId('claude-delay');
+  delay.disabled = byId('claude-mode').value !== 'hold';
+  byId('claude-delay-value').textContent = `${(Number(delay.value) / 1000).toFixed(2)} 秒`;
+}
+byId('claude-delay').addEventListener('input', showClaudeDelay);
 byId('claude-preferences').addEventListener('change', event => {
-  if (['claude-language', 'claude-terms'].includes(event.target.id)) {
+  if (['claude-language', 'claude-terms', 'claude-sound', 'claude-trigger', 'claude-mode', 'claude-delay'].includes(event.target.id)) {
+    showClaudeDelay();
     event.stopPropagation(); // This card moves between the page and the first-run wizard.
     // Queue with other preference writes but never choose Claude or submit the entire settings form.
     const language = byId('claude-language').value;
     const terms = byId('claude-terms');
     const draft = terms.value;
+    const sound = byId('claude-sound').checked;
+    const trigger_key = byId('claude-trigger').value || null;
+    const trigger_mode = byId('claude-mode').value;
+    const hold_delay_ms = Number(byId('claude-delay').value);
     storing = storing.then(async () => {
       const note = byId('claude-pref-status');
       try {
-        const choices = await invoke('save_claude_dictation', { choices: { language, keyterms: draft.split('\n') } });
+        const choices = await invoke('save_claude_dictation', { choices: { language, keyterms: draft.split('\n'), sound, trigger_key, trigger_mode, hold_delay_ms } });
         panel.prefs.ClaudeDictation = choices;
         if (terms.value === draft) terms.value = choices.keyterms.join('\n');
         note.textContent = '已儲存在這台電腦。';
