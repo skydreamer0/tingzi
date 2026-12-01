@@ -292,7 +292,7 @@ pub fn type_text(text: &str) -> bool {
 fn pressed(field: &mut Option<FieldReader>, strokes: &[INPUT]) -> bool {
     use std::time::{Duration, Instant};
     // Reading a long document for every key costs more as it grows; past this, stop reading.
-    const SLOW_READ: Duration = Duration::from_millis(10);
+    const SLOW_READ: Duration = Duration::from_millis(30);
     let read = |field: &FieldReader| {
         let started = Instant::now();
         let text = field.text();
