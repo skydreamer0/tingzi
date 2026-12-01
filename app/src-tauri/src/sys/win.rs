@@ -313,7 +313,6 @@ fn pressed(field: &mut Option<FieldReader>, strokes: &[INPUT]) -> bool {
         (text, started.elapsed() < SLOW_READ)
     };
     let before = field.as_ref().map(read);
-    let slow = before.as_ref().is_some_and(|(_, quick)| !quick);
     let sent = send_all(strokes);
     let mut waited = false;
     if let (Some(reader), Some((Some(before), true))) = (field.as_ref(), before) {
@@ -330,7 +329,7 @@ fn pressed(field: &mut Option<FieldReader>, strokes: &[INPUT]) -> bool {
             }
         }
     }
-    if slow {
+    if before.as_ref().is_some_and(|(_, quick)| !quick) {
         // Remembered for the field's later updates, so a long document is read once, not once
         // per update (each read of 100,000 characters in Word took about 280 ms).
         SLOW_FIELD.store(field_id(), std::sync::atomic::Ordering::SeqCst);
