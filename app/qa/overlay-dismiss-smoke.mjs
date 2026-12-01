@@ -8,7 +8,7 @@ window.__TAURI__ = {
   event: { async listen(name, fn){ handlers.set(name, fn); } },
   core: { async invoke(name, args) {
     calls.push([name, args]);
-    if (name === 'facts') return {platform:'macos', side:{left:false,above:false}, layout:'docked', state:'idle',
+    if (name === 'facts') return {revision:1,platform:'macos', side:{left:false,above:false}, layout:'docked', state:'idle',
       message:'', text:'', text_size:20, shortcut:'F8', streaming_preview:{version:0,recording_id:null,sentences:[],pending:0,fallback:false}};
     if (name === 'history_list') return [];
     if (name === 'home' || name === 'copy_preview') return new Promise(resolve => deferred.set(name,resolve));
@@ -21,7 +21,8 @@ const verify = String.raw`
   const output = document.getElementById('smoke'), checks = [], failures = [];
   function check(ok,name){ checks.push(name); if(!ok) failures.push(name); }
   const waitFor = ms => new Promise(r=>setTimeout(r,ms));
-  const say = (state,text='')=>emit('voice',{state,text,message:''});
+  let revision = 0;
+  const say = (state,text='')=>emit('voice',{state,text,message:'',revision:++revision});
   const count = name=>calls.filter(([op])=>op===name).length;
   const click = id=>document.getElementById(id).click();
   const tray = document.querySelector('.capsule'), field = document.querySelector('#text');
@@ -29,6 +30,7 @@ const verify = String.raw`
   try {
     await waitFor(5);
     finish('第一輪');
+    check(field.value==='第一輪','live state wins even if startup facts carried its revision');
     click('collapse');
     const staleHome = deferred.get('home');
     say('recording'); emit('layout','bar');
@@ -45,6 +47,10 @@ const verify = String.raw`
     await waitFor(5);
     check(count('home')===outstandingHome,'late copy reply must not start dismissal after a draft edit');
     check(field.value==='重新編輯 ECG🙂','edited text survived');
+    field.setSelectionRange(1,3);
+    emit('preview-paste-feedback',[revision,'過期貼上確認']);
+    emit('voice',{state:'done',text:'收到結果',message:'已送出貼上鍵',revision});
+    check(field.value==='重新編輯 ECG🙂' && field.selectionStart===1 && field.selectionEnd===3,'old or duplicate acknowledgment cannot replace an edited draft or its selection');
     calls.length=0;
     document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',isComposing:true,bubbles:true}));
     check(count('home')===0,'IME Escape belongs to candidate selection');
@@ -78,7 +84,7 @@ const verify = String.raw`
     await waitFor(55);
     check(count('home')===eligible+1,'untouched inserted text still auto-collapses after composition');
     deferred.get('home')('bar'); await waitFor(165);
-    check(calls.some(([name,args])=>name==='arrange' && args?.shape==='bar'),'normal dismissal returns to remembered shape');
+    check(calls.some(([name,args])=>name==='arrange' && args?.shape==='bar' && args.revision===revision),'normal dismissal returns to remembered shape');
     check(!calls.some(([name])=>name==='toggle_recording' || name==='discard_result'),'no recording or discard on dismiss');
     output.textContent = failures.length ? 'FAIL '+failures.join('; ') : 'PASS '+checks.length;
   } catch(e) {output.textContent='FAIL '+e.message;}

@@ -46,6 +46,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 /// What the window shows. `state` is idle, recording, working, done, retry or error.
 #[derive(Clone, Serialize)]
 struct Voice {
+    revision: u64,
     state: &'static str,
     message: String,
     /// The recognised text, kept so the user can edit, copy or paste it.
@@ -54,6 +55,8 @@ struct Voice {
 
 #[derive(Default)]
 struct Session {
+    /// A renderer action may only affect the voice state it actually saw.
+    voice_revision: AtomicU64,
     recorder: Mutex<Option<Recording>>,
     streaming: Mutex<Option<Arc<streaming_asr::Requests>>>,
     streaming_preview: Mutex<streaming_preview::Preview>,
@@ -79,6 +82,12 @@ struct Session {
 }
 
 impl Session {
+    fn revision(&self) -> u64 { self.voice_revision.load(Ordering::SeqCst) }
+
+    fn matches_revision(&self, expected: Option<u64>) -> bool {
+        expected.is_none_or(|n| n == self.revision())
+    }
+
     /// The input method's state as the window shows it, or empty before it has said anything.
     fn mode_label(&self) -> String {
         let mode = *self.mode.lock().unwrap();
@@ -124,6 +133,7 @@ fn last_keys() -> Shortcut {
 fn announce(app: &AppHandle, state: &'static str, message: impl Into<String>, text: impl Into<String>) {
     let (message, text) = (message.into(), text.into());
     let session = app.state::<Session>();
+    let revision = session.voice_revision.fetch_add(1, Ordering::SeqCst) + 1;
     if !matches!(state, "recording" | "working") {
         change_streaming_preview(app, streaming_preview::Preview::clear);
     }
@@ -139,7 +149,7 @@ fn announce(app: &AppHandle, state: &'static str, message: impl Into<String>, te
             session.draft_shortcut.store(wanted, Ordering::SeqCst);
         }
     }
-    let _ = app.emit("voice", Voice { state, message, text });
+    let _ = app.emit("voice", Voice { revision, state, message, text });
 }
 
 fn change_streaming_preview(app: &AppHandle, change: impl FnOnce(&mut streaming_preview::Preview) -> bool) {
@@ -953,14 +963,19 @@ fn import(app: &AppHandle, chosen: Option<std::path::PathBuf>) {
 fn paste_draft(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let text = app.state::<Session>().preview.lock().unwrap().clone();
+        let session = app.state::<Session>();
+        let revision = session.revision();
+        let text = session.preview.lock().unwrap().clone();
         if text.is_empty() {
             return;
         }
         let here = Spot::current();
         let pasted = codex::in_message_box(here.process) && deliver::deliver(&text, Mode::Insert, &mut Desktop::here(here), &|| false).inserted;
-        if *app.state::<Session>().preview.lock().unwrap() == text {
-            announce(&app, "done", if pasted { "已送出貼上鍵" } else { "請點複製，再到草稿貼上" }, text);
+        // A paste acknowledgment is a notice, not another recognition result. In
+        // particular, never re-publish the old preview over an in-progress edit.
+        if session.revision() == revision && *session.preview.lock().unwrap() == text {
+            let message = if pasted { "已送出貼上鍵" } else { "請點複製，再到草稿貼上" };
+            let _ = app.emit("preview-paste-feedback", (revision, message));
         }
     });
 }
@@ -1047,8 +1062,9 @@ fn toggle_recording(app: AppHandle) {
 }
 
 #[tauri::command]
-fn set_preview(text: String, session: State<'_, Session>) {
-    *session.preview.lock().unwrap() = text;
+fn set_preview(text: String, revision: Option<u64>, session: State<'_, Session>) {
+    let mut preview = session.preview.lock().unwrap();
+    if session.matches_revision(revision) { *preview = text; }
 }
 
 #[tauri::command]
@@ -1092,8 +1108,8 @@ fn discard_result(app: AppHandle) {
 }
 
 #[tauri::command]
-fn arrange(app: AppHandle, shape: Layout) {
-    layout::arrange(&app, shape);
+fn arrange(app: AppHandle, shape: Layout, revision: Option<u64>) {
+    if app.state::<Session>().matches_revision(revision) { layout::arrange(&app, shape); }
 }
 
 /// The shape the window returns to once the text is copied or put away.
@@ -1105,6 +1121,7 @@ fn home(app: AppHandle) -> Layout {
 /// What the window needs to draw itself when it loads.
 #[derive(Serialize)]
 struct Facts {
+    revision: u64,
     #[serde(flatten)]
     look: panel::Look,
     layout: Layout,
@@ -1120,8 +1137,10 @@ struct Facts {
 
 #[tauri::command]
 fn facts(app: AppHandle, keys: State<'_, Keys>, session: State<'_, Session>) -> Facts {
+    let revision = session.revision();
     let state = *session.state.lock().unwrap();
     Facts {
+        revision,
         look: panel::look(&Settings::load(), keys.label()),
         layout: layout::current(&app),
         side: layout::side(&app),
@@ -1498,6 +1517,17 @@ mod tests {
         let (_, name) = shortcut(&Settings { hotkey: Some(hotkey::Hotkey { modifiers: 0, key: 0x78 }), ..Settings::default() }).unwrap();
         assert_eq!(name, "F9");
         assert!(shortcut(&Settings { record_key: 0, ..Settings::default() }).is_none());
+    }
+
+    #[test]
+    fn a_queued_overlay_action_cannot_change_the_next_voice_state() {
+        let session = Session::default();
+        let before = session.revision();
+        assert!(session.matches_revision(Some(before)));
+        session.voice_revision.fetch_add(1, Ordering::SeqCst);
+        assert!(!session.matches_revision(Some(before)));
+        assert!(session.matches_revision(Some(session.revision())));
+        assert!(session.matches_revision(None)); // unconditional manual layout commands
     }
 
     #[test]

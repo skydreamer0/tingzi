@@ -229,10 +229,11 @@ pub fn close_soon(app: &AppHandle) {
         return;
     }
     let round = ROUND.fetch_add(1, Ordering::SeqCst) + 1;
+    let revision = app.state::<crate::Session>().revision();
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(2600));
-        if !borrowed(&app) || ROUND.load(Ordering::SeqCst) != round {
+        if app.state::<crate::Session>().revision() != revision || !borrowed(&app) || ROUND.load(Ordering::SeqCst) != round {
             return;
         }
         // The page folds the pill into the keycap, then the window shrinks behind it.
@@ -240,7 +241,7 @@ pub fn close_soon(app: &AppHandle) {
         std::thread::sleep(Duration::from_millis(FOLD_MS));
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
-            if borrowed(&handle) && ROUND.load(Ordering::SeqCst) == round {
+            if handle.state::<crate::Session>().revision() == revision && borrowed(&handle) && ROUND.load(Ordering::SeqCst) == round {
                 place(&handle, Layout::Docked);
             }
         });

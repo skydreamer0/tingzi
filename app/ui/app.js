@@ -119,7 +119,13 @@ function render() {
 const dictating = state => state === 'recording' || state === 'working';
 const bars = [...key.querySelectorAll('.key-bar')];
 
-function receive(next) {
+let lastVoiceEvent = -1;
+function receive(next, snapshot = false) {
+  // A snapshot never outranks the live event with the same revision.
+  if (!snapshot && next.revision != null) {
+    if (next.revision <= lastVoiceEvent) return;
+    lastVoiceEvent = next.revision;
+  }
   const was = voice.state;
   // Recognition is over: the bars ease back from wherever the wave left them, rather than jump.
   const held = was === 'working' && next.state !== 'working' && !still.matches ? bars.map(bar => getComputedStyle(bar).transform) : null;
@@ -146,7 +152,7 @@ function receive(next) {
   // A dictation that ends before its pill has shortened gives the pill back whole.
   if (!dictating(next.state)) capsule.classList.remove('shortening');
   voice = next;
-  editor.value = next.text;
+  if (editor.value !== next.text) editor.value = next.text;
   render();
   if (held) {
     bars.forEach((bar, index) => { bar.style.transform = held[index]; });
@@ -241,7 +247,7 @@ async function putAway(to, delay = 0, mine = abandonFold()) {
   if (delay) await wait(delay);
   if (mine !== round || capsule.dataset.layout === to) return;
   await fold(to, mine);
-  if (mine === round) invoke('arrange', { shape: to });
+  if (mine === round) invoke('arrange', { shape: to, revision: voice.revision });
 }
 
 // Back to the keycap or the pill, whichever the user had before the dictation opened the window.
@@ -353,7 +359,7 @@ editor.addEventListener('input', () => {
   editedDraft = true;
   stopSettling();
   voice.text = editor.value;
-  invoke('set_preview', { text: editor.value });
+  invoke('set_preview', { text: editor.value, revision: voice.revision });
 });
 document.addEventListener('keydown', event => {
   // Escape first belongs to an active IME composition, not the surrounding editor.
@@ -364,6 +370,9 @@ listen('settle', event => {
   if (editedDraft || voice.state !== 'done') return;
   settleMs = Number(event.payload) * 1000;
   settleLater();
+});
+listen('preview-paste-feedback', ({ payload: [revision, message] }) => {
+  if (revision === voice.revision && voice.state === 'done' && !editedDraft && !composing) notice(message);
 });
 listen('notice', event => notice(event.payload));
 listen('microphone', event => { substitute = event.payload; render(); });
@@ -413,6 +422,6 @@ Promise.all([
   if (!liveFields.has('look')) applyLook(facts);
   if (!liveFields.has('side')) setSide(facts.side);
   if (!liveFields.has('layout')) setLayout(facts.layout);
-  if (!liveFields.has('voice')) receive({ state: facts.state, message: facts.message, text: facts.text });
+  if (!liveFields.has('voice')) receive({ revision: facts.revision, state: facts.state, message: facts.message, text: facts.text }, true);
   receiveStreamingPreview(facts.streaming_preview); // Preview versions already reject stale snapshots.
 });
