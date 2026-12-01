@@ -298,6 +298,99 @@ pub fn play_cue(start: bool) {
     }
 }
 
+/// Browsers whose web text fields are not exposed as text controls, where Claudio assumes the
+/// user is in one (its `isBrowserFrontmost`, here by Windows program name).
+const BROWSERS: [&str; 9] =
+    ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe", "zen.exe", "floorp.exe"];
+
+/// Claudio `focusedElementIsEditable`, with UI Automation in place of the macOS accessibility API:
+/// a text box or combo box (AXTextField, AXTextArea, AXSearchField, AXComboBox) or a document;
+/// anything in a browser; otherwise a control whose value can be set, except the kinds Claudio
+/// leaves out (scroll area, web area, group, button, list, image, unknown).
+pub fn focused_field_editable() -> bool {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationValuePattern, UIA_ButtonControlTypeId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId,
+        UIA_DocumentControlTypeId, UIA_GroupControlTypeId, UIA_ImageControlTypeId, UIA_ListControlTypeId,
+        UIA_PaneControlTypeId, UIA_ValuePatternId,
+    };
+    let browser = program(spot().process).is_some_and(|name| BROWSERS.contains(&name.to_ascii_lowercase().as_str()));
+    // SAFETY: COM is initialised on this thread before use; every call returns an owned object or an error.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(automation) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return browser };
+        let Ok(focused) = automation.GetFocusedElement() else { return browser };
+        let Ok(kind) = focused.CurrentControlType() else { return browser };
+        if [UIA_EditControlTypeId, UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId].contains(&kind) {
+            return true;
+        }
+        if browser {
+            return true;
+        }
+        let settable = focused
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .and_then(|value| value.CurrentIsReadOnly())
+            .is_ok_and(|read_only| !read_only.as_bool());
+        settable
+            && ![
+                UIA_PaneControlTypeId,
+                UIA_GroupControlTypeId,
+                UIA_ButtonControlTypeId,
+                UIA_ListControlTypeId,
+                UIA_ImageControlTypeId,
+                UIA_CustomControlTypeId,
+            ]
+            .contains(&kind)
+    }
+}
+
+type KeySeen = Box<dyn Fn(u16, bool) -> bool + Send + Sync>;
+static KEYS_SEEN: std::sync::OnceLock<KeySeen> = std::sync::OnceLock::new();
+
+/// Claudio's event tap: every physical key press and release (not ones this or another program
+/// sent) goes to `seen` with its virtual key and whether it went down; true swallows it.
+/// Installed once for the life of the app. False when Windows refused the hook.
+pub fn watch_keys(seen: impl Fn(u16, bool) -> bool + Send + Sync + 'static) -> bool {
+    use windows::Win32::Foundation::HINSTANCE;
+    use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, SetWindowsHookExW, MSG, WH_KEYBOARD_LL};
+    if KEYS_SEEN.set(Box::new(seen)).is_err() {
+        return true;
+    }
+    let (sender, installed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: the hook procedure is a plain function; the message loop keeps this thread
+        // pumping, which low-level hooks require, for the life of the app.
+        unsafe {
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), HINSTANCE::default(), 0);
+            let _ = sender.send(hook.is_ok());
+            if hook.is_err() {
+                return;
+            }
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {}
+        }
+    });
+    installed.recv().unwrap_or(false)
+}
+
+unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+    if code == HC_ACTION as i32 {
+        // SAFETY: for HC_ACTION, lparam points at the event's KBDLLHOOKSTRUCT.
+        let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        let message = wparam.0 as u32;
+        let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+        let up = message == WM_KEYUP || message == WM_SYSKEYUP;
+        if (down || up) && info.flags.0 & LLKHF_INJECTED.0 == 0 {
+            if KEYS_SEEN.get().is_some_and(|seen| seen(info.vkCode as u16, down)) {
+                return windows::Win32::Foundation::LRESULT(1);
+            }
+        }
+    }
+    CallNextHookEx(HHOOK::default(), code, wparam, lparam)
+}
+
 /// A number that changes whenever any program writes to the clipboard.
 pub fn clipboard_serial() -> u64 {
     // SAFETY: takes no arguments and only reads a counter.

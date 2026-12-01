@@ -14,11 +14,24 @@ pub struct ClaudeDictation {
     pub keyterms: Vec<String>,
     /// Claudio's "Play sound when recording starts/stops" (`soundFeedback`, on by default).
     pub sound: bool,
+    /// Claudio's trigger key. None keeps the app's own recording shortcut, which is the default.
+    pub trigger_key: Option<crate::claudio_trigger::Key>,
+    /// Claudio's "Hold to talk" or "Press to toggle".
+    pub trigger_mode: crate::claudio_trigger::Mode,
+    /// Claudio's hold delay before a held key records, 50-600 ms.
+    pub hold_delay_ms: u32,
 }
 
 impl Default for ClaudeDictation {
     fn default() -> Self {
-        Self { language: String::new(), keyterms: Vec::new(), sound: true }
+        Self {
+            language: String::new(),
+            keyterms: Vec::new(),
+            sound: true,
+            trigger_key: None,
+            trigger_mode: crate::claudio_trigger::Mode::Hold,
+            hold_delay_ms: crate::claudio_trigger::DEFAULT_DELAY_MS,
+        }
     }
 }
 
@@ -42,7 +55,12 @@ impl ClaudeDictation {
             }
             result.push(term.to_owned());
         }
-        Ok(Self { language: self.language, keyterms: result, sound: self.sound })
+        Ok(Self {
+            language: self.language,
+            keyterms: result,
+            hold_delay_ms: crate::claudio_trigger::clamp_delay(self.hold_delay_ms),
+            ..self
+        })
     }
 }
 
@@ -422,6 +440,22 @@ mod tests {
         assert_eq!(serde_json::from_value::<Settings>(raw.clone()).unwrap().claude_dictation, saved);
         raw.as_object_mut().unwrap().remove("ClaudeDictation");
         assert_eq!(raw, old);
+    }
+
+    #[test]
+    fn claudio_choices_default_like_claudio_and_keep_the_delay_on_its_slider() {
+        let saved: Settings = serde_json::from_str(r#"{"ClaudeDictation":{"language":"en"}}"#).unwrap();
+        let claude = &saved.claude_dictation;
+        assert!(claude.sound);
+        assert_eq!((claude.trigger_key, claude.trigger_mode, claude.hold_delay_ms), (None, crate::claudio_trigger::Mode::Hold, 200));
+        let read: Settings = serde_json::from_str(
+            r#"{"ClaudeDictation":{"sound":false,"trigger_key":"f13","trigger_mode":"toggle","hold_delay_ms":5}}"#,
+        ).unwrap();
+        let claude = &read.claude_dictation;
+        assert_eq!(
+            (claude.sound, claude.trigger_key, claude.trigger_mode, claude.hold_delay_ms),
+            (false, Some(crate::claudio_trigger::Key::F13), crate::claudio_trigger::Mode::Toggle, 50)
+        );
     }
 
     #[test]

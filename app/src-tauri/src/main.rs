@@ -5,6 +5,8 @@ mod api;
 mod native_draft;
 mod apps;
 mod claude_live;
+mod claudio_hotkey;
+mod claudio_trigger;
 mod audio;
 mod codex;
 mod deliver;
@@ -1514,6 +1516,7 @@ fn main() {
             // Another program may hold this one; pasting the last dictation is then only in the window.
             let _ = app.global_shortcut().register(last_keys());
             rewrite_follows(app.handle(), &Settings::load());
+            claudio_hotkey::configure(app.handle());
             build_tray(app)?;
             panel::follow_upgrade();
             panel::welcome_first_run(app.handle());

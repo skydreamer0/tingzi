@@ -267,6 +267,186 @@ pub fn play_cue(start: bool) {
     }
 }
 
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXUIElementCreateSystemWide() -> *const c_void;
+    fn AXUIElementCopyAttributeValue(element: *const c_void, attribute: CFStringRef, value: *mut *const c_void) -> i32;
+    fn AXUIElementIsAttributeSettable(element: *const c_void, attribute: CFStringRef, settable: *mut u8) -> i32;
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventTapCreate(
+        tap: u32,
+        place: u32,
+        options: u32,
+        events: u64,
+        callback: extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> *mut c_void,
+        info: *mut c_void,
+    ) -> *mut c_void;
+    fn CGEventTapEnable(tap: *mut c_void, enable: bool);
+    fn CGEventGetIntegerValueField(event: *mut c_void, field: u32) -> i64;
+    fn CGEventGetFlags(event: *mut c_void) -> u64;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    static kCFRunLoopCommonModes: CFStringRef;
+    fn CFMachPortCreateRunLoopSource(allocator: *const c_void, port: *mut c_void, order: isize) -> *mut c_void;
+    fn CFRunLoopGetCurrent() -> *mut c_void;
+    fn CFRunLoopAddSource(run_loop: *mut c_void, source: *mut c_void, mode: CFStringRef);
+    fn CFRunLoopRun();
+}
+
+/// Claudio's `browserBundleIDs`: browsers whose web text fields the system does not expose.
+const BROWSERS: [&str; 19] = [
+    "org.mozilla.firefox",
+    "org.mozilla.firefoxdeveloperedition",
+    "org.mozilla.nightly",
+    "com.google.Chrome",
+    "com.google.Chrome.canary",
+    "com.google.Chrome.beta",
+    "com.google.Chrome.dev",
+    "com.apple.Safari",
+    "com.apple.SafariTechnologyPreview",
+    "com.microsoft.edgemac",
+    "com.brave.Browser",
+    "com.brave.Browser.beta",
+    "com.brave.Browser.nightly",
+    "company.thebrowser.Browser",
+    "company.thebrowser.dia",
+    "com.operasoftware.Opera",
+    "com.vivaldi.Vivaldi",
+    "com.kagi.kagimacOS",
+    "io.zen-browser.zen",
+];
+
+fn browser_frontmost() -> bool {
+    autoreleasepool(|_| {
+        #[allow(unused_unsafe)]
+        let Some(program) = (unsafe { NSWorkspace::sharedWorkspace().frontmostApplication() }) else { return false };
+        #[allow(unused_unsafe)]
+        let id = unsafe { program.bundleIdentifier() };
+        id.is_some_and(|id| BROWSERS.contains(&id.to_string().as_str()))
+    })
+}
+
+/// Claudio `focusedElementIsEditable`, line for line.
+pub fn focused_field_editable() -> bool {
+    // SAFETY: every object copied here is released here; a failed copy leaves the pointer null.
+    unsafe {
+        let system = AXUIElementCreateSystemWide();
+        if system.is_null() {
+            return browser_frontmost();
+        }
+        let focused_name = CFString::from_static_string("AXFocusedUIElement");
+        let mut focused: *const c_void = std::ptr::null();
+        let found = AXUIElementCopyAttributeValue(system, focused_name.as_concrete_TypeRef(), &mut focused) == 0 && !focused.is_null();
+        CFRelease(system);
+        let mut role = String::new();
+        if found {
+            let role_name = CFString::from_static_string("AXRole");
+            let mut value: *const c_void = std::ptr::null();
+            if AXUIElementCopyAttributeValue(focused, role_name.as_concrete_TypeRef(), &mut value) == 0 && !value.is_null() {
+                role = CFString::wrap_under_create_rule(value as CFStringRef).to_string();
+            }
+        }
+        let editable = if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(&role.as_str()) {
+            true
+        } else if browser_frontmost() {
+            true
+        } else if found {
+            let value_name = CFString::from_static_string("AXValue");
+            let mut settable = 0u8;
+            AXUIElementIsAttributeSettable(focused, value_name.as_concrete_TypeRef(), &mut settable) == 0
+                && settable != 0
+                && !["AXScrollArea", "AXWebArea", "AXGroup", "AXButton", "AXList", "AXImage", "AXUnknown", ""].contains(&role.as_str())
+        } else {
+            false
+        };
+        if !focused.is_null() {
+            CFRelease(focused);
+        }
+        editable
+    }
+}
+
+type KeySeen = Box<dyn Fn(u16, bool) -> bool + Send + Sync>;
+static KEYS_SEEN: OnceLock<KeySeen> = OnceLock::new();
+static KEY_TAP: std::sync::atomic::AtomicPtr<c_void> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// Claudio's session event tap: key presses and releases go to `seen` with their key code and
+/// whether they went down; true swallows the event. Right Option, Right Command and Caps Lock
+/// arrive as modifier changes, which Claudio's tap does not listen to; here they are read from the
+/// modifier flags. Installed once. False when macOS refused the tap (no accessibility permission).
+pub fn watch_keys(seen: impl Fn(u16, bool) -> bool + Send + Sync + 'static) -> bool {
+    if KEYS_SEEN.set(Box::new(seen)).is_err() {
+        return true;
+    }
+    let (sender, installed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        const SESSION: u32 = 1;
+        const HEAD: u32 = 0;
+        const DEFAULT: u32 = 0;
+        const KEY_DOWN: u64 = 10;
+        const KEY_UP: u64 = 11;
+        const FLAGS_CHANGED: u64 = 12;
+        let mask = (1 << KEY_DOWN) | (1 << KEY_UP) | (1 << FLAGS_CHANGED);
+        // SAFETY: the callback is a plain function; this thread runs the tap's run loop forever.
+        unsafe {
+            let tap = CGEventTapCreate(SESSION, HEAD, DEFAULT, mask, key_tap, std::ptr::null_mut());
+            let _ = sender.send(!tap.is_null());
+            if tap.is_null() {
+                return;
+            }
+            KEY_TAP.store(tap, Ordering::SeqCst);
+            let source = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
+            CGEventTapEnable(tap, true);
+            CFRunLoopRun();
+        }
+    });
+    installed.recv().unwrap_or(false)
+}
+
+extern "C" fn key_tap(_proxy: *mut c_void, kind: u32, event: *mut c_void, _info: *mut c_void) -> *mut c_void {
+    const KEY_DOWN: u32 = 10;
+    const KEY_UP: u32 = 11;
+    const FLAGS_CHANGED: u32 = 12;
+    const DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
+    const DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
+    const KEYCODE: u32 = 9;
+    // SAFETY: the event is valid for the length of the callback.
+    unsafe {
+        if kind == DISABLED_BY_TIMEOUT || kind == DISABLED_BY_USER_INPUT {
+            let tap = KEY_TAP.load(Ordering::SeqCst);
+            if !tap.is_null() {
+                CGEventTapEnable(tap, true);
+            }
+            return event;
+        }
+        let code = CGEventGetIntegerValueField(event, KEYCODE) as u16;
+        let down = match kind {
+            KEY_DOWN => true,
+            KEY_UP => false,
+            FLAGS_CHANGED => {
+                let flags = CGEventGetFlags(event);
+                match code {
+                    61 => flags & 0x40 != 0,       // right Option (NX_DEVICERALTKEYMASK)
+                    54 => flags & 0x10 != 0,       // right Command (NX_DEVICERCMDKEYMASK)
+                    57 => flags & 0x1_0000 != 0,   // Caps Lock: its lock state
+                    _ => return event,
+                }
+            }
+            _ => return event,
+        };
+        if KEYS_SEEN.get().is_some_and(|seen| seen(code, down)) {
+            return std::ptr::null_mut();
+        }
+        event
+    }
+}
+
 /// A number that changes whenever any program writes to the pasteboard.
 pub fn clipboard_serial() -> u64 {
     autoreleasepool(|_| {

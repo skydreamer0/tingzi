@@ -148,15 +148,19 @@ fn check_engine_change(app: &AppHandle, engine: crate::settings::Engine, prefs: 
 
 /// Store B2 dictation preferences without touching the active engine, microphone, keys, or TSF.
 #[tauri::command]
-pub fn save_claude_dictation(choices: crate::settings::ClaudeDictation) -> Result<crate::settings::ClaudeDictation, String> {
-    Settings::store_claude_dictation(choices)
+pub fn save_claude_dictation(app: AppHandle, choices: crate::settings::ClaudeDictation) -> Result<crate::settings::ClaudeDictation, String> {
+    let saved = Settings::store_claude_dictation(choices)?;
+    crate::claudio_hotkey::configure(&app);
+    Ok(saved)
 }
 
 #[tauri::command]
 pub fn choose_engine(app: AppHandle, engine: crate::settings::Engine) -> Result<Settings,String> {
     let before=Settings::load();
     check_engine_change(&app,engine,&before)?;
-    Settings::store_engine(engine).map_err(|_|"無法儲存辨識方式；其他選擇未變更。".into())
+    let saved = Settings::store_engine(engine).map_err(|_| "無法儲存辨識方式；其他選擇未變更。".to_string())?;
+    crate::claudio_hotkey::configure(&app);
+    Ok(saved)
 }
 
 /// Applies and stores the choices; the page calls this after each change. On failure nothing is stored and the reason is returned for the page to show.
