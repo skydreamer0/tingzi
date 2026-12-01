@@ -250,14 +250,15 @@ fn press_with_control(letter: VIRTUAL_KEY) -> bool {
 /// themselves (Claudio posts `keyboardSetUnicodeString` events, 40 characters at a time). It goes
 /// through neither the clipboard nor the input method. False when not every key could be sent.
 ///
-/// Unlike Claudio's batches, each character is sent alone and the program is given time to take
-/// it before the next. Sent as one batch, " hello wrld" arrived in Windows 11 Notepad as ten "d":
-/// once the program falls behind, every queued press of this kind reads as the latest character.
-/// macOS hands such key events straight to the field; on Windows an input method in Chinese mode
-/// still takes them (Microsoft Zhuyin turned "hello" into "eello" and moved "。" before English
-/// words), so the program's input method is switched to direct input while typing, then back.
+/// Unlike Claudio's batches, each character is sent alone and the next waits until the program
+/// has taken it (see `pressed`). Sent as one batch, " hello wrld" arrived in Windows 11 Notepad as
+/// ten "d": once the program falls behind, every queued press of this kind reads as the latest
+/// character. macOS hands such key events straight to the field; on Windows an input method in
+/// Chinese mode can still take them (in Edge, Microsoft Zhuyin moved "。" before English words),
+/// so the program's input method is switched to direct input while typing, then back.
 pub fn type_text(text: &str) -> bool {
     with_input_method_closed(|| {
+        let field = FieldReader::focused();
         text.chars().all(|character| {
             let mut units = [0u16; 2];
             // A character outside the basic plane is two units; they go together, high one first.
@@ -279,11 +280,34 @@ pub fn type_text(text: &str) -> bool {
                     })
                 })
                 .collect();
-            let sent = send_all(&strokes);
-            settle();
-            sent
+            pressed(&field, &strokes)
         })
     })
+}
+
+/// Sends one character's or one Backspace's key events and waits until the program has taken
+/// them. When the field can be read, that means its text changed: in Windows 11 Notepad a round
+/// trip through the window's message queue was not enough, and "hello" still arrived as "eello"
+/// with no input method. Otherwise the program's queue is waited on and a few milliseconds more.
+fn pressed(field: &Option<FieldReader>, strokes: &[INPUT]) -> bool {
+    let before = field.as_ref().and_then(FieldReader::text);
+    let sent = send_all(strokes);
+    match (field, before) {
+        (Some(field), Some(before)) => {
+            let started = std::time::Instant::now();
+            while started.elapsed() < std::time::Duration::from_millis(250) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                if field.text().is_some_and(|now| now != before) {
+                    break;
+                }
+            }
+        }
+        _ => {
+            settle();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    sent
 }
 
 /// Runs `work` with the input method of the field in front closed (direct input), the way a user
@@ -335,10 +359,9 @@ fn settle() {
 
 /// Presses Backspace `count` times, each one deleting the character before the caret.
 pub fn press_backspaces(count: usize) -> bool {
-    let strokes: Vec<INPUT> = (0..count).flat_map(|_| [key(VK_BACK, false), key(VK_BACK, true)]).collect();
-    let sent = send_all(&strokes);
-    settle();
-    sent
+    // One at a time, as characters are typed: Notepad dropped some of a batch of 19.
+    let field = FieldReader::focused();
+    (0..count).all(|_| pressed(&field, &[key(VK_BACK, false), key(VK_BACK, true)]))
 }
 
 /// Sends key events in batches of 40 key presses, as Claudio does, so no single call floods the queue.
@@ -411,21 +434,37 @@ pub fn focused_field_editable() -> bool {
 /// The whole text of the focused field, for the real-machine check of live typing: its value, or
 /// for a document its text. None when the field exposes neither.
 pub fn focused_field_text() -> Option<String> {
-    use windows::Win32::UI::Accessibility::{
-        IUIAutomationTextPattern, IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
-    };
-    // SAFETY: COM is initialised on this thread before use; every call returns an owned object or an error.
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let automation = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-        let focused = automation.GetFocusedElement().ok()?;
-        if let Ok(value) = focused.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
-            if let Ok(text) = value.CurrentValue() {
-                return Some(text.to_string());
-            }
+    FieldReader::focused()?.text()
+}
+
+/// The focused control, read through UI Automation.
+struct FieldReader(windows::Win32::UI::Accessibility::IUIAutomationElement);
+
+impl FieldReader {
+    fn focused() -> Option<Self> {
+        // SAFETY: COM is initialised on this thread before use; every call returns an owned object or an error.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let automation = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            automation.GetFocusedElement().ok().map(Self)
         }
-        let text = focused.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?;
-        Some(text.DocumentRange().ok()?.GetText(-1).ok()?.to_string())
+    }
+
+    /// Its value, or for a document its text.
+    fn text(&self) -> Option<String> {
+        use windows::Win32::UI::Accessibility::{
+            IUIAutomationTextPattern, IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
+        };
+        // SAFETY: the element is a live COM object; every call returns an owned object or an error.
+        unsafe {
+            if let Ok(value) = self.0.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+                if let Ok(text) = value.CurrentValue() {
+                    return Some(text.to_string());
+                }
+            }
+            let text = self.0.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?;
+            Some(text.DocumentRange().ok()?.GetText(-1).ok()?.to_string())
+        }
     }
 }
 
