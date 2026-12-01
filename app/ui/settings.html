@@ -58,13 +58,17 @@
             <div class="what"><label for="accent">強調色</label><p>按鈕與選取項目使用的顏色。</p></div>
             <select id="accent" class="wide"><option value="0">聽字靛色</option><option value="1" data-mac="跟隨 macOS 強調色">跟隨 Windows 強調色</option></select></div>
           <div class="row">
+            <div class="what"><label for="float-mode">錄音浮窗</label><p>極簡只顯示錄音狀態；即時字幕會展開可用的即時稿。閒置時兩種都會隱藏，可由系統匣找回。</p></div>
+            <select id="float-mode"><option value="0">極簡</option><option value="1">即時字幕</option></select>
+          </div>
+          <div class="row">
             <div class="what"><label for="text-size">預覽字級</label><p>浮窗裡辨識文字的大小。</p></div>
             <select id="text-size" class="wide"><option value="18">18</option><option value="20">20</option><option value="24">24</option></select></div>
         </div>
         <h2>啟動</h2>
         <div class="card">
           <div class="row">
-            <div class="what"><label for="startup" data-mac="登入 macOS 時啟動語音浮窗">登入 Windows 時啟動語音浮窗</label><p>登入後就會在螢幕右側看到聽字圖示。</p></div>
+            <div class="what"><label for="startup" data-mac="登入 macOS 時啟動語音浮窗">登入 Windows 時啟動語音浮窗</label><p>登入後可用快捷鍵錄音，或從系統匣開啟聽字。</p></div>
             <input id="startup" type="checkbox" role="switch" class="switch"></div>
         </div>
       </section>

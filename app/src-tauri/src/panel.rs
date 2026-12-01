@@ -59,6 +59,7 @@ pub fn follow_upgrade() {
 pub struct Look {
     shortcut: String,
     text_size: u32,
+    float_captions: bool,
     /// 0 follows the system, 1 is light, 2 is dark.
     appearance: u32,
     /// The system's accent colour and a readable colour on top of it, when the user chose to follow it.
@@ -67,7 +68,7 @@ pub struct Look {
 
 pub fn look(prefs: &Settings, shortcut: String) -> Look {
     let accent = prefs.system_accent.then(crate::sys::accent).flatten().map(|(red, green, blue)| accent_pair(red, green, blue));
-    Look { shortcut, text_size: prefs.text_size, appearance: prefs.appearance, accent }
+    Look { shortcut, text_size: prefs.text_size, appearance: prefs.appearance, float_captions: prefs.float_captions, accent }
 }
 
 /// The accent as a CSS colour, with dark text on light accents and white on dark ones.
@@ -218,6 +219,9 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
         let _ = set_login_start(startup);
     }
     let _ = app.emit("look", look(&prefs, keys.label()));
+    if before.float_captions != prefs.float_captions && !crate::busy(&app) {
+        crate::layout::hide(&app);
+    }
     Ok(())
 }
 

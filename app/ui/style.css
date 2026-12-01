@@ -326,3 +326,16 @@ html, body { background: transparent; }
   0%, 83% { opacity: 1; }
   100% { opacity: 0; }
 }
+
+/* The live status/confirmation never expands to the transcript card. */
+.capsule[data-layout="compact"] .bar {
+  height: 44px;
+  flex-direction: row;
+  padding: 0 10px 0 5px;
+  gap: 5px;
+}
+.capsule[data-layout="compact"] .bar::before { inset: 2px; }
+.capsule[data-layout="compact"] .mic { width: 32px; height: 32px; }
+.capsule[data-layout="compact"] .key { width: 29px; height: 29px; }
+.capsule[data-layout="compact"] .status { font-size: var(--font-sm); }
+.capsule[data-layout="compact"] :is(.tools, .detail, .meter, .streaming-preview, .editor) { display: none; }
