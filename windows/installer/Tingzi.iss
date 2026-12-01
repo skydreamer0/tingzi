@@ -78,7 +78,10 @@ Filename: "{app}\v{#AppVersion}\TingziFloat\TingziFloat.exe"; Flags: nowait runa
 [UninstallRun]
 ; 先關掉語音浮窗，再用固定已安裝版本的移除腳本取消註冊。捷徑由上層另行處理。
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im TingziFloat.exe"; Flags: runhidden; RunOnceId: "StopFloat"
-Filename: "{cmd}"; Parameters: "/c """"{app}\v{#AppVersion}\RemoveTingzi.cmd"" /quiet /machine-only"""; Flags: runhidden; RunOnceId: "RemoveTingzi"
+; Inno ignores exit codes in [UninstallRun]. The checked Pascal action runs at
+; usUninstall instead. This inert entry supersedes earlier RunOnceId records
+; in an appended old uninstall log, so a previous remover cannot run again.
+Filename: "{cmd}"; Parameters: "/d /c exit 0"; Flags: runhidden; RunOnceId: "RemoveTingzi"
 
 [Code]
 var
@@ -90,6 +93,7 @@ var
   UninstallRestartRequired: Boolean;
   UninstallHasUnscheduledFiles: Boolean;
   RegisteredUninstallVersion: String;
+  MachineRemovalSucceeded, OwnedCleanupAuthorized: Boolean;
 
 function MoveFileExForUninstall(ExistingName: String; NewName: Integer; Flags: Cardinal): Boolean;
   external 'MoveFileExW@kernel32.dll stdcall uninstallonly';
@@ -115,7 +119,7 @@ begin
   Result := (Mode <> $FFFFFFFF) and ((Mode and $410) = 0);
 end;
 
-function TrustedVersionedRemoval: Boolean;
+function TrustedVersionedRemoval(const CheckCommand: String): Boolean;
 var
   Dir, Root: String;
   Mode: Cardinal;
@@ -134,7 +138,7 @@ begin
   { A shell-free read-only probe validates both live views, with absence
     distinguished from permission, malformed data and unrelated versions. }
   Code := -1;
-  Result := Exec(Dir + '\TingziKeyboard.exe', 'check-removal-bindings', '', SW_HIDE,
+  Result := Exec(Dir + '\TingziKeyboard.exe', CheckCommand, '', SW_HIDE,
                  ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
@@ -147,7 +151,7 @@ begin
     'SOFTWARE\Classes\CLSID\{#ServiceClsid}\InprocServer32', '', Active) then
     if CompareText(ExtractFileName(Active), 'TingziTextService64.dll') = 0 then
       RegisteredUninstallVersion := ExtractFileDir(Active);
-  if Result and (not TrustedVersionedRemoval) then
+  if Result and (not TrustedVersionedRemoval('check-removal-bindings')) then
   begin
     Log('Refused to start the versioned remover: the registered version directory or a removal component is unsafe or missing.');
     if not UninstallSilent then
@@ -346,9 +350,21 @@ begin
   end;
 end;
 
+procedure CleanupAfterVerifiedRemoval;
+begin
+  if OwnedCleanupAuthorized or not MachineRemovalSucceeded then exit;
+  if not TrustedVersionedRemoval('check-removal-complete') then
+  begin
+    Log('Bindings no longer confirmed absent; leaving program and personal data untouched.');
+    exit;
+  end;
+  OwnedCleanupAuthorized := True;
+  RemoveOwnedProgramItems;
+end;
+
 function UninstallNeedRestart: Boolean;
 begin
-  RemoveOwnedProgramItems;
+  CleanupAfterVerifiedRemoval;
   Result := UninstallRestartRequired;
 end;
 
@@ -678,12 +694,31 @@ begin
   end;
 end;
 
+procedure StopUnsafeUninstall(const Reason: String);
+begin
+  Log(Reason);
+  if not UninstallSilent then MsgBox(Reason, mbError, MB_OK);
+  { Inno explicitly supports abort from CurUninstallStepChanged(usUninstall). }
+  Abort;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code: Integer;
+  Script, Args: String;
 begin
   if CurUninstallStep = usUninstall then
   begin
-    if not TrustedVersionedRemoval then
-      RaiseException('Uninstall stopped: registered bindings or protected removal components changed.');
+    if not TrustedVersionedRemoval('check-removal-bindings') then
+      StopUnsafeUninstall('Uninstall stopped: registration or removal components changed. Reinstall the same version to repair.');
+    Script := ExpandConstant('{app}\v{#AppVersion}\RemoveTingzi.cmd');
+    Args := '/d /s /c ""' + Script + '" /quiet /machine-only"';
+    Code := -1;
+    if (not Exec(ExpandConstant('{cmd}'), Args, '', SW_HIDE, ewWaitUntilTerminated, Code)) or (Code <> 0) then
+      StopUnsafeUninstall('Uninstall stopped: machine removal failed (code ' + IntToStr(Code) + '). Program and user files were kept.');
+    if not TrustedVersionedRemoval('check-removal-complete') then
+      StopUnsafeUninstall('Uninstall stopped: both registrations could not be confirmed absent. Program and user files were kept.');
+    MachineRemovalSucceeded := True;
     DeletePersonalData := False;
     if not UninstallSilent then
       DeletePersonalData := MsgBox('要一併刪除你的個人資料嗎？' + #13#10#13#10 +
@@ -693,7 +728,9 @@ begin
       KeepLocalWordLists;
     RemoveCurrentUserShortcuts;
   end;
-  if (CurUninstallStep = usPostUninstall) and DeletePersonalData then
+  { Inno can skip UninstallNeedRestart if a restart is already required. }
+  if CurUninstallStep = usPostUninstall then CleanupAfterVerifiedRemoval;
+  if (CurUninstallStep = usPostUninstall) and OwnedCleanupAuthorized and DeletePersonalData then
   begin
     DelTree(ExpandConstant('{localappdata}\Tingzi'), True, True, True);
     RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Tingzi');

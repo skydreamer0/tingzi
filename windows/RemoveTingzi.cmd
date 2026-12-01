@@ -16,6 +16,9 @@ if /i not "%~2"=="/machine-only" if exist "%~dp0TingziKeyboard.exe" (
 )
 "%TARGET%\TingziSetup32.exe" remove || exit /b 4
 "%TARGET%\TingziSetup64.exe" remove || exit /b 4
+rem Inno owns file cleanup and verifies both WOW64 bindings are gone separately.
+rem Never delete repair tools or files before that postcondition.
+if /i "%~2"=="/machine-only" exit /b 0
 echo Switch to another input method and close applications using Tingzi before removing the files.
 for %%f in (TingziTextService64.dll TingziTextService32.dll TingziPad.exe) do if exist "%TARGET%\%%f" del /q "%TARGET%\%%f"
 for %%f in (TingziTextService64.dll TingziTextService32.dll TingziPad.exe) do if exist "%TARGET%\%%f" (

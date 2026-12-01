@@ -1,3 +1,3 @@
 #pragma once
 int voiceShortcuts(bool remove);
-int checkRemovalBindings();
+int checkRemovalBindings(bool alreadyGone);

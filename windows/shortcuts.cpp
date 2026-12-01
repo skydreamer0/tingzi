@@ -160,8 +160,9 @@ Binding classifyBinding(LSTATUS open,LSTATUS read,const fs::path& actual,const f
     if(open==ERROR_FILE_NOT_FOUND||open==ERROR_PATH_NOT_FOUND)return Binding::Absent;
     return open==ERROR_SUCCESS&&read==ERROR_SUCCESS&&pathEqual(actual,expected)?Binding::Expected:Binding::Other;
 }
-bool removablePair(Binding x64,Binding x86) {
-    return (x64==Binding::Expected&&x86==Binding::Expected)||(x64==Binding::Absent&&x86==Binding::Absent);
+bool removablePair(Binding x64,Binding x86,bool alreadyGone=false) {
+    return (x64==Binding::Absent&&x86==Binding::Absent)||
+           (!alreadyGone&&x64==Binding::Expected&&x86==Binding::Expected);
 }
 Binding readBinding(REGSAM view,const fs::path& expected) {
     wchar_t guid[40]{};StringFromGUID2(serviceId,guid,40);
@@ -342,7 +343,16 @@ int voiceShortcuts(bool remove) try {
     const auto com=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     if(FAILED(com))return 3;
     struct Uninitialize {~Uninitialize(){CoUninitialize();}} uninit;
-    const int code=apply(programs,root,registered(root),remove);
+    auto version=registered(root);
+    if(remove && version.empty()){
+        // After machine removal the live binding no longer exists. A versioned
+        // installed helper may still identify its own explicitly versioned links.
+        wchar_t exe[32768]{};const auto len=GetModuleFileNameW(nullptr,exe,32768);
+        const auto own=len&&len<32768?fs::path(exe).parent_path():fs::path{};
+        LocalFolder safe;
+        if(pathEqual(own.parent_path(),root)&&versionFolder(own.filename().native())&&safe.open(own))version=own;
+    }
+    const int code=apply(programs,root,version,remove);
     if(code==5) fputs("Tingzi Start menu: first-party shortcuts were written where possible; conflicting external links were kept.\n",stderr);
     else if(code) fputs("Tingzi Start menu: could not safely complete the requested shortcut changes.\n",stderr);
     else puts(remove?"Tingzi Start menu: removed owned shortcuts only.":"Tingzi Start menu: owned shortcuts are ready.");
@@ -351,7 +361,7 @@ int voiceShortcuts(bool remove) try {
 
 // A read-only launch gate. A missing default value, access denied, or a single
 // stale registry view must not be confused with both bindings being removed.
-int checkRemovalBindings() try {
+int checkRemovalBindings(bool alreadyGone) try {
     wchar_t exe[32768]{};const auto n=GetModuleFileNameW(nullptr,exe,32768);
     if(!n||n>=32768)return 3;
     const auto root=programRoot(),dir=fs::path(exe).parent_path();
@@ -359,5 +369,5 @@ int checkRemovalBindings() try {
     LocalFolder safeDir;
     if(!safeDir.open(dir))return 3;
     return removablePair(readBinding(KEY_WOW64_64KEY,dir/L"TingziTextService64.dll"),
-                         readBinding(KEY_WOW64_32KEY,dir/L"TingziTextService32.dll"))?0:3;
+                         readBinding(KEY_WOW64_32KEY,dir/L"TingziTextService32.dll"),alreadyGone)?0:3;
 }catch(const std::exception&){return 3;}

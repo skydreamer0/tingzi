@@ -45,6 +45,10 @@ int wmain(int argc,wchar_t** argv){
         check(!removablePair(absent,classifyBinding(ERROR_ACCESS_DENIED,ERROR_INVALID_DATA,{},expected))&&
               !removablePair(absent,classifyBinding(ERROR_SUCCESS,ERROR_FILE_NOT_FOUND,{},expected)),
               "denied or missing default value is not a missing registry key");
+        check(removablePair(absent,absent,true),"cleanup allowed only after both registrations gone");
+        check(!removablePair(match,match,true)&&!removablePair(match,absent,true)&&
+              !removablePair(absent,match,true)&&!removablePair(mismatch,absent,true),
+              "cleanup retains files after ineffective, partial, or foreign deregistration");
         fs::create_directory(base);
         auto root=base/L"Tingzi",programs=base/L"Programs";
         fs::create_directory(programs);
