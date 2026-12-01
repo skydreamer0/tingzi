@@ -7,6 +7,7 @@
 
 use super::session::{Event, Pcm16Le};
 use serde_json::Value;
+use std::time::Duration;
 
 // Independently bound wire data: escaped JSON can exceed the decoded text limit.
 const MAX_FRAME: usize = 128 * 1024;
@@ -123,6 +124,148 @@ impl Transcript {
     }
 }
 
+const KEEP_ALIVE: Duration = Duration::from_secs(8);
+const NO_DATA: Duration = Duration::from_millis(1_500);
+const FINAL_DEADLINE: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Opening,
+    Streaming,
+    Stopping {
+        since: Duration,
+        received_text: bool,
+    },
+    Finished,
+    Closed,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum StopReason {
+    Endpoint,
+    NoData,
+    Deadline,
+    PeerClosed,
+}
+
+/// Historical helper outcome only. Neither this reason nor a fallback tail
+/// can prove the installed product's current service completed a recording.
+pub(super) struct HistoricalStop {
+    pub(super) reason: StopReason,
+    pub(super) unconfirmed_tail: String,
+}
+
+pub(super) struct CloudRound {
+    phase: Phase,
+    next_keep_alive: Duration,
+    transcript: Transcript,
+}
+
+impl Default for CloudRound {
+    fn default() -> Self {
+        Self {
+            phase: Phase::Opening,
+            next_keep_alive: Duration::ZERO,
+            transcript: Transcript::default(),
+        }
+    }
+}
+
+impl CloudRound {
+    /// The caller observes websocket readiness, then sends this before audio.
+    pub(super) fn opened(&mut self, now: Duration) -> Option<Control> {
+        if self.phase != Phase::Opening {
+            return None;
+        }
+        self.phase = Phase::Streaming;
+        self.next_keep_alive = now.saturating_add(KEEP_ALIVE);
+        Some(Control::KeepAlive)
+    }
+
+    pub(super) fn audio<'a>(&self, bytes: &'a [u8]) -> Option<&'a [u8]> {
+        (self.phase == Phase::Streaming)
+            .then(|| audio(bytes))
+            .flatten()
+    }
+
+    pub(super) fn keep_alive(&mut self, now: Duration) -> Option<Control> {
+        if matches!(self.phase, Phase::Opening | Phase::Closed) || now < self.next_keep_alive {
+            return None;
+        }
+        self.next_keep_alive = now.saturating_add(KEEP_ALIVE);
+        Some(Control::KeepAlive)
+    }
+
+    /// Call after the last native packet is flushed, not when Stop is first requested.
+    pub(super) fn end_after_flush(&mut self, now: Duration) -> Option<Control> {
+        if self.phase != Phase::Streaming {
+            return None;
+        }
+        self.phase = Phase::Stopping {
+            since: now,
+            received_text: false,
+        };
+        Some(Control::EndAudio)
+    }
+
+    pub(super) fn received(&mut self, frame: &Frame) -> (Option<Event>, Option<HistoricalStop>) {
+        if !matches!(self.phase, Phase::Streaming | Phase::Stopping { .. }) {
+            return (None, None);
+        }
+        // The original cancels the no-data window on the text frame itself,
+        // even when that frame has no printable provisional content.
+        if let Phase::Stopping { received_text, .. } = &mut self.phase {
+            if matches!(
+                frame.0["type"].as_str(),
+                Some("TranscriptText" | "TranscriptInterim")
+            ) {
+                *received_text = true;
+            }
+        }
+        let message = frame.message();
+        let endpoint = message == Message::Endpoint;
+        let preview = self.transcript.preview(message);
+        let stop = (endpoint && matches!(self.phase, Phase::Stopping { .. }))
+            .then(|| self.finish(StopReason::Endpoint));
+        (preview, stop)
+    }
+
+    pub(super) fn deadline(&mut self, now: Duration) -> Option<HistoricalStop> {
+        let Phase::Stopping {
+            since,
+            received_text,
+        } = self.phase
+        else {
+            return None;
+        };
+        let elapsed = now.saturating_sub(since);
+        if !received_text && elapsed >= NO_DATA {
+            return Some(self.finish(StopReason::NoData));
+        }
+        (elapsed >= FINAL_DEADLINE).then(|| self.finish(StopReason::Deadline))
+    }
+
+    pub(super) fn peer_closed(&mut self) -> Option<HistoricalStop> {
+        let pending = matches!(self.phase, Phase::Streaming | Phase::Stopping { .. });
+        let stop = pending.then(|| self.finish(StopReason::PeerClosed));
+        self.phase = Phase::Closed;
+        stop
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.phase = Phase::Closed;
+        self.transcript = Transcript::default();
+    }
+
+    fn finish(&mut self, reason: StopReason) -> HistoricalStop {
+        self.phase = Phase::Finished;
+        HistoricalStop {
+            reason,
+            unconfirmed_tail: std::mem::take(&mut self.transcript.provisional),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +364,87 @@ mod tests {
             transcript.preview(Message::Endpoint),
             Some(Event::Segment { sequence: 2, text }) if text == "下一段"
         ));
+    }
+
+    #[test]
+    fn historical_round_orders_pcm_heartbeat_and_stop_controls() {
+        let mut round = CloudRound::default();
+        let pcm = [0, 0, 255, 127];
+        let t = Duration::from_millis;
+        assert!(round.audio(&pcm).is_none());
+        assert!(round.keep_alive(t(0)).is_none());
+        assert_eq!(
+            round.opened(t(30)).unwrap().text(),
+            Control::KeepAlive.text()
+        );
+        assert!(round.opened(t(31)).is_none());
+        assert_eq!(round.audio(&pcm), Some(pcm.as_slice()));
+        assert!(round.keep_alive(t(8_029)).is_none());
+        assert_eq!(
+            round.keep_alive(t(8_030)).unwrap().text(),
+            Control::KeepAlive.text()
+        );
+        assert_eq!(
+            round.end_after_flush(t(8_100)).unwrap().text(),
+            Control::EndAudio.text()
+        );
+        assert!(round.audio(&pcm).is_none());
+        assert!(round.end_after_flush(t(8_101)).is_none());
+        assert!(round.deadline(t(9_599)).is_none());
+        assert_eq!(round.deadline(t(9_600)).unwrap().reason, StopReason::NoData);
+        assert!(round.deadline(t(9_601)).is_none());
+        assert!(round.peer_closed().is_none());
+        assert!(round.keep_alive(t(30_000)).is_none());
+    }
+
+    #[test]
+    fn historical_endpoint_is_timed_to_the_current_stop_and_does_not_confirm_final() {
+        let mut round = CloudRound::default();
+        let text = Frame::decode(br#"{"type":"TranscriptText","data":"one"}"#).unwrap();
+        let endpoint = Frame::decode(br#"{"type":"TranscriptEndpoint"}"#).unwrap();
+        round.opened(Duration::ZERO);
+        round.received(&text);
+        let (preview, stop) = round.received(&endpoint);
+        assert!(matches!(preview, Some(Event::Segment { sequence: 1, .. })));
+        assert!(stop.is_none());
+
+        round.end_after_flush(Duration::from_secs(1));
+        round.received(&text);
+        let (preview, stop) = round.received(&endpoint);
+        assert!(matches!(preview, Some(Event::Segment { sequence: 2, .. })));
+        let stop = stop.unwrap();
+        assert_eq!(stop.reason, StopReason::Endpoint);
+        assert!(stop.unconfirmed_tail.is_empty());
+        assert!(round.received(&endpoint).1.is_none());
+    }
+
+    #[test]
+    fn historical_empty_post_stop_text_disarms_fast_timeout_and_peer_close_stays_distinct() {
+        let mut round = CloudRound::default();
+        let text = Frame::decode(br#"{"type":"TranscriptText","data":"hold"}"#).unwrap();
+        let empty = Frame::decode(br#"{"type":"TranscriptText","data":""}"#).unwrap();
+        round.opened(Duration::ZERO);
+        round.received(&text);
+        round.end_after_flush(Duration::ZERO);
+        assert!(round.received(&empty).0.is_none());
+        assert!(round.deadline(Duration::from_millis(1_500)).is_none());
+        let stop = round.deadline(Duration::from_secs(5)).unwrap();
+        assert_eq!(stop.reason, StopReason::Deadline);
+        assert_eq!(stop.unconfirmed_tail, "hold");
+        assert!(round.peer_closed().is_none());
+
+        let mut round = CloudRound::default();
+        round.opened(Duration::ZERO);
+        round.received(&text);
+        assert_eq!(round.peer_closed().unwrap().reason, StopReason::PeerClosed);
+        assert!(round.peer_closed().is_none());
+
+        let mut round = CloudRound::default();
+        round.opened(Duration::ZERO);
+        round.received(&text);
+        round.cancel();
+        assert!(round.received(&text).0.is_none());
+        assert!(round.peer_closed().is_none());
     }
 
     #[test]
