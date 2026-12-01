@@ -113,6 +113,7 @@ function fill() {
   byId('learn-fixes').checked = prefs.LearnFixes;
   byId('use-phrases').disabled = !panel.has_word_list;
   byId('float-mode').value = prefs.FloatCaptions ? '1' : '0';
+  showFloatPreview();
   byId('delivery').value = String(prefs.DeliveryMode ?? (prefs.AutoInsert ? 0 : 2));
   const hotkey = prefs.Hotkey ?? { Modifiers: prefs.Modifiers, Key: prefs.RecordKey };
   byId('hotkey').value = hotkey.Modifiers + ',' + hotkey.Key;
@@ -208,13 +209,34 @@ function renderEngineChoice() {
     button.setAttribute('aria-pressed', String(button.dataset.engine === active));
     button.disabled = Boolean(busy || choosingEngine);
   }
-  const activeProblem = active === 'claude' ? problem : null;
-  byId('claude-reason').textContent = activeProblem || '';
-  byId('claude-reason').hidden = !activeProblem;
+  const optedIn = Boolean(panel.prefs.ClaudeDictation?.use_claude_login);
+  const blocker = !optedIn ? '請先授權。選擇 Claude 可查看授權說明。' : problem;
+  byId('claude-badge').textContent = !optedIn ? '需授權' : problem ? '尚未就緒' : '可選用';
+  byId('claude-reason').textContent = blocker ? 'Claude：' + blocker : '';
+  byId('claude-reason').hidden = !blocker;
   byId('claude-revoke-row').hidden = !panel.prefs.ClaudeDictation?.use_claude_login;
   byId('engine-current').textContent = active === 'claude' && problem
     ? '已儲存：Claude（尚未可用，請手動選擇其他辨識方式）'
     : '使用中：' + engineNames[active] + (busy ? '（錄音或辨識中，暫停切換）' : '');
+  byId('voice-current').textContent = byId('engine-current').textContent;
+  showShortcutNote();
+}
+function showShortcutNote() {
+  const claude = panel?.prefs.ClaudeDictation;
+  const trigger = claude?.trigger_key;
+  const label = trigger && [...byId('claude-trigger').options].find(option => option.value === trigger)?.textContent;
+  const note = byId('hotkey-note');
+  note.textContent = panel && savedEngine() === 'claude' && label
+    ? `在文字欄位也可用 ${label}（${claude.trigger_mode === 'toggle' ? '按一下開始／停止' : '按住說話'}）；其他地方使用這組錄音快捷鍵。`
+    : '按「變更」後，直接按下想用的組合。';
+}
+byId('voice-engine-link').addEventListener('click', () => {
+  byId('engine-card').scrollIntoView({ block: 'start' });
+  const selected = engineButtons.find(button => button.getAttribute('aria-pressed') === 'true' && !button.disabled);
+  (selected || byId('engine-label')).focus({ preventScroll: true });
+});
+function showFloatPreview() {
+  byId('float-preview-caption').hidden = byId('float-mode').value !== '1';
 }
 listen('voice', ({ payload: { state } }) => {
   voiceBusy = state === 'working' || state === 'recording';
@@ -264,6 +286,7 @@ for (const button of engineButtons) {
     } finally {
       choosingEngine = false;
       showEngine();
+      if (document.activeElement === document.body && !button.disabled) button.focus();
     }
   });
 }
@@ -698,11 +721,16 @@ byId('hotkey-off').addEventListener('click', () => {
 });
 
 // Microphone test
+byId('float-mode').addEventListener('change', () => {
+  showFloatPreview();
+  queueMicrotask(() => storing.then(showFloatPreview));
+});
 const micTest = byId('mic-test');
 let testing = false;
 function showTest(on) {
   testing = on;
-  micTest.textContent = on ? '停止' : '測試';
+  micTest.textContent = on ? '停止測試' : '測試收音';
+  micTest.setAttribute('aria-label', micTest.textContent);
   if (!on) byId('mic-level').style.width = '0';
 }
 async function stopTest() {
@@ -722,7 +750,11 @@ micTest.addEventListener('click', async () => {
     say(String(reason));
   }
 });
-byId('microphone').addEventListener('change', stopTest);
+byId('microphone').addEventListener('change', event => {
+  event.stopPropagation(); // The first-run wizard can borrow this card outside .pages.
+  stopTest().catch(reason => say(String(reason)));
+  store(event.target);
+});
 // Square root keeps quiet speech visible on the meter.
 listen('mic-level', event => { if (testing) byId('mic-level').style.width = Math.round(Math.sqrt(event.payload) * 100) + '%'; });
 listen('mic-test-ended', () => showTest(false));
@@ -1139,7 +1171,7 @@ const shortcutName = () => panel.look.shortcut || '錄音快捷鍵';
 const welcomeSteps = [
   {
     title: '選擇麥克風',
-    intro: () => '選你要用的麥克風，按「測試」後說幾個字，音量條有跟著動就可以了。',
+    intro: () => '選你要用的麥克風，按「測試收音」後說幾個字，音量條有跟著動就可以了。',
     show: () => borrow(byId('mic-card')),
   },
   {

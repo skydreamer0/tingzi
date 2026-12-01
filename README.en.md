@@ -6,7 +6,7 @@
 
 # Tingzi｜聽字
 
-The recording overlay defaults to compact mode, with optional live captions in Settings. It hides when idle; uninserted text can still be copied.
+The recording overlay defaults to compact mode, with optional live captions in Settings → Voice, with a preview. It hides when idle; uninserted text can still be copied.
 
 **Speak it, then fix the wrong characters with Zhuyin.**
 
