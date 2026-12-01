@@ -433,7 +433,7 @@ mod tests {
         let old = serde_json::json!({"Engine":"codex","Online":true,"FutureKey":[3],"RefineLanguage":"en"});
         std::fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
         let choices = ClaudeDictation { language: "zh-TW".into(), keyterms: [" 台大醫院 ", "TNF-α inhibitor", "台大醫院", "", "🧪"]
-            .into_iter().map(str::to_owned).collect(), sound: false };
+            .into_iter().map(str::to_owned).collect(), sound: false, ..Default::default() };
         let saved = Settings::store_claude_dictation_at(&file, choices).unwrap();
         assert_eq!(saved.keyterms, ["台大醫院", "TNF-α inhibitor", "🧪"]);
         let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
