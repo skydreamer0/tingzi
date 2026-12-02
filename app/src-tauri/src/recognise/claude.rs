@@ -268,6 +268,9 @@ impl RoundControl {
     pub(crate) fn recording(&self) -> bool {
         self.0.load(SeqCst) < STOPPING
     }
+    fn connecting(&self) -> bool {
+        self.0.load(SeqCst) == CONNECTING
+    }
     pub(crate) fn stopping(&self) -> bool {
         self.0.load(SeqCst) == STOPPING
     }
@@ -607,7 +610,6 @@ impl Admitted {
         };
         let began = Instant::now();
         let mut stop_by = None;
-        let mut status = Status::Connecting;
         let mut version = owner.controls().preview.version();
         let mut notices = 0;
         let mut speak_cue = SpeakCue::default();
@@ -622,7 +624,7 @@ impl Admitted {
                 owner.cancel(id);
                 return emit(Update::Cancelled);
             }
-            if status == Status::Connecting && Instant::now() >= connect_by {
+            if self.ctl.connecting() && Instant::now() >= connect_by {
                 owner.cancel(id);
                 return emit(Update::Error("Claude 連線逾時，未開始辨識。".into()));
             }
@@ -662,7 +664,8 @@ impl Admitted {
                 }
                 Ok((step, None)) => {
                     let ui = owner.controls();
-                    if ui.status == Status::Recording && status != Status::Recording {
+                    let may_speak = self.ctl.connecting() && ui.status == Status::Recording;
+                    if speak_cue.tick(&step, may_speak) {
                         // Even a nonblocking read may be followed by the Adapter's bounded
                         // pre-roll write. Check again before publishing Ready to the desktop.
                         if !self.ctl.ready_at(Instant::now(), connect_by) {
@@ -673,11 +676,6 @@ impl Admitted {
                                 Update::Error("Claude 連線逾時，未開始辨識。".into())
                             });
                         }
-                    }
-                    status = ui.status;
-                    // A successful connection alone does not mean the mic has delivered audio.
-                    // Keep consuming and buffering native samples during the handshake.
-                    if speak_cue.tick(&step, self.ctl.recording()) {
                         emit(Update::Ready);
                     }
                     if ui.preview.version() != version {

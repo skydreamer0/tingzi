@@ -20,8 +20,8 @@
   <nav class="side" aria-label="設定分類">
     <div class="brand"><img src="mark.svg" alt="" width="32" height="32"><span>聽字</span></div>
     <div role="tablist" aria-orientation="vertical">
-      <button role="tab" id="tab-general" aria-controls="page-general" aria-selected="true"><svg class="glyph"><use href="#i-settings"/></svg>一般</button>
-      <button role="tab" id="tab-voice" aria-controls="page-voice" aria-selected="false" tabindex="-1"><svg class="glyph"><use href="#i-mic"/></svg>語音</button>
+      <button role="tab" id="tab-voice" aria-controls="page-voice" aria-selected="true"><svg class="glyph"><use href="#i-mic"/></svg>語音</button>
+      <button role="tab" id="tab-general" aria-controls="page-general" aria-selected="false" tabindex="-1"><svg class="glyph"><use href="#i-settings"/></svg>一般</button>
       <button role="tab" id="tab-zhuyin" aria-controls="page-zhuyin" aria-selected="false" tabindex="-1"><svg class="glyph"><use href="#i-keyboard"/></svg><span data-mac="自訂詞">注音</span></button>
       <button role="tab" id="tab-privacy" aria-controls="page-privacy" aria-selected="false" tabindex="-1"><svg class="glyph"><use href="#i-privacy"/></svg>隱私</button>
       <button role="tab" id="tab-about" aria-controls="page-about" aria-selected="false" tabindex="-1"><svg class="glyph"><use href="#i-info"/></svg>關於</button>
@@ -30,67 +30,58 @@
 
   <div class="main">
     <div class="pages">
-      <section id="page-general" role="tabpanel" aria-labelledby="tab-general">
-        <h1>一般</h1>
+      <section id="page-voice" role="tabpanel" aria-labelledby="tab-voice">
+        <h1>語音</h1>
         <h2>錄音</h2>
         <div class="card">
+          <div class="row">
+            <div class="what"><span class="name">目前辨識引擎</span><p id="voice-current" role="status">正在讀取設定…</p></div>
+            <button id="voice-engine-link" type="button" class="button">切換引擎</button></div>
           <div class="row">
             <div class="what"><span class="name">錄音快捷鍵</span><p id="hotkey-note">在任何程式裡按這組鍵開始錄音。按「變更」後，直接按下想用的組合。</p></div>
             <div class="group"><kbd id="hotkey-label" class="hotkey" aria-live="polite"></kbd><input id="hotkey" type="hidden">
               <button id="hotkey-change" type="button" class="button" aria-label="變更錄音快捷鍵">變更</button>
               <button id="hotkey-off" type="button" class="button" aria-label="停用錄音快捷鍵">停用</button></div></div>
           <div class="row">
-            <div class="what"><label for="hold">錄音方式</label><p>選「按住說話」時，快按一下仍是再按一次才停止。</p></div>
+            <div class="what"><label for="hold">錄音方式</label><p>適用於上方的錄音快捷鍵。選「按住說話」時，快按一下仍是再按一次才停止。</p></div>
             <select id="hold" class="wide"><option value="0">按一下開始，再按一下停止</option><option value="1">按住說話，放開送出</option></select></div>
         </div>
-        <h2>文字</h2>
-        <div class="card">
-          <div class="row">
-            <div class="what"><label for="script">輸出文字</label><p data-mac="語音結果照這個選擇，逐字轉換。">語音結果與注音送出的字都照這個選擇，逐字轉換。</p></div>
-            <select id="script" class="wide"><option value="0">繁體中文</option><option value="1">簡體中文</option></select></div>
-        </div>
-        <h2>外觀</h2>
-        <div class="card">
-          <div class="row">
-            <div class="what"><label for="appearance">色系</label><p data-mac="套用到設定和浮窗。">套用到設定、浮窗，以及注音的候選窗與輸入行。</p></div>
-            <select id="appearance" class="wide"><option value="0" data-mac="跟隨 macOS">跟隨 Windows</option><option value="1">淺色</option><option value="2">深色</option></select></div>
-          <div class="row">
-            <div class="what"><label for="accent">強調色</label><p>按鈕與選取項目使用的顏色。</p></div>
-            <select id="accent" class="wide"><option value="0">聽字靛色</option><option value="1" data-mac="跟隨 macOS 強調色">跟隨 Windows 強調色</option></select></div>
-          <div class="row">
-            <div class="what"><label for="text-size">預覽字級</label><p>浮窗裡辨識文字的大小。</p></div>
-            <select id="text-size" class="wide"><option value="18">18</option><option value="20">20</option><option value="24">24</option></select></div>
-        </div>
-        <h2>啟動</h2>
-        <div class="card">
-          <div class="row">
-            <div class="what"><label for="startup" data-mac="登入 macOS 時啟動語音浮窗">登入 Windows 時啟動語音浮窗</label><p>登入後就會在螢幕右側看到聽字圖示。</p></div>
-            <input id="startup" type="checkbox" role="switch" class="switch"></div>
-        </div>
-      </section>
-
-      <section id="page-voice" role="tabpanel" aria-labelledby="tab-voice" hidden>
-        <h1>語音</h1>
-        <h2>麥克風</h2>
-        <div class="card" id="mic-card">
+        <div class="card mic-controls" id="mic-card">
           <div class="row">
             <div class="what"><label for="microphone">麥克風</label><p>語音輸入使用的收音裝置。</p></div>
             <select id="microphone" class="wide"></select></div>
           <div class="row">
-            <div class="what"><span class="name">測試收音</span><p>按「測試」後說話，音量條會跟著動，十秒後自動停止。</p></div>
-            <div class="group"><div class="meter" aria-hidden="true"><span id="mic-level"></span></div><button id="mic-test" type="button" class="button" aria-label="測試麥克風">測試</button></div></div>
+            <div class="what"><span class="name">測試收音</span><p>只在這台電腦顯示音量，不做辨識、不上傳、不儲存。十秒後自動停止。</p></div>
+            <div class="group"><div class="meter" aria-hidden="true"><span id="mic-level"></span></div><button id="mic-test" type="button" class="button">測試收音</button></div></div>
+        </div>
+        <h2>錄音浮窗</h2>
+        <div class="card">
+          <div class="row">
+            <div class="what"><label for="float-mode">錄音浮窗</label><p>極簡只顯示錄音狀態；即時字幕會展開可用的即時稿。閒置時兩種都會隱藏。即時字幕不等於邊說邊輸入。</p></div>
+            <select id="float-mode" aria-describedby="float-preview"><option value="0">極簡</option><option value="1">即時字幕</option></select>
+          </div>
+          <div class="row">
+            <div class="what"><span class="name">浮窗預覽</span><p>示意，不會開啟麥克風。</p></div>
+            <div id="float-preview" class="float-preview">● 錄音中<span id="float-preview-caption" hidden>這是即時字幕的示意文字。</span></div>
+          </div>
+          <div class="row">
+            <div class="what"><label for="text-size">預覽字級</label><p>浮窗裡辨識文字的大小。</p></div>
+            <select id="text-size" class="wide"><option value="18">18</option><option value="20">20</option><option value="24">24</option></select></div>
+        </div>
+        <h2>音訊處理</h2>
+        <div class="card">
           <div class="row">
             <div class="what"><label for="noise-suppression">降噪</label><p id="noise-suppression-note">減少背景噪音。處理過的聲音有時會讓辨識變得不準，預設關閉。</p></div>
             <input id="noise-suppression" type="checkbox" role="switch" class="switch" aria-describedby="noise-suppression-note"></div>
         </div>
         <h2>辨識</h2>
         <div class="card" id="engine-card">
-          <div class="row engine-setting"><div id="engine-label">辨識方式</div>
+          <div class="row engine-setting"><div id="engine-label" tabindex="-1">辨識方式</div>
             <div class="engine-grid" role="group" aria-labelledby="engine-label" aria-describedby="engine-current">
               <button type="button" data-engine="local" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 4h18v13H3z M8 21h8m-4-4v4"/></svg>本機 Whisper</button>
               <button type="button" data-engine="api" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-14-2 18"/></svg>自選服務</button>
               <button type="button" data-engine="codex" aria-pressed="false"><span class="engine-logo engine-logo-codex" aria-hidden="true"></span>Codex</button>
-              <button type="button" data-engine="claude" aria-pressed="false" aria-describedby="claude-reason"><span class="engine-logo engine-logo-claude" aria-hidden="true"></span>Claude</button>
+              <button type="button" data-engine="claude" aria-pressed="false" aria-describedby="claude-reason"><span class="engine-logo engine-logo-claude" aria-hidden="true"></span><span>Claude</span><span id="claude-badge" class="engine-badge">確認中</span></button>
             </div><select id="engine" hidden><option value="local"></option><option value="api"></option><option value="codex"></option><option value="claude"></option></select>
             <div class="what"><p id="engine-current" role="status"></p><p id="engine-note"></p><p id="claude-reason" role="status">正在確認 Claude 是否可用。</p></div></div>
           <div class="row sub" id="claude-preferences-row" hidden>
@@ -98,20 +89,20 @@
               <summary>Claude 設定</summary>
               <label for="claude-language">口述語言</label>
               <select id="claude-language"><option value="">未指定</option><option value="zh-TW">繁體中文（台灣）</option><option value="en">英文</option></select>
-              <label for="claude-trigger">觸發鍵</label>
-              <select id="claude-trigger" aria-describedby="claude-trigger-note"><option value="">使用錄音快捷鍵</option><option value="space">空白鍵</option><option value="right_option" data-win="右 Alt" data-mac="右 Option">右 Alt</option><option value="right_command" data-win="右 Windows 鍵" data-mac="右 Command">右 Windows 鍵</option><option value="caps_lock">Caps Lock</option><option value="f13">F13</option><option value="f14">F14</option><option value="f15">F15</option></select>
-              <p id="claude-trigger-note">選用 Claude 時，在文字欄位裡按這個鍵口述。游標不在文字欄位時，這個鍵照常使用。</p>
-              <label for="claude-mode">口述方式</label>
-              <select id="claude-mode"><option value="hold">按住說話</option><option value="toggle">按一下開始，再按一下停止</option></select>
               <label for="claude-sound">提示音</label>
               <p><input id="claude-sound" type="checkbox" role="switch" class="switch" aria-describedby="claude-sound-note"> <span id="claude-sound-note">聽到開始提示音或看到「可以說話」再開口。</span></p>
               <details id="claude-advanced">
                 <summary>進階設定</summary>
+                <label for="claude-trigger">額外口述鍵（選用）</label>
+                <select id="claude-trigger" aria-describedby="claude-trigger-note"><option value="">使用錄音快捷鍵</option><option value="space">空白鍵</option><option value="right_option" data-win="右 Alt" data-mac="右 Option">右 Alt</option><option value="right_command" data-win="右 Windows 鍵" data-mac="右 Command">右 Windows 鍵</option><option value="caps_lock">Caps Lock</option><option value="f13">F13</option><option value="f14">F14</option><option value="f15">F15</option></select>
+                <p id="claude-trigger-note">不用另外設定。Claude 和其他引擎共用錄音按鈕與快捷鍵；選了額外口述鍵才會在文字欄位加上此操作。</p>
+                <label for="claude-mode">額外口述鍵的使用方式</label>
+                <select id="claude-mode"><option value="hold">按住說話</option><option value="toggle">按一下開始，再按一下停止</option></select>
                 <label for="claude-delay">按住多久開始</label>
                 <p><input id="claude-delay" type="range" min="50" max="600" step="10" aria-describedby="claude-delay-value"> <span id="claude-delay-value"></span></p>
                 <label for="claude-terms">專業詞彙</label>
-                <textarea id="claude-terms" rows="3" maxlength="8192" placeholder="每行一個，例如台大醫院、Metformin" aria-describedby="claude-terms-note" spellcheck="false"></textarea>
-                <p id="claude-terms-note">每行一詞，最多 32 個；每詞 80 字以內，合計不超過 4 KiB。可混用中英文。</p>
+                <textarea id="claude-terms" rows="3" maxlength="8192" placeholder="每行一詞，例如 Metformin" aria-describedby="claude-terms-note" spellcheck="false"></textarea>
+                <p id="claude-terms-note">每行一詞。Claude 只會收到半形英文字母、數字和符號，中文不會送出；整份提示上限為 1,024 位元組。</p>
                 <label for="claude-login">使用 Claude Code 的登入</label>
                 <p><input id="claude-login" type="checkbox" role="switch" class="switch" aria-describedby="claude-login-note"> <span id="claude-login-note">開啟後才能選 Claude 辨識。錄音會透過這台電腦上 Claude Code 的登入送到 Claude 辨識；聽字只讀取這個登入，不會修改、更新或另存，也不會顯示它的內容。這是非官方整合，可能隨時失效。</span></p>
               </details>
@@ -192,6 +183,31 @@
           <div class="row">
             <div class="what"><span class="name">依程式設定</span><p>對終端機、程式編輯器或聊天軟體另外決定整理口語、AI 潤稿、輸出文字、送出方式和句尾句號。</p></div>
             <button id="manage-app-rules" type="button" class="button" aria-label="管理依程式設定">管理</button></div>
+        </div>
+      </section>
+
+      <section id="page-general" role="tabpanel" aria-labelledby="tab-general" hidden>
+        <h1>一般</h1>
+        <h2>文字</h2>
+        <div class="card">
+          <div class="row">
+            <div class="what"><label for="script">輸出文字</label><p data-mac="語音結果照這個選擇，逐字轉換。">語音結果與注音送出的字都照這個選擇，逐字轉換。</p></div>
+            <select id="script" class="wide"><option value="0">繁體中文</option><option value="1">簡體中文</option></select></div>
+        </div>
+        <h2>外觀</h2>
+        <div class="card">
+          <div class="row">
+            <div class="what"><label for="appearance">色系</label><p data-mac="套用到設定和浮窗。">套用到設定、浮窗，以及注音的候選窗與輸入行。</p></div>
+            <select id="appearance" class="wide"><option value="0" data-mac="跟隨 macOS">跟隨 Windows</option><option value="1">淺色</option><option value="2">深色</option></select></div>
+          <div class="row">
+            <div class="what"><label for="accent">強調色</label><p>按鈕與選取項目使用的顏色。</p></div>
+            <select id="accent" class="wide"><option value="0">聽字靛色</option><option value="1" data-mac="跟隨 macOS 強調色">跟隨 Windows 強調色</option></select></div>
+        </div>
+        <h2>啟動</h2>
+        <div class="card">
+          <div class="row">
+            <div class="what"><label for="startup" data-mac="登入 macOS 時啟動語音浮窗">登入 Windows 時啟動語音浮窗</label><p>登入後可用快捷鍵錄音，或從系統匣開啟聽字。</p></div>
+            <input id="startup" type="checkbox" role="switch" class="switch"></div>
         </div>
       </section>
 
@@ -430,7 +446,7 @@
     <p>錄音會使用這台電腦的 Claude Code 登入傳送到 Claude。這是非官方整合，可能失效。未選口述語言時，會使用繁體中文（台灣）。</p>
     <form method="dialog" class="group end">
       <button class="button" value="cancel" autofocus>取消</button>
-      <button class="button primary" value="enable">啟用 Claude</button>
+      <button class="button primary" value="enable">授權並啟用</button>
     </form>
   </dialog>
   <script src="settings.js"></script>

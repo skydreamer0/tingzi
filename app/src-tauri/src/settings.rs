@@ -159,6 +159,7 @@ pub struct Settings {
     pub hotkey: Option<Hotkey>,
     /// Preview text size in points: 18, 20 or 24.
     pub text_size: u32,
+    pub float_captions: bool,
     pub microphone_id: Option<String>,
     pub microphone_name: Option<String>,
     pub noise_suppression: bool,
@@ -218,6 +219,7 @@ impl Default for Settings {
             record_key: u32::from(b'R'),
             hotkey: None,
             text_size: 20,
+            float_captions: false,
             microphone_id: None,
             microphone_name: None,
             noise_suppression: false,

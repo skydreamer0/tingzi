@@ -103,10 +103,12 @@ function render() {
   capsule.dataset.state = state;
   // With a result, the text is the main line and what happened to it sits above in small type.
   // The open editor already shows the text, so the bar then says only what happened.
-  const textInBar = state === 'done' && capsule.dataset.layout !== 'editor';
+  const textInBar = state === 'done' && capsule.dataset.layout === 'bar';
   // The pill is short while dictating, so "click again to cancel" moves to the tooltip.
   const said = state === 'working' ? message.split('・')[0] : message;
-  status.textContent = textInBar ? text : state === 'recording' ? elapsed() : said || idleText;
+  const compact = capsule.dataset.layout === 'compact';
+  const capturing = !message || message.startsWith('錄音中');
+  status.textContent = textInBar ? text : state === 'recording' ? (capturing ? elapsed() : message) : compact && state === 'done' ? '✓ 已輸入' : said || idleText;
   status.title = textInBar ? text : state === 'recording' && substitute ? `${substitute}。${message}` : state === 'recording' || state === 'working' ? message : '';
   detail.textContent = textInBar ? message : state === 'recording' ? substitute : state === 'idle' && mode ? `注音輸入法：${mode}` : '';
   detail.title = state === 'recording' ? substitute : '';
@@ -236,7 +238,9 @@ async function putAway(to, delay = 0) {
 
 // Back to the keycap or the pill, whichever the user had before the dictation opened the window.
 async function goHome(delay = 0) {
-  putAway(await invoke('home'), delay);
+  const mine = ++round;
+  if (delay) await wait(delay);
+  if (mine === round) await invoke('hide_capsule');
 }
 
 // The window has already grown when this runs, so the pill is clipped back to its old width and opens from there.
@@ -246,7 +250,7 @@ addEventListener('resize', () => {
   width = innerWidth;
   // The window has shrunk to the folded pill, which now fills it.
   if (innerWidth < from) capsule.classList.remove('shortening');
-  if (innerWidth <= from || still.matches) return;
+  if (innerWidth <= from || still.matches || capsule.dataset.layout === 'compact') return;
   capsule.classList.remove('closing', 'card-closing', 'opening', 'shortening');
   capsule.style.setProperty('--shown', `${from}px`);
   void capsule.offsetWidth;
@@ -258,6 +262,7 @@ addEventListener('resize', () => {
 function setLayout(shape) {
   const was = capsule.dataset.layout;
   capsule.classList.remove('closing', 'card-closing');
+  if (shape === 'compact') capsule.classList.remove('opening', 'card-opening', 'shortening');
   // The card unrolls out of the pill, downwards or upwards, as it folds back in.
   if (shape === 'editor' && was !== 'editor' && !still.matches) {
     capsule.classList.add('card-opening');
@@ -325,7 +330,7 @@ byId('copy').addEventListener('click', copyAndPutAway);
 byId('copy-all').addEventListener('click', copyAndPutAway);
 byId('edit').addEventListener('click', () => { round++; invoke('arrange', { shape: 'editor' }); });
 byId('collapse').addEventListener('click', () => goHome());
-byId('dock').addEventListener('click', () => putAway('docked'));
+byId('dock').addEventListener('click', () => goHome());
 byId('discard').addEventListener('click', () => invoke('discard_result'));
 byId('convert').addEventListener('click', () => invoke('convert_clipboard_script'));
 byId('settings').addEventListener('click', () => invoke('open_settings'));

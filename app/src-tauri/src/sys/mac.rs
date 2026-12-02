@@ -606,7 +606,9 @@ pub fn keep_on_top(_window: &tauri::WebviewWindow) -> bool {
 }
 
 // Only the Windows TSF sends this signal.
-pub fn reveal(_window: &tauri::WebviewWindow) {}
+pub fn reveal(window: &tauri::WebviewWindow) {
+    let _ = window.show();
+}
 
 // ---- One running copy
 

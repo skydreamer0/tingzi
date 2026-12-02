@@ -112,6 +112,8 @@ function fill() {
   byId('check-updates').checked = prefs.CheckUpdates !== false;
   byId('learn-fixes').checked = prefs.LearnFixes;
   byId('use-phrases').disabled = !panel.has_word_list;
+  byId('float-mode').value = prefs.FloatCaptions ? '1' : '0';
+  showFloatPreview();
   byId('delivery').value = String(prefs.DeliveryMode ?? (prefs.AutoInsert ? 0 : 2));
   const hotkey = prefs.Hotkey ?? { Modifiers: prefs.Modifiers, Key: prefs.RecordKey };
   byId('hotkey').value = hotkey.Modifiers + ',' + hotkey.Key;
@@ -177,6 +179,7 @@ function collect(engineFromPage) {
       Appearance: number('appearance'),
       SystemAccent: byId('accent').value === '1',
       DeliveryMode: number('delivery'),
+      FloatCaptions: number('float-mode') === 1,
     },
     zhuyin: { layout: number('key-layout'), staged: byId('segment').value === '1', candidate_size: number('candidate-size'), line_size: number('line-size') },
     startup: byId('startup').checked,
@@ -206,13 +209,34 @@ function renderEngineChoice() {
     button.setAttribute('aria-pressed', String(button.dataset.engine === active));
     button.disabled = Boolean(busy || choosingEngine);
   }
-  const activeProblem = active === 'claude' ? problem : null;
-  byId('claude-reason').textContent = activeProblem || '';
-  byId('claude-reason').hidden = !activeProblem;
+  const optedIn = Boolean(panel.prefs.ClaudeDictation?.use_claude_login);
+  const blocker = !optedIn ? 'Claude 辨識需授權後才會傳送錄音。' : problem;
+  byId('claude-badge').textContent = !optedIn ? '授權並啟用' : problem ? '尚未就緒' : '可選用';
+  byId('claude-reason').textContent = blocker ? 'Claude：' + blocker : '';
+  byId('claude-reason').hidden = !blocker;
   byId('claude-revoke-row').hidden = !panel.prefs.ClaudeDictation?.use_claude_login;
   byId('engine-current').textContent = active === 'claude' && problem
     ? '已儲存：Claude（尚未可用，請手動選擇其他辨識方式）'
     : '使用中：' + engineNames[active] + (busy ? '（錄音或辨識中，暫停切換）' : '');
+  byId('voice-current').textContent = byId('engine-current').textContent;
+  showShortcutNote();
+}
+function showShortcutNote() {
+  const claude = panel?.prefs.ClaudeDictation;
+  const trigger = claude?.trigger_key;
+  const label = trigger && [...byId('claude-trigger').options].find(option => option.value === trigger)?.textContent;
+  const note = byId('hotkey-note');
+  note.textContent = panel && savedEngine() === 'claude' && label
+    ? `在文字欄位也可用 ${label}（${claude.trigger_mode === 'toggle' ? '按一下開始／停止' : '按住說話'}）；其他地方使用這組錄音快捷鍵。`
+    : '按「變更」後，直接按下想用的組合。';
+}
+byId('voice-engine-link').addEventListener('click', () => {
+  byId('engine-card').scrollIntoView({ block: 'start' });
+  const selected = engineButtons.find(button => button.getAttribute('aria-pressed') === 'true' && !button.disabled);
+  (selected || byId('engine-label')).focus({ preventScroll: true });
+});
+function showFloatPreview() {
+  byId('float-preview-caption').hidden = byId('float-mode').value !== '1';
 }
 listen('voice', ({ payload: { state } }) => {
   voiceBusy = state === 'working' || state === 'recording';
@@ -262,6 +286,7 @@ for (const button of engineButtons) {
     } finally {
       choosingEngine = false;
       showEngine();
+      if (document.activeElement === document.body && !button.disabled) button.focus();
     }
   });
 }
@@ -696,12 +721,17 @@ byId('hotkey-off').addEventListener('click', () => {
 });
 
 // Microphone test
+byId('float-mode').addEventListener('change', () => {
+  showFloatPreview();
+  queueMicrotask(() => storing.then(showFloatPreview));
+});
 const micTest = byId('mic-test');
 let micRound = null;
 let micAction = Promise.resolve();
 function showTest(round) {
   micRound = round;
-  micTest.textContent = round === null ? '測試' : '停止';
+  micTest.textContent = round === null ? '測試收音' : '停止測試';
+  micTest.setAttribute('aria-label', micTest.textContent);
   byId('mic-level').style.width = '0';
 }
 function changeTest(action) {
@@ -720,7 +750,11 @@ micTest.addEventListener('click', () => changeTest(async () => {
   showTest(await invoke('test_microphone', { name, on: true }));
   say('');
 }));
-byId('microphone').addEventListener('change', () => changeTest(stopTest));
+byId('microphone').addEventListener('change', event => {
+  event.stopPropagation(); // The first-run wizard can borrow this card outside .pages.
+  changeTest(stopTest);
+  store(event.target);
+});
 // Square root keeps quiet speech visible on the meter. Ignore events queued by previous tests.
 listen('mic-level', ({ payload: [round, peak] }) => {
   if (micRound === round) byId('mic-level').style.width = Math.round(Math.sqrt(peak) * 100) + '%';
@@ -1141,7 +1175,7 @@ const shortcutName = () => panel.look.shortcut || '錄音快捷鍵';
 const welcomeSteps = [
   {
     title: '選擇麥克風',
-    intro: () => '選你要用的麥克風，按「測試」後說幾個字，音量條有跟著動就可以了。',
+    intro: () => '選你要用的麥克風，按「測試收音」後說幾個字，音量條有跟著動就可以了。',
     show: () => borrow(byId('mic-card')),
   },
   {

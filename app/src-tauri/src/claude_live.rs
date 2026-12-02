@@ -55,7 +55,7 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
     crate::show(
         app,
         "recording",
-        "正在準備，等顯示「可以說話」",
+        "準備中…",
         "",
         false,
     );
@@ -320,12 +320,13 @@ fn post_terminal(app: &AppHandle, id: NonZeroU64, control: &RoundControl, termin
     let ctl = control.clone();
     let kept = !typed.is_empty();
     post(app, id, move |app| {
+        let inserted = terminal.inserted() && !ctl.cancelled();
         let (state, mut message, text, expand) = terminal.apply(&ctl);
         // Text typed while speaking is not taken back on cancel or failure, as in Claudio.
         if kept && matches!(state, "idle" | "error") {
             message = format!("{message}・{KEPT_IN_FIELD}");
         }
-        finish(app, state, message, text, expand);
+        finish(app, state, message, text, expand, inserted);
     });
 }
 
@@ -359,6 +360,7 @@ fn finish(
     message: impl Into<String>,
     text: String,
     expand: bool,
+    inserted: bool,
 ) {
     app.state::<Session>().claude_live.lock().unwrap().take();
     crate::claudio_hotkey::ended();
@@ -368,7 +370,11 @@ fn finish(
         if state == "error" { crate::claudio_hotkey::error_mark(&message) } else { crate::claudio_hotkey::Mark::Idle },
     );
     deliver::end();
-    crate::show(app, state, message, text, expand);
+    if inserted {
+        crate::show_inserted(app, text);
+    } else {
+        crate::show(app, state, message, text, expand);
+    }
 }
 
 pub(crate) fn control(session: &Session) -> Option<RoundControl> {

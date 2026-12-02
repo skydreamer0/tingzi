@@ -1,4 +1,4 @@
-//! The voice window's three shapes and where each one sits on screen.
+//! The voice window's shapes and where each one sits on screen.
 //!
 //! The keycap is the anchor. Docked, the window is only the keycap, against the left or right edge.
 //! Opened, a pill grows from the keycap towards the middle of the screen, and the editor hangs
@@ -16,6 +16,8 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition}
 pub enum Layout {
     /// The keycap alone, at the left or right edge of the screen.
     Docked,
+    /// Small status pill for a dictation or a successful insertion.
+    Compact,
     /// The keycap with a pill beside it holding the status and the recognised text.
     Bar,
     /// The pill with the recognised text open for editing on a card beside it.
@@ -31,6 +33,7 @@ impl Layout {
     fn size(self, short: bool) -> (f64, f64) {
         match self {
             Layout::Docked => (ROW, ROW),
+            Layout::Compact => (184.0, 44.0),
             Layout::Bar if short => (240.0, ROW),
             Layout::Bar => (460.0, ROW),
             Layout::Editor => (460.0, 280.0),
@@ -52,8 +55,6 @@ pub struct Place {
     pub layout: Layout,
     saved: Saved,
     unsaved: bool,
-    /// The shape the user last chose, docked or the pill; the window returns to it after a dictation.
-    home: Layout,
     /// Whether a dictation is being recorded or recognised, which shortens the pill.
     short: bool,
     streaming_preview: bool,
@@ -85,8 +86,10 @@ impl Area {
 /// Where a window of `size` goes, and whether the editor opens above the keycap's row.
 /// The keycap's row stays where the user left it; the window is kept fully inside `area`.
 fn corner(layout: Layout, size: (i32, i32), area: Area, scale: f64, saved: &Saved) -> ((i32, i32), bool) {
-    let row = (ROW * scale).round() as i32;
-    let x = if saved.dock_left { area.left } else { area.right - size.0 };
+    let row = ((if layout == Layout::Compact { 44.0 } else { ROW }) * scale).round() as i32;
+    let x = if layout == Layout::Compact && saved.dock_y.is_none() {
+        area.left + (area.right - area.left - size.0) / 2
+    } else if saved.dock_left { area.left } else { area.right - size.0 };
     let top = saved.dock_y.unwrap_or(area.bottom - row - (120.0 * scale).round() as i32).min(area.bottom - row).max(area.top);
     let above = layout != Layout::Docked && size.1 > row && top + size.1 > area.bottom;
     let y = if above { top + row - size.1 } else { top };
@@ -108,7 +111,7 @@ pub fn start() -> Mutex<Place> {
     let mut saved: Saved = std::fs::read_to_string(file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     // Earlier versions could save the parked position of a minimised window.
     saved.dock_y = saved.dock_y.filter(|y| *y > -30000);
-    Mutex::new(Place { layout: Layout::Docked, saved, unsaved: false, home: Layout::Docked, short: false, streaming_preview: false, above: false })
+    Mutex::new(Place { layout: Layout::Docked, saved, unsaved: false, short: false, streaming_preview: false, above: false })
 }
 
 pub fn current(app: &AppHandle) -> Layout {
@@ -120,19 +123,9 @@ pub fn side(app: &AppHandle) -> Side {
     app.state::<Mutex<Place>>().lock().map(|place| Side { left: place.saved.dock_left, above: place.above }).unwrap_or(Side { left: false, above: false })
 }
 
-/// The shape the window goes back to once a dictation and its text are dealt with.
-pub fn home(app: &AppHandle) -> Layout {
-    app.state::<Mutex<Place>>().lock().map(|place| place.home).unwrap_or(Layout::Docked)
-}
-
-/// Gives the window the shape `layout` and moves it to that shape's place.
-/// The user chose this shape, so the keycap or the pill becomes where the window returns to.
+/// Gives the window a shape the user explicitly requested, invalidating an old auto-hide.
 pub fn arrange(app: &AppHandle, layout: Layout) {
-    if layout != Layout::Editor {
-        if let Ok(mut place) = app.state::<Mutex<Place>>().lock() {
-            place.home = layout;
-        }
-    }
+    ROUND.fetch_add(1, Ordering::SeqCst);
     place(app, layout);
 }
 
@@ -156,6 +149,7 @@ pub fn shorten(app: &AppHandle, short: bool) {
 }
 
 pub fn show_streaming_preview(app: &AppHandle, visible: bool) {
+    let visible = visible && crate::Settings::load().float_captions;
     let bar_changed = {
         let state = app.state::<Mutex<Place>>();
         let mut place = state.lock().unwrap();
@@ -202,11 +196,6 @@ fn shrink_for_work(app: &AppHandle, from: Layout) {
     });
 }
 
-/// Whether the pill is open only for a dictation from the keycap, and so folds back by itself.
-fn borrowed(app: &AppHandle) -> bool {
-    app.state::<Mutex<Place>>().lock().map(|place| place.layout == Layout::Bar && place.home == Layout::Docked).unwrap_or(false)
-}
-
 /// How long the page takes to fold the pill into the keycap: `motion.base` in assets/design/tokens.json,
 /// which app.js and style.css read too.
 const FOLD_MS: u64 = 200;
@@ -214,37 +203,32 @@ const FOLD_MS: u64 = 200;
 /// Counts the folds asked for; a newer dictation or fold makes an older one stand down.
 static ROUND: AtomicU64 = AtomicU64::new(0);
 
-/// Opens the pill for a dictation started from the docked keycap; `close_soon` folds it back.
-/// A dictation started while a fold is waiting cancels the fold.
-pub fn open_for_work(app: &AppHandle) {
+/// Hides the floating window without closing the recorder, settings or tray.
+pub fn hide(app: &AppHandle) {
     ROUND.fetch_add(1, Ordering::SeqCst);
-    if current(app) == Layout::Docked {
-        place(app, Layout::Bar);
+    if let Some(window) = app.get_webview_window("capsule") {
+        let _ = window.hide();
     }
 }
 
-/// Folds a pill that opened by itself back into the keycap, after the result has been seen.
-pub fn close_soon(app: &AppHandle) {
-    if !borrowed(app) {
-        return;
-    }
+pub fn hide_after_insert(app: &AppHandle) {
     let round = ROUND.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(2600));
-        if !borrowed(&app) || ROUND.load(Ordering::SeqCst) != round {
-            return;
-        }
-        // The page folds the pill into the keycap, then the window shrinks behind it.
-        let _ = app.emit("closing", ());
-        std::thread::sleep(Duration::from_millis(FOLD_MS));
+        std::thread::sleep(Duration::from_secs(1));
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
-            if borrowed(&handle) && ROUND.load(Ordering::SeqCst) == round {
-                place(&handle, Layout::Docked);
+            if ROUND.load(Ordering::SeqCst) == round && current(&handle) == Layout::Compact {
+                hide(&handle);
             }
         });
     });
+}
+
+pub fn open_for_work(app: &AppHandle) {
+    ROUND.fetch_add(1, Ordering::SeqCst);
+    let wanted = if crate::Settings::load().float_captions { Layout::Bar } else { Layout::Compact };
+    place(app, wanted);
 }
 
 fn place(app: &AppHandle, layout: Layout) {
@@ -285,7 +269,7 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
         let _ = window.set_position(PhysicalPosition::new(x, y));
     }
     if reveal {
-        let _ = window.show();
+        crate::sys::reveal(&window);
         crate::sys::keep_on_top(&window);
     }
     let _ = app.emit("side", Side { left, above });
@@ -398,7 +382,7 @@ pub fn parked(to: PhysicalPosition<i32>) -> bool {
 pub fn keep(app: AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(2));
-        if let Some(window) = app.get_webview_window("capsule") {
+        if let Some(window) = app.get_webview_window("capsule").filter(|w| w.is_visible().unwrap_or(false)) {
             crate::sys::keep_on_top(&window);
         }
         let pending = app.state::<Mutex<Place>>().lock().ok().and_then(|mut place| std::mem::take(&mut place.unsaved).then_some(place.saved));
@@ -432,6 +416,15 @@ mod tests {
         assert_eq!(corner(Layout::Docked, (72, 72), SCREEN, 1.0, &Saved::default()), ((1848, 848), false));
         let dragged = Saved { dock_y: Some(5000), ..Saved::default() };
         assert_eq!(corner(Layout::Docked, (72, 72), SCREEN, 1.0, &dragged), ((1848, 968), false));
+    }
+
+    #[test]
+    fn compact_centers_on_first_use_then_keeps_the_dragged_edge() {
+        let size = (184, 44);
+        assert_eq!(Layout::Compact.size(false), (184.0, 44.0));
+        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default()), ((868, 876), false));
+        let saved = Saved { dock_y: Some(400), dock_left: true };
+        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &saved), ((0, 400), false));
     }
 
     #[test]

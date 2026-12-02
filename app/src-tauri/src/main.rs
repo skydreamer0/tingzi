@@ -299,12 +299,14 @@ fn cancel_streaming(app: &AppHandle) {
 
 /// Announces a change and gives the window the shape that suits it.
 /// `expand` opens the editor so text that was not inserted is in front of the user.
-fn show(app: &AppHandle, state: &'static str, message: impl Into<String>, text: impl Into<String>, expand: bool) {
+fn show(app: &AppHandle, state: &'static str, message: impl Into<String>, text: impl Into<String>, _expand: bool) {
     announce(app, state, message, text);
     layout::shorten(app, matches!(state, "recording" | "working"));
     let now = layout::current(app);
     match state {
-        "done" if expand => layout::reshape(app, Layout::Editor),
+        "idle" => { layout::hide(app); return; }
+        "done" if !text_pending(app) => { layout::hide(app); return; }
+        "done" => layout::reshape(app, Layout::Editor),
         // A dictation started from the keycap opens the pill for as long as it runs.
         "recording" | "working" if now != Layout::Editor => layout::open_for_work(app),
         // The editor rolls up into the short pill first; the window shrinks once that has played.
@@ -314,9 +316,17 @@ fn show(app: &AppHandle, state: &'static str, message: impl Into<String>, text: 
         _ if now == Layout::Editor => layout::reshape(app, Layout::Bar),
         _ => {}
     }
-    if matches!(state, "done" | "idle") && !expand {
-        layout::close_soon(app);
-    }
+}
+
+fn text_pending(app: &AppHandle) -> bool {
+    !app.state::<Session>().preview.lock().unwrap().is_empty()
+}
+
+fn show_inserted(app: &AppHandle, text: String) {
+    announce(app, "done", "已輸入", text);
+    layout::shorten(app, false);
+    layout::reshape(app, Layout::Compact);
+    layout::hide_after_insert(app);
 }
 
 fn idle(app: &AppHandle, message: &str) {
@@ -587,7 +597,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
         // An online failure keeps the recording so it can be tried on this computer.
         let can_retry = matches!(engine, Engine::Codex | Engine::Api) && recognise::problem(Engine::Local, &prefs).is_none();
         let mut kept = None;
-        let (state, message, text, expand, settles) = match (text, wav) {
+        let (state, message, text, expand, inserted) = match (text, wav) {
             (Ok(text), _) if !text.is_empty() => {
                 // What the window shows when only the first sentences reached the user's window: the rest.
                 let mut left = None;
@@ -613,7 +623,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                 if outcome.cancelled || cancelled() {
                     return;
                 }
-                let settles = outcome.settles();
+                let fully_inserted = outcome.inserted && left.is_none() && !missed;
                 let program = target.filter(|spot| spot.process != 0).and_then(|spot| apps::program(spot.process)).unwrap_or_else(|| "無".into());
                 let mode = if target.is_some() { prefs.mode() } else { Mode::Preview };
                 let piecewise = if live.is_some() { "，逐句插入" } else { "" };
@@ -636,7 +646,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                 let message = if missed { format!("{message}・最後一段沒有辨識成功") } else { message };
                 let learned = learn::take_fresh();
                 let message = if learned.is_empty() { message } else { format!("{message}・已學會「{}」", learned.join("、")) };
-                ("done", message, left.unwrap_or(text), expand, settles)
+                ("done", message, left.unwrap_or(text), expand, fully_inserted)
             }
             (failed, Ok(wav)) if can_retry => {
                 kept = Some(wav);
@@ -658,10 +668,10 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                 deliver::end();
             }
             session.working.store(false, Ordering::SeqCst);
-            show(&handle, state, microphone_result(message, failed), text, expand);
-            // The page folds the preview back once the user has left it alone for this long.
-            if settles {
-                let _ = handle.emit("settle", deliver::SETTLE_SECONDS);
+            if inserted {
+                show_inserted(&handle, text);
+            } else {
+                show(&handle, state, microphone_result(message, failed), text, expand);
             }
         });
     });
@@ -1114,8 +1124,10 @@ fn arrange(app: AppHandle, shape: Layout) {
 
 /// The shape the window returns to once the text is copied or put away.
 #[tauri::command]
-fn home(app: AppHandle) -> Layout {
-    layout::home(&app)
+fn hide_capsule(app: AppHandle) {
+    if !busy(&app) {
+        layout::hide(&app);
+    }
 }
 
 /// What the window needs to draw itself when it loads.
@@ -1449,7 +1461,7 @@ fn main() {
             history_clear,
             convert_clipboard_script,
             arrange,
-            home,
+            hide_capsule,
             facts,
             panel::open_settings,
             panel::take_welcome,
@@ -1515,7 +1527,7 @@ fn main() {
             sys::prepare(app);
             deliver::watch();
             layout::keep(app.handle().clone());
-            layout::arrange(app.handle(), Layout::Docked);
+            layout::hide(app.handle());
             *app.state::<Session>().state.lock().unwrap() = "idle";
             // Another program may already hold the shortcut; the mic button still works.
             if !app.state::<Keys>().rebind(app.handle(), &Settings::load()) {
