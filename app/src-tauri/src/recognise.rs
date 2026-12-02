@@ -19,7 +19,7 @@ use crate::settings::{Engine, Settings};
 use codex_asr::{CodexAsrClient, CodexAsrError, CodexAuth};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 // Every product transport uses Adapter's existing gate, never raw wire text/EOF.
@@ -79,8 +79,26 @@ pub fn warm(engine: Engine, prefs: &Settings) {
     }
 }
 
-// A cancelled Codex upload keeps its slot until the blocking client returns.
+// Full recordings (including fallback) and individually recognised sentences all
+// use this slot. An in-flight upload keeps it until the blocking client returns.
 static CODEX_REQUEST: Mutex<()> = Mutex::new(());
+
+fn wait_for_codex_slot(cancelled: &dyn Fn() -> bool) -> Result<MutexGuard<'static, ()>, String> {
+    const CANCEL_INTERVAL: Duration = Duration::from_millis(20);
+    loop {
+        check_active(cancelled)?;
+        match CODEX_REQUEST.try_lock() {
+            Ok(slot) => {
+                check_active(cancelled)?;
+                return Ok(slot);
+            }
+            // Only contenders sleep and recheck cancellation. Never release the
+            // current owner's slot on cancellation, or overlap two uploads.
+            Err(TryLockError::WouldBlock) => std::thread::sleep(CANCEL_INTERVAL),
+            Err(TryLockError::Poisoned(_)) => return Err("線上辨識無法使用".into()),
+        }
+    }
+}
 
 // The two blocking HTTP clients use the same request budgets. They cannot retract
 // audio already sent; the upload worker, not its caller, retains ownership until return.
@@ -101,9 +119,7 @@ pub fn run(engine: Engine, prefs: &Settings, wav: Vec<u8>, cancelled: &dyn Fn() 
             .into()),
         Engine::Local => local(prefs.local_model.as_deref(), prefs.gpu, &wav, cancelled),
         Engine::Codex => {
-            let _request = CODEX_REQUEST.lock().map_err(|_| "線上辨識無法使用".to_string())?;
-            // The previous upload may have occupied the slot while the user cancelled this one.
-            check_active(cancelled)?;
+            let _request = wait_for_codex_slot(cancelled)?;
             online(wav, cancelled)
         }
         Engine::Api => {
@@ -525,6 +541,49 @@ mod tests {
             // No recording, model, key store or service needs to be opened to cancel.
             assert_eq!(run(engine, &prefs, vec![], &|| true), Err(CANCELED.into()));
         }
+    }
+
+    #[test]
+    fn cancelled_segment_should_leave_before_the_previous_codex_upload_finishes() {
+        use std::cell::Cell;
+        use std::sync::{mpsc, Arc};
+
+        let previous_upload = CODEX_REQUEST.lock().unwrap();
+        let requests = Arc::new(crate::streaming_asr::Requests::default());
+        let (start, entered) = mpsc::channel();
+        let (end, returned) = mpsc::channel();
+        requests.submit(1, 0..1, move |range, abandoned| {
+            assert_eq!(range, 0..1, "a queued segment must not start after cancellation");
+            let entered = Cell::new(false);
+            let cancelled = || {
+                let cancelled = abandoned();
+                if !entered.replace(true) {
+                    let _ = start.send(());
+                }
+                cancelled
+            };
+            // Real provider routing and slot, but the empty WAV cannot reach an HTTP client.
+            let result = run(Engine::Codex, &Settings::default(), Vec::new(), &cancelled);
+            end.send(result.clone()).unwrap();
+            result
+        }, |_| {});
+        let started = entered.recv_timeout(Duration::from_secs(3));
+        requests.submit(2, 1..2, |_, _| unreachable!("only the active worker recognises"), |_| {});
+        let pending_while_owned = returned.recv_timeout(Duration::from_millis(75));
+        requests.cancel();
+        let reply_while_still_owned = returned.recv_timeout(Duration::from_secs(1));
+        let still_locked = matches!(CODEX_REQUEST.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+        drop(previous_upload);
+
+        assert_eq!(started, Ok(()));
+        assert_eq!(pending_while_owned, Err(mpsc::RecvTimeoutError::Timeout));
+        assert_eq!(reply_while_still_owned, Ok(Err(CANCELED.into())));
+        assert!(still_locked);
+        assert_eq!(requests.finish(), crate::streaming_asr::Transcript::Cancelled);
+        assert_eq!(
+            run(Engine::Codex, &Settings::default(), Vec::new(), &|| false),
+            Err("沒有錄到聲音".into())
+        );
     }
 
     #[test]
