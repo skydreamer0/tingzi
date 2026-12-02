@@ -343,7 +343,6 @@ impl std::ops::Deref for ConfirmedDelivery {
 
 impl crate::recognise::presentation::ConfirmedText {
     /// Consume one confirmed B2 result and recheck its generation during focus and keyboard waits.
-    #[allow(dead_code, reason = "B2 remains unavailable in the installed app.")]
     pub fn deliver(self, mode: Mode, desk: &mut dyn Desk, active_round: impl Fn() -> u64) -> ConfirmedDelivery {
         let outcome = deliver_inner(&self.text, mode, desk, &|| active_round() != self.round.get(), true);
         let preview = (outcome.expand && !outcome.cancelled).then_some(self.text);

@@ -1,9 +1,5 @@
 //! Handshake ownership separate from raw audio capture. The existing Adapter holds canonical
 //! pre-Ready PCM; this module never queues audio or manufactures a provider event.
-#![allow(
-    dead_code,
-    reason = "The installed app has no registered Claude provider."
-)]
 
 use super::{
     adapter::Transport,
@@ -83,6 +79,7 @@ pub(super) struct Opening<T: Transport> {
 }
 
 impl<T: Transport> Opening<T> {
+    #[allow(dead_code, reason = "Used by the separate B2 loopback QA crate.")]
     pub(super) fn from_connected(wire: T) -> Self {
         Self {
             wire: Some(wire),
@@ -91,6 +88,7 @@ impl<T: Transport> Opening<T> {
         }
     }
 
+    #[allow(dead_code, reason = "Used by the separate B2 loopback QA crate.")]
     pub(super) fn connected(&mut self) -> Option<&mut T> {
         self.wire.as_mut()
     }

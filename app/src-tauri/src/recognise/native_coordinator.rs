@@ -1,6 +1,5 @@
-//! Native acquisition on the B2 worker's own thread. The installed product has no
-//! eligible Claude provider at present. Merely selecting Claude must never open CPAL.
-#![allow(dead_code, reason = "Enabled only when an eligible provider exists.")]
+//! Native acquisition on the B2 worker's own thread. Capture begins only after
+//! the selected provider passes preflight, not when a user selects an engine.
 
 use super::coordinator::{Capture, Coordinator, Provider, ProviderRound, StartError};
 use super::session::Failure;
@@ -17,7 +16,7 @@ impl Capture for b2_native::Capture {
 }
 
 pub(crate) enum NativeStartError {
-    Provider(StartError),
+    Provider(#[allow(dead_code, reason = "Retain the typed cause; the UI shows a redacted provider failure.")] StartError),
     Microphone(String),
 }
 

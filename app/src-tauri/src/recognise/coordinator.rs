@@ -1,7 +1,6 @@
 //! One worker owns the input, provider round and original insertion target together. The
-//! desktop must establish provider eligibility before opening I/O. No provider is registered
-//! for Claude Max; QA supplies its own explicitly, never as a fallback for the installed app.
-#![allow(dead_code, reason = "No eligible product provider is registered yet.")]
+//! desktop verifies the selected provider before opening I/O. The B2 candidate
+//! uses this for opted-in Claude rounds; QA uses its own provider, never a production fallback.
 
 use super::controls::{Controls, Status};
 use super::presentation::ConfirmedText;
@@ -86,6 +85,7 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
     /// Confirm eligibility before capture or dial. Start capture before the handshake
     /// returns Ready, then pump the native ring on this worker throughout connection setup.
     /// Both native and canonical pre-roll caps fail closed instead of clipping an onset.
+    #[allow(dead_code, reason = "Used by the separate B2 loopback QA crate.")]
     pub(crate) fn begin<P: Provider<Round = R>>(
         &mut self,
         provider: Option<&P>,
@@ -141,11 +141,13 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
     }
 
     /// Only the current round's owner can feed or reconfigure its in-process test source.
+    #[allow(dead_code, reason = "Used by the separate B2 loopback QA crate.")]
     pub(crate) fn capture_mut(&mut self, id: NonZeroU64) -> Option<&mut C> {
         (self.ui.active() == Some(id)).then_some(())?;
         self.live.as_mut()?.capture.as_mut()
     }
 
+    #[allow(dead_code, reason = "Used by the separate B2 loopback QA crate.")]
     pub fn release_stops(&mut self, id: NonZeroU64, at: Instant) -> bool {
         self.ui.active() == Some(id) && self.ui.release_stops(at)
     }
