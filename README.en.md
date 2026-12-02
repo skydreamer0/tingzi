@@ -8,6 +8,8 @@
 
 The recording overlay defaults to compact mode, with optional live captions in Settings → Voice, with a preview. It hides when idle; uninserted text can still be copied. After text is inserted, it hides in about one second. The microphone test only shows the local input level; it does not transcribe or upload audio.
 
+Claude history is off by default. To save confirmed final text only to the shared 50-item history, select Claude and enable both history switches in Privacy. Live drafts and audio are not saved there, and these entries are not used for learning.
+
 **Speak it, then fix the wrong characters with Zhuyin.**
 
 Traditional Chinese voice and Zhuyin (Bopomofo) input for Windows.

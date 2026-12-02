@@ -205,6 +205,10 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
         keys.rebind(&app, &before);
         return Err(format!("{} 已被其他程式占用，暫時無法用語音改寫選取的文字。", crate::hotkey::REWRITE.label()));
     }
+    // Invalidate old rounds before changing consent. A later re-enable must not revive one.
+    if before.claude_history_enabled() != prefs.claude_history_enabled() {
+        crate::history::invalidate_claude();
+    }
     if prefs.store().is_err() {
         keys.rebind(&app, &before);
         crate::rewrite_follows(&app, &before);

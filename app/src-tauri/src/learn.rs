@@ -69,6 +69,7 @@ pub fn study(now: u64, fixes: &[Fix], dictations: &[Item], seen: &Seen, known: &
             // The word would change a dictation made shortly before it was typed.
             dictations
                 .iter()
+                .filter(|item| !item.history_only)
                 .take(REACH_ITEMS)
                 .filter(|item| item.inserted && item.at <= fix.at && item.at + REACH_SECONDS >= fix.at)
                 .any(|item| words::correct(&item.text, one, lexicon) != item.text)
@@ -195,7 +196,7 @@ mod tests {
     }
 
     fn said(text: &str, at: u64) -> Item {
-        Item { at, text: text.into(), before: None, inserted: true }
+        Item { at, text: text.into(), before: None, inserted: true, history_only: false }
     }
 
     fn looked(at: u64) -> Seen {
@@ -204,6 +205,12 @@ mod tests {
 
     fn name() -> Entry {
         Entry { reading: NAME.into(), word: "李曉明".into() }
+    }
+
+    #[test]
+    fn claude_history_is_not_a_learning_source() {
+        let item = Item { history_only: true, ..said("理小名", 1090) };
+        assert!(study(1200, &[fix(1100, "", "李曉明")], &[item], &looked(1000), &[], &sounds()).1.is_empty());
     }
 
     #[test]

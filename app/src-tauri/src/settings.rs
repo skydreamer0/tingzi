@@ -180,6 +180,8 @@ pub struct Settings {
     pub tidy: bool,
     /// Whether recent dictations are kept on this computer.
     pub keep_history: bool,
+    /// Claude final transcripts require a separate opt-in, including on existing installations.
+    pub keep_claude_history: bool,
     /// Whether a word typed with Zhuyin to fix a dictation is used to correct later dictations.
     pub learn_fixes: bool,
     /// Whether recognised text is sent to a language model to be tidied into written text. Off unless the user turns it on.
@@ -233,6 +235,7 @@ impl Default for Settings {
             hold_to_talk: false,
             tidy: true,
             keep_history: true,
+            keep_claude_history: false,
             learn_fixes: true,
             refine: false,
             refine_url: DEFAULT_REFINE_URL.into(),
@@ -247,6 +250,10 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn claude_history_enabled(&self) -> bool {
+        self.keep_history && self.keep_claude_history
+    }
+
     pub fn segment_dictation(&self, rewriting: bool) -> bool {
         self.streaming_asr && self.engine() == Engine::Codex && !rewriting
     }
@@ -382,6 +389,16 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_history_preference_is_not_consent_for_claude() {
+        let legacy: Settings = serde_json::from_str(r#"{"KeepHistory":true}"#).unwrap();
+        assert!(legacy.keep_history);
+        assert!(!legacy.claude_history_enabled());
+        let yes = Settings { keep_claude_history: true, ..legacy };
+        assert!(yes.claude_history_enabled());
+        assert!(!Settings { keep_history: false, ..yes }.claude_history_enabled());
+    }
 
     #[test]
     fn noise_suppression_defaults_off_and_survives_saving() {

@@ -1,11 +1,17 @@
 //! The most recent dictations, kept on this computer so text that did not land can be got back.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How many dictations are kept; older ones fall off the end.
 const LIMIT: usize = 50;
+
+// Writers and clearing serialize in this single-instance app. The generation invalidates
+// consent captured before a clear or a privacy-setting change, even if enabled again.
+static GENERATION: Mutex<u64> = Mutex::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
@@ -17,6 +23,9 @@ pub struct Item {
     pub before: Option<String>,
     /// False when the text stayed in the window instead of going into an application.
     pub inserted: bool,
+    /// Opting in to Claude history does not opt in to learning from these entries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_only: bool,
 }
 
 fn file() -> PathBuf {
@@ -37,19 +46,67 @@ fn push(list: &mut Vec<Item>, item: Item) {
     list.truncate(LIMIT);
 }
 
-pub fn add(text: &str, before: Option<String>, inserted: bool) {
-    let mut list = load();
+fn append_at(path: &Path, text: &str, before: Option<String>, inserted: bool, history_only: bool) -> io::Result<()> {
+    let mut list = match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
-    push(&mut list, Item { at, text: text.to_string(), before, inserted });
-    let _ = std::fs::create_dir_all(crate::paths::data());
-    let _ = serde_json::to_string(&list).map(|text| std::fs::write(file(), text));
+    push(&mut list, Item { at, text: text.to_owned(), before, inserted, history_only });
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut tmp, &list)?;
+    tmp.flush()?;
+    tmp.persist(path)?;
+    Ok(())
+}
+
+pub fn add(text: &str, before: Option<String>, inserted: bool) {
+    if let Ok(_guard) = GENERATION.lock() {
+        let _ = append_at(&file(), text, before, inserted, false);
+    }
+}
+
+pub fn invalidate_claude() {
+    if let Ok(mut generation) = GENERATION.lock() {
+        *generation = generation.wrapping_add(1);
+    }
+}
+
+/// Owned by one recording; can only be taken on its first confirmed final.
+pub struct ClaudePermit(u64);
+
+pub fn for_claude(prefs: &crate::settings::Settings) -> Option<ClaudePermit> {
+    if !prefs.claude_history_enabled() { return None; }
+    GENERATION.lock().ok().map(|g| ClaudePermit(*g))
+}
+
+impl ClaudePermit {
+    fn save_at(self, generation: &Mutex<u64>, path: &Path, final_text: &str, inserted: bool, allowed: impl FnOnce() -> bool) {
+        let Ok(current) = generation.lock() else { return };
+        if *current == self.0 && !final_text.trim().is_empty() && allowed() {
+            let _ = append_at(path, final_text, None, inserted, true);
+        }
+    }
+
+    pub fn save(self, final_text: &str, inserted: bool) {
+        self.save_at(&GENERATION, &file(), final_text, inserted, || crate::settings::Settings::load().claude_history_enabled());
+    }
+}
+
+fn clear_at(generation: &Mutex<u64>, path: &Path) -> bool {
+    let Ok(mut current) = generation.lock() else { return false };
+    *current = current.wrapping_add(1);
+    match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
 }
 
 pub fn clear() -> bool {
-    match std::fs::remove_file(file()) {
-        Ok(()) => true,
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    }
+    clear_at(&GENERATION, &file())
 }
 
 #[cfg(test)]
@@ -57,7 +114,28 @@ mod tests {
     use super::*;
 
     fn item(text: &str, at: u64) -> Item {
-        Item { at, text: text.into(), before: None, inserted: true }
+        Item { at, text: text.into(), before: None, inserted: true, history_only: false }
+    }
+
+    #[test]
+    fn claude_keeps_only_opted_in_nonempty_finals_and_respects_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        let generation = Mutex::new(9);
+        ClaudePermit(9).save_at(&generation, &path, "private", true, || false);
+        ClaudePermit(9).save_at(&generation, &path, " ", false, || true);
+        assert!(!path.exists());
+        ClaudePermit(9).save_at(&generation, &path, "確認定稿", false, || true);
+        let list: Vec<Item> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].text, "確認定稿");
+        assert!(list[0].before.is_none() && list[0].history_only && !list[0].inserted);
+        assert!(clear_at(&generation, &path));
+        ClaudePermit(9).save_at(&generation, &path, "late", false, || true);
+        assert!(!path.exists());
+        std::fs::write(&path, b"corrupt").unwrap();
+        ClaudePermit(10).save_at(&generation, &path, "do not overwrite", true, || true);
+        assert_eq!(std::fs::read(&path).unwrap(), b"corrupt");
     }
 
     #[test]
@@ -74,8 +152,8 @@ mod tests {
     #[test]
     fn a_repeat_replaces_the_previous_entry() {
         let mut list = vec![item("早安", 1)];
-        push(&mut list, Item { at: 2, text: "早安".into(), before: None, inserted: false });
-        assert_eq!(list, vec![Item { at: 2, text: "早安".into(), before: None, inserted: false }]);
+        push(&mut list, Item { at: 2, text: "早安".into(), before: None, inserted: false, history_only: false });
+        assert_eq!(list, vec![Item { at: 2, text: "早安".into(), before: None, inserted: false, history_only: false }]);
     }
 
     #[test]

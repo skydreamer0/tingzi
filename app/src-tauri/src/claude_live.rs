@@ -41,6 +41,7 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
         crate::show(app, "error", "無法開始新錄音，請重新啟動聽字。", "", false);
         return false;
     };
+    let mut history = crate::history::for_claude(prefs);
     let target = deliver::begin();
     let rule = crate::rule_for(Some(target));
     let here = crate::apps::effective(prefs, rule.as_ref());
@@ -102,12 +103,14 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
                 Update::Done(result) => {
                     if control.cancelled() {
                         typist.stop();
-                        return post_terminal(&app, id, &control, Terminal::Cancelled, typist.typed());
+                        return post_terminal(&app, id, &control, Terminal::Cancelled, typist.typed(), None);
                     }
+                    let mut history_final = None;
                     let terminal = match result {
                         Some((spot, mut confirmed)) => {
                             let raw = std::mem::take(&mut confirmed.text);
                             confirmed.text = format_final(&raw, &here, rule.as_ref());
+                            history_final = history.take().map(|permit| (permit, confirmed.text.clone()));
                             if typist.live() || !typist.typed().is_empty() {
                                 finish_live(&mut typist, &mut keys, confirmed.text, &control)
                             } else {
@@ -136,7 +139,7 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
                     if restore_space && !terminal.inserted() {
                         put_back_space(&typist, &mut keys);
                     }
-                    post_terminal(&app, id, &control, terminal, typist.typed());
+                    post_terminal(&app, id, &control, terminal, typist.typed(), history_final);
                 }
                 // Shown by the live-typing status work; until then the round just continues.
                 Update::Notice(_) => {
@@ -166,14 +169,14 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
                     if restore_space {
                         put_back_space(&typist, &mut keys);
                     }
-                    post_terminal(&app, id, &control, Terminal::Cancelled, typist.typed())
+                    post_terminal(&app, id, &control, Terminal::Cancelled, typist.typed(), None)
                 }
                 Update::Error(reason) => {
                     typist.stop();
                     if restore_space {
                         put_back_space(&typist, &mut keys);
                     }
-                    post_terminal(&app, id, &control, Terminal::Error(reason), typist.typed())
+                    post_terminal(&app, id, &control, Terminal::Error(reason), typist.typed(), None)
                 }
             }
         });
@@ -283,6 +286,10 @@ impl Terminal {
         matches!(self, Self::Done { outcome, .. } if outcome.inserted)
     }
 
+    fn may_keep_final(&self, control: &RoundControl) -> bool {
+        !control.cancelled() && matches!(self, Self::Done { outcome, .. } if !outcome.cancelled)
+    }
+
     fn from_delivery(outcome: deliver::Outcome, text: String) -> Self {
         if !outcome.cancelled || outcome.inserted || outcome.copied {
             Self::Done { outcome, text }
@@ -316,11 +323,18 @@ impl Terminal {
     }
 }
 
-fn post_terminal(app: &AppHandle, id: NonZeroU64, control: &RoundControl, terminal: Terminal, typed: &str) {
+fn post_terminal(app: &AppHandle, id: NonZeroU64, control: &RoundControl, terminal: Terminal, typed: &str, history: Option<(crate::history::ClaudePermit, String)>) {
     let ctl = control.clone();
     let kept = !typed.is_empty();
     post(app, id, move |app| {
         let inserted = terminal.inserted() && !ctl.cancelled();
+        // post() already checked the round on the UI thread. Never persist a draft, a
+        // cancelled delivery (even if partially copied) or a terminal from a prior round.
+        if terminal.may_keep_final(&ctl) {
+            if let Some((permit, confirmed)) = history {
+                permit.save(&confirmed, inserted);
+            }
+        }
         let (state, mut message, text, expand) = terminal.apply(&ctl);
         // Text typed while speaking is not taken back on cancel or failure, as in Claudio.
         if kept && matches!(state, "idle" | "error") {
@@ -393,6 +407,19 @@ mod tests {
             expand: true,
             message: "完成",
         }
+    }
+
+    #[test]
+    fn only_an_uncancelled_confirmed_terminal_may_reach_history() {
+        let control = RoundControl::default();
+        let final_text = Terminal::from_delivery(output(false, false), "完整預覽".into());
+        assert!(final_text.may_keep_final(&control));
+        assert!(!Terminal::Error("測試".into()).may_keep_final(&control));
+        assert!(!Terminal::Cancelled.may_keep_final(&control));
+        let partial = deliver::Outcome { cancelled: true, ..output(false, true) };
+        assert!(!Terminal::from_delivery(partial, "曾複製".into()).may_keep_final(&control));
+        control.cancel();
+        assert!(!final_text.may_keep_final(&control));
     }
 
     #[test]

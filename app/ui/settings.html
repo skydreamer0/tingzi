@@ -271,6 +271,9 @@
           <div class="row">
             <div class="what"><label for="keep-history">保留最近 50 則辨識紀錄</label><p id="history-note" data-mac="沒貼上的文字可以從浮窗的紀錄取回，或按 Option+Shift+Z 再貼一次上一則。">沒貼上的文字可以從浮窗的紀錄取回，或按 Alt+Shift+Z 再貼一次上一則。</p></div>
             <div class="group"><button id="history-clear" type="button" class="button" aria-label="清除辨識紀錄">清除</button><input id="keep-history" type="checkbox" role="switch" class="switch"></div></div>
+          <div class="row" id="claude-history-row">
+            <div class="what"><label for="keep-claude-history">在紀錄中保留 Claude 定稿</label><p>預設關閉。須同時開啟上方「保留最近 50 則辨識紀錄」。只保存定稿文字，不保存音訊、即時草稿，也不會用來學習。</p></div>
+            <input id="keep-claude-history" type="checkbox" role="switch" class="switch"></div>
           <div class="row" id="learning-data">
             <div class="what"><span class="name">學習資料</span><p id="learning-data-note">匯出成文字檔帶到另一台電腦再匯入，或全部清除。</p></div>
             <div class="group"><button id="learning-import" type="button" class="button" aria-label="匯入學習資料">匯入</button><button id="learning-export" type="button" class="button" aria-label="匯出學習資料">匯出</button><button id="learning-clear" type="button" class="button" aria-label="清除學習資料">清除</button></div></div>

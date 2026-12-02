@@ -109,6 +109,7 @@ function fill() {
   showRefineKey();
   byId('hold').value = prefs.HoldToTalk ? '1' : '0';
   byId('keep-history').checked = prefs.KeepHistory;
+  byId('keep-claude-history').checked = Boolean(prefs.KeepClaudeHistory);
   byId('check-updates').checked = prefs.CheckUpdates !== false;
   byId('learn-fixes').checked = prefs.LearnFixes;
   byId('use-phrases').disabled = !panel.has_word_list;
@@ -174,6 +175,7 @@ function collect(engineFromPage) {
       RewriteSelection: byId('rewrite-selection').checked,
       HoldToTalk: byId('hold').value === '1',
       KeepHistory: byId('keep-history').checked,
+      KeepClaudeHistory: byId('keep-claude-history').checked,
       CheckUpdates: byId('check-updates').checked,
       LearnFixes: byId('learn-fixes').checked,
       Appearance: number('appearance'),
@@ -214,6 +216,7 @@ function renderEngineChoice() {
   byId('claude-badge').textContent = !optedIn ? '授權並啟用' : problem ? '尚未就緒' : '可選用';
   byId('claude-reason').textContent = blocker ? 'Claude：' + blocker : '';
   byId('claude-reason').hidden = !blocker;
+  byId('claude-history-row').hidden = savedEngine() !== 'claude' && !panel.prefs.KeepClaudeHistory;
   byId('claude-revoke-row').hidden = !panel.prefs.ClaudeDictation?.use_claude_login;
   byId('engine-current').textContent = active === 'claude' && problem
     ? '已儲存：Claude（尚未可用，請手動選擇其他辨識方式）'
