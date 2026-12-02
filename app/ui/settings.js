@@ -477,17 +477,49 @@ function store(control) {
       wanted.prefs.Engine = selected;
       wanted.prefs.Online = selected === 'codex';
     }
+    const submittedValue = valueOf(control);
     try {
       if (control.id === 'engine') {
+        // Engine choice uses a scoped file patch, not an OS-backed settings write.
         panel.prefs = await invoke('choose_engine', { engine: selected });
-      } else {
-        await invoke('save_settings', wanted);
-        panel.prefs = wanted.prefs;
+        renderEngineChoice();
+        accepted.set(control.id, submittedValue);
+        engineWaiting = '';
+        say('已儲存辨識方式。', true);
+        return;
       }
+      const receipt = await invoke('save_settings', wanted);
+      panel.prefs = wanted.prefs;
       renderEngineChoice();
-      accepted.set(control.id, valueOf(control));
+      if (!['startup', 'key-layout', 'segment', 'candidate-size', 'line-size'].includes(control.id)) {
+        accepted.set(control.id, submittedValue);
+      }
+      byId('startup').indeterminate = receipt.startup == null;
       if (engineChange) engineWaiting = '';
-      say(engineWaiting || '已套用。', !engineWaiting);
+      // Restore only OS-backed fields that have a known readback. Don't clobber
+      // a newer change the user has made while this save was in flight.
+      const actual = [
+        ['startup', receipt.startup, wanted.startup],
+        ['key-layout', receipt.zhuyin[0], wanted.zhuyin.layout],
+        ['segment', receipt.zhuyin[1], Number(wanted.zhuyin.staged)],
+        ['candidate-size', receipt.zhuyin[2], wanted.zhuyin.candidate_size],
+        ['line-size', receipt.zhuyin[3], wanted.zhuyin.line_size],
+      ];
+      for (const [id, value, sent] of actual) {
+        if (value == null) continue;
+        const field = byId(id);
+        const checkbox = field.type === 'checkbox';
+        const readback = checkbox ? value : String(value);
+        if (valueOf(field) === (checkbox ? sent : String(sent))) {
+          if (checkbox) field.checked = readback;
+          else field.value = readback;
+        }
+        accepted.set(id, readback);
+      }
+      const warnings = [...receipt.unconfirmed];
+      if (!receipt.file_verified) warnings.unshift('設定檔回讀');
+      const partial = warnings.length ? '設定檔已寫入，但未確認：' + warnings.join('、') + '。' : '';
+      say([partial, engineWaiting].filter(Boolean).join(' ') || '已儲存並套用。', !partial && !engineWaiting);
     } catch (reason) {
       if (control.id === 'engine' && (selected === 'claude' || selected === 'codex')) {
         // Claude has no editable URL or key on this page. A denied choice must not look active,
@@ -501,8 +533,10 @@ function store(control) {
         engineWaiting = `${String(reason).replace(/。$/, '')}。補齊之前仍使用「${engineNames[savedEngine()]}」。`;
         say(engineWaiting);
       } else {
-        if (control.type === 'checkbox') control.checked = accepted.get(control.id);
-        else control.value = accepted.get(control.id);
+        if (valueOf(control) === submittedValue) {
+          if (control.type === 'checkbox') control.checked = accepted.get(control.id);
+          else control.value = accepted.get(control.id);
+        }
         say(String(reason));
       }
     }

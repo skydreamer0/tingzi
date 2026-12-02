@@ -3,7 +3,11 @@
 use crate::deliver::Mode;
 use crate::hotkey::Hotkey;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::io;
+
+// Scoped engine/provider patches and full form writes share one read-modify-write lock.
+static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Local preferences only. Keeping a choice never connects a provider, selects an engine,
 /// or sends a word list. `use_claude_login` is the user's consent for one engine to read this
@@ -334,7 +338,10 @@ impl Settings {
     fn store_claude_dictation_at(file: &std::path::Path, choices: ClaudeDictation) -> Result<ClaudeDictation, String> {
         let choices = choices.checked()?;
         let saved = Self::patch_at(file, |object| {
-            object.insert("ClaudeDictation".into(), serde_json::to_value(choices)?);
+            let saved = object.entry("ClaudeDictation").or_insert_with(|| serde_json::json!({}));
+            let fields = saved.as_object_mut().ok_or(io::ErrorKind::InvalidData)?;
+            let known = serde_json::to_value(choices)?;
+            fields.extend(known.as_object().ok_or(io::ErrorKind::InvalidData)?.clone());
             Ok(())
         }).map_err(|_| "無法儲存 Claude 辨識偏好；原有設定未變更。")?;
         Ok(saved.claude_dictation)
@@ -343,11 +350,8 @@ impl Settings {
     fn patch_at(file: &std::path::Path, patch: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> std::io::Result<()>) -> std::io::Result<Self> {
         use std::io::{Error, ErrorKind, Write};
         let bad = || Error::new(ErrorKind::InvalidData, "invalid existing settings");
-        let mut doc: serde_json::Value = match std::fs::read(file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| bad())?,
-            Err(e) if e.kind() == ErrorKind::NotFound => serde_json::json!({}),
-            Err(e) => return Err(e),
-        };
+        let _guard = WRITER.lock().map_err(|_| io::Error::other("settings writer unavailable"))?;
+        let (mut doc, _) = Self::read_for_edit(file)?;
         patch(doc.as_object_mut().ok_or_else(bad)?)?;
         let prefs: Self = serde_json::from_value(doc.clone()).map_err(|_| bad())?;
         if prefs.problem().is_some() { return Err(bad()); }
@@ -361,18 +365,86 @@ impl Settings {
         Ok(prefs)
     }
 
-    /// Writes the file in one step, and tells the Zhuyin text service the choices it shares.
-    pub fn store(&self) -> std::io::Result<()> {
-        let file = Self::file();
+    /// Use this strict path before changing any live shortcut. The more lenient
+    /// load() is only the runtime fallback, never permission to replace a file.
+    pub fn load_for_edit() -> io::Result<Self> {
+        Self::read_for_edit(&Self::file()).map(|(_, prefs)| prefs)
+    }
+
+    fn read_for_edit(file: &Path) -> io::Result<(serde_json::Value, Self)> {
+        use serde_json::Value;
+        let raw: Value = match std::fs::read(file) {
+            Ok(raw) => serde_json::from_slice(&raw)?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((Value::Object(Default::default()), Self::default())),
+            Err(err) => return Err(err),
+        };
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "unsupported or invalid stored choices");
+        // A newer engine/shortcut must not be silently saved as an older
+        // fallback just because this version can still display the settings.
+        let fields = raw.as_object().ok_or_else(invalid)?;
+        if let Some(engine) = fields.get("Engine").filter(|value| !value.is_null()) {
+            serde_json::from_value::<Engine>(engine.clone()).map_err(|_| invalid())?;
+        }
+        if let Some(keys) = fields.get("Hotkey").filter(|value| !value.is_null()) {
+            serde_json::from_value::<Hotkey>(keys.clone()).map_err(|_| invalid())?;
+        }
+        if let Some(value) = fields.get("ClaudeDictation") {
+            serde_json::from_value::<ClaudeDictation>(value.clone()).map_err(|_| invalid())?.checked().map_err(|_| invalid())?;
+        }
+        let prefs: Self = serde_json::from_value(raw.clone())?;
+        if prefs.problem().is_some() { return Err(invalid()); }
+        Ok((raw, prefs))
+    }
+
+    /// The preference file and the OS have separate failure boundaries.
+    pub fn store(&self) -> io::Result<()> {
+        if !self.write_file(false)? {
+            return Err(io::Error::other("settings readback failed"));
+        }
+        crate::sys::share_with_text_service(self.simplified, self.appearance)
+    }
+
+    /// Err means the replace did not happen; false means it happened but could not be verified.
+    pub fn store_file(&self) -> io::Result<bool> {
+        self.write_file(true)
+    }
+
+    fn write_file(&self, from_settings_page: bool) -> io::Result<bool> {
+        let _guard = WRITER.lock().map_err(|_| io::Error::other("settings writer unavailable"))?;
+        self.store_file_at(&Self::file(), from_settings_page)
+    }
+
+    fn store_file_at(&self, file: &Path, from_settings_page: bool) -> io::Result<bool> {
+        use serde_json::Value;
+        let (mut stored, before) = Self::read_for_edit(file)?;
+        let mut form = self.as_saved();
+        // The form is not a provider-consent change: only save_claude_dictation owns those keys.
+        form.claude_dictation = before.claude_dictation.clone();
+        if !from_settings_page {
+            // An unrelated operation (e.g. deleting a model) may hold an older settings snapshot.
+            form.keep_history = before.keep_history;
+            form.keep_claude_history = before.keep_claude_history;
+        }
+        if before.claude_history_enabled() != form.claude_history_enabled() {
+            crate::history::invalidate_claude();
+        }
+        // Patch known fields into the file; never expose additional on-disk fields to the webview.
+        fn update(old: &mut Value, value: Value) {
+            match (old, value) {
+                (Value::Object(old), Value::Object(next)) => {
+                    for (key, value) in next { update(old.entry(key).or_insert(Value::Null), value); }
+                }
+                (slot, value) => *slot = value,
+            }
+        }
+        update(&mut stored, serde_json::to_value(form)?);
         if let Some(folder) = file.parent() {
             std::fs::create_dir_all(folder)?;
         }
         let draft = file.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::write(&draft, serde_json::to_string(&self.as_saved())?)?;
-        std::fs::rename(&draft, &file).inspect_err(|_| {
-            let _ = std::fs::remove_file(&draft);
-        })?;
-        crate::sys::share_with_text_service(self.simplified, self.appearance)
+        std::fs::write(&draft, serde_json::to_vec(&stored)?)?;
+        std::fs::rename(&draft, file).inspect_err(|_| { let _ = std::fs::remove_file(&draft); })?;
+        Ok(std::fs::read(file).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()).as_ref() == Some(&stored))
     }
 
     pub fn mode(&self) -> Mode {
@@ -391,6 +463,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scoped_and_general_saves_preserve_unknown_claude_fields_and_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let raw = serde_json::json!({"Engine":"codex","KeepHistory":true,"KeepClaudeHistory":false,
+            "ClaudeDictation":{"language":"en","Future":17,"use_claude_login":false}});
+        std::fs::write(&file, raw.to_string()).unwrap();
+        let stale = Settings::read_for_edit(&file).unwrap().1;
+        let choice = ClaudeDictation { use_claude_login: true, language: "zh-TW".into(), ..Default::default() };
+        Settings::store_claude_dictation_at(&file, choice).unwrap();
+        let prefs = Settings { keep_claude_history: true, ..stale.clone() };
+        assert!(prefs.store_file_at(&file, true).unwrap());
+        assert!(stale.store_file_at(&file, false).unwrap());
+        let (raw, final_prefs) = Settings::read_for_edit(&file).unwrap();
+        assert_eq!(raw["ClaudeDictation"]["Future"], 17);
+        assert!(final_prefs.claude_dictation.use_claude_login && final_prefs.claude_history_enabled());
+        assert_eq!(final_prefs.claude_dictation.language, "zh-TW");
+        let damaged = r#"{"ClaudeDictation":{"trigger_key":"new-unknown-key"}}"#;
+        std::fs::write(&file, damaged).unwrap();
+        assert!(Settings::store_engine_at(&file, Engine::Local).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
+    }
+
+    #[test]
     fn old_history_preference_is_not_consent_for_claude() {
         let legacy: Settings = serde_json::from_str(r#"{"KeepHistory":true}"#).unwrap();
         assert!(legacy.keep_history);
@@ -398,6 +493,27 @@ mod tests {
         let yes = Settings { keep_claude_history: true, ..legacy };
         assert!(yes.claude_history_enabled());
         assert!(!Settings { keep_history: false, ..yes }.claude_history_enabled());
+    }
+
+    #[test]
+    fn save_preserves_future_fields_and_refuses_damaged_settings() {
+        let dir = std::env::temp_dir().join(format!("tingzi-save-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("voice.json");
+        std::fs::write(&file, r#"{"Future":[1,{"name":"甲"}],"Hotkey":{"Modifiers":3,"Key":82,"FutureKey":5}}"#).unwrap();
+        assert!(Settings::default().store_file_at(&file, true).unwrap());
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["Future"][1]["name"], "甲");
+        assert_eq!(saved["Hotkey"]["FutureKey"], 5);
+        for broken in ["{", "[]", r#"{"KeepHistory":"yes"}"#, r#"{"Engine":"future-provider"}"#, r#"{"Hotkey":{"FutureChord":[1,2]}}"#] {
+            std::fs::write(&file, broken).unwrap();
+            assert!(Settings::read_for_edit(&file).is_err());
+            assert!(Settings::default().store_file_at(&file, true).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+        }
+        std::fs::remove_file(file).unwrap();
+        assert!(Settings::default().store_file_at(&dir, true).is_err());
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
