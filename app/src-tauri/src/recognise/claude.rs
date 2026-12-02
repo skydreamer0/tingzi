@@ -80,7 +80,7 @@ trait Approved: Sync {
 /// What a user has to do before this unofficial integration may run at all. Written for the
 /// settings page, so it names the controls as they appear there.
 pub(crate) const NEEDS_OPT_IN: &str =
-    "Claude 語音輸入是非官方整合，預設關閉。請先在「Claude 辨識偏好」開啟「使用 Claude Code 的登入」。";
+    "Claude 語音輸入是非官方整合，預設關閉。請先在「Claude 設定」開啟「使用 Claude Code 的登入」。";
 
 /// Registration is a product code decision, not a flag the user, environment or CLI can set.
 /// A supported provider must be explicitly registered before any sign-in checks can occur.
