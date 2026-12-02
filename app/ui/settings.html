@@ -89,15 +89,15 @@
               <summary>Claude 設定</summary>
               <label for="claude-language">口述語言</label>
               <select id="claude-language"><option value="">未指定</option><option value="zh-TW">繁體中文（台灣）</option><option value="en">英文</option></select>
-              <label for="claude-trigger">觸發鍵</label>
-              <select id="claude-trigger" aria-describedby="claude-trigger-note"><option value="">使用錄音快捷鍵</option><option value="space">空白鍵</option><option value="right_option" data-win="右 Alt" data-mac="右 Option">右 Alt</option><option value="right_command" data-win="右 Windows 鍵" data-mac="右 Command">右 Windows 鍵</option><option value="caps_lock">Caps Lock</option><option value="f13">F13</option><option value="f14">F14</option><option value="f15">F15</option></select>
-              <p id="claude-trigger-note">選用 Claude 時，在文字欄位裡按這個鍵口述。游標不在文字欄位時，這個鍵照常使用。</p>
-              <label for="claude-mode">口述方式</label>
-              <select id="claude-mode"><option value="hold">按住說話</option><option value="toggle">按一下開始，再按一下停止</option></select>
               <label for="claude-sound">提示音</label>
               <p><input id="claude-sound" type="checkbox" role="switch" class="switch" aria-describedby="claude-sound-note"> <span id="claude-sound-note">聽到開始提示音或看到「可以說話」再開口。</span></p>
               <details id="claude-advanced">
                 <summary>進階設定</summary>
+                <label for="claude-trigger">額外口述鍵（選用）</label>
+                <select id="claude-trigger" aria-describedby="claude-trigger-note"><option value="">使用錄音快捷鍵</option><option value="space">空白鍵</option><option value="right_option" data-win="右 Alt" data-mac="右 Option">右 Alt</option><option value="right_command" data-win="右 Windows 鍵" data-mac="右 Command">右 Windows 鍵</option><option value="caps_lock">Caps Lock</option><option value="f13">F13</option><option value="f14">F14</option><option value="f15">F15</option></select>
+                <p id="claude-trigger-note">不用另外設定。Claude 和其他引擎共用錄音按鈕與快捷鍵；選了額外口述鍵才會在文字欄位加上此操作。</p>
+                <label for="claude-mode">額外口述鍵的使用方式</label>
+                <select id="claude-mode"><option value="hold">按住說話</option><option value="toggle">按一下開始，再按一下停止</option></select>
                 <label for="claude-delay">按住多久開始</label>
                 <p><input id="claude-delay" type="range" min="50" max="600" step="10" aria-describedby="claude-delay-value"> <span id="claude-delay-value"></span></p>
                 <label for="claude-terms">專業詞彙</label>
@@ -446,7 +446,7 @@
     <p>錄音會使用這台電腦的 Claude Code 登入傳送到 Claude。這是非官方整合，可能失效。未選口述語言時，會使用繁體中文（台灣）。</p>
     <form method="dialog" class="group end">
       <button class="button" value="cancel" autofocus>取消</button>
-      <button class="button primary" value="enable">啟用 Claude</button>
+      <button class="button primary" value="enable">授權並啟用</button>
     </form>
   </dialog>
   <script src="settings.js"></script>

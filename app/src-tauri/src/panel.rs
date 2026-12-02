@@ -378,41 +378,93 @@ pub fn open_settings(app: AppHandle) {
 
 #[tauri::command]
 pub fn close_settings(app: AppHandle, test: State<'_, MicTest>) {
-    test.0.lock().unwrap().take();
+    test.stop();
     if let Some(window) = app.get_webview_window("settings") {
         let _ = window.close();
     }
 }
 
-/// The microphone test in progress, with a number that tells one test from the next.
-#[derive(Default)]
-pub struct MicTest(Mutex<Option<(u64, audio::Recorder)>>);
+/// The generation survives manual stop and window close so an old timer cannot end a new test.
+struct MicRounds<T> {
+    generation: u64,
+    running: Option<(u64, T)>,
+}
+
+impl<T> MicRounds<T> {
+    fn next(&mut self) -> u64 {
+        self.running.take();
+        self.generation += 1;
+        self.generation
+    }
+
+    fn expire(&mut self, id: u64) -> bool {
+        if self.running.as_ref().is_some_and(|(current, _)| *current == id) {
+            self.running.take();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub struct MicTest(Mutex<MicRounds<audio::Recorder>>);
+
+impl Default for MicTest {
+    fn default() -> Self {
+        Self(Mutex::new(MicRounds { generation: 0, running: None }))
+    }
+}
+
+impl MicTest {
+    pub fn stop(&self) {
+        self.0.lock().unwrap().running.take();
+    }
+}
 
 /// Starts or stops listening to a microphone so the page can show its level. Stops by itself after ten seconds.
 #[tauri::command]
-pub fn test_microphone(app: AppHandle, test: State<'_, MicTest>, name: Option<String>, on: bool) -> Result<(), String> {
-    let mut running = test.0.lock().unwrap();
-    let previous = running.take().map_or(0, |(number, _)| number);
+pub fn test_microphone(app: AppHandle, test: State<'_, MicTest>, name: Option<String>, on: bool) -> Result<Option<u64>, String> {
+    let mut rounds = test.0.lock().unwrap();
     if !on {
-        return Ok(());
+        rounds.running.take();
+        return Ok(None);
     }
+    let number = rounds.next();
     let meter = app.clone();
     let recorder = audio::Recorder::start(name, move |peak| {
-        let _ = meter.emit_to("settings", "mic-level", peak);
+        let _ = meter.emit_to("settings", "mic-level", (number, peak));
     })
     .map_err(|_| format!("無法開啟這支麥克風，請確認 {} 的麥克風權限。", crate::sys::SYSTEM))?;
-    let number = previous + 1;
-    *running = Some((number, recorder));
+    rounds.running = Some((number, recorder));
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(10));
         let test = app.state::<MicTest>();
-        let mut running = test.0.lock().unwrap();
-        if running.as_ref().is_some_and(|(current, _)| *current == number) {
-            running.take();
-            let _ = app.emit_to("settings", "mic-test-ended", ());
+        if test.0.lock().unwrap().expire(number) {
+            let _ = app.emit_to("settings", "mic-test-ended", number);
         }
     });
-    Ok(())
+    Ok(Some(number))
+}
+
+#[cfg(test)]
+mod mic_round_tests {
+    use super::MicRounds;
+
+    #[test]
+    fn a_timer_cannot_end_a_later_test_after_stop_or_close() {
+        let mut rounds = MicRounds { generation: 0, running: None };
+        for _ in 0..3 {
+            let old = rounds.next();
+            rounds.running = Some((old, ()));
+            rounds.running.take();
+            let fresh = rounds.next();
+            rounds.running = Some((fresh, ()));
+            assert!(!rounds.expire(old));
+            assert_eq!(rounds.running, Some((fresh, ())));
+            assert!(rounds.expire(fresh));
+            assert!(!rounds.expire(fresh));
+        }
+    }
 }
 
 /// Runs the learning tool and returns whether it succeeded, with what it printed.
