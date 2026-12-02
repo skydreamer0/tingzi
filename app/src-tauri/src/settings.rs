@@ -498,9 +498,11 @@ mod tests {
     fn r05_oversize_settings_remain_untouched_instead_of_becoming_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
-        std::fs::write(&file, b"{}").unwrap();
-        let f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
-        f.set_len(crate::paths::storage::SETTINGS + 1).unwrap();
+        // The Windows append-only handle cannot resize an existing file.
+        // Build an oversized but otherwise valid JSON fixture and close it before editing.
+        let mut oversized = vec![b' '; crate::paths::storage::SETTINGS as usize + 1];
+        oversized[..2].copy_from_slice(b"{}");
+        std::fs::write(&file, &oversized).unwrap();
         assert_eq!(Settings::read_for_edit(&file).unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert!(Settings::default().store_file_at(&file, true).is_err());
         assert_eq!(std::fs::metadata(&file).unwrap().len(), crate::paths::storage::SETTINGS + 1);
