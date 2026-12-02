@@ -157,7 +157,7 @@ fn a_short_worker_pause_is_safe_even_with_small_device_callbacks() {
         control.request_stop();
         drop(feed);
         let expected: Vec<_> = pcm::resample_span(&input, 48_000, 0, 0..input.len())
-            .into_iter()
+            .iter().copied()
             .flat_map(pcm::s16le)
             .collect();
         let mut bytes = Vec::new();
@@ -206,7 +206,7 @@ fn frame_budget_is_exact_and_a_consumed_slot_can_be_reused() {
         }
         assert_eq!(read, signal.len());
         let reference: Vec<u8> = pcm::resample_span(&signal, rate, 0, 0..signal.len())
-            .into_iter()
+            .iter().copied()
             .flat_map(pcm::s16le)
             .collect();
         assert_eq!(out, reference, "ring wrap changed PCM at {rate}");

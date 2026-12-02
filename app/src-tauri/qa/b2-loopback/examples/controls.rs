@@ -267,7 +267,7 @@ mod checks {
             .collect();
         let mono: Vec<_> = pcm::mono_frames(source.iter().copied(), 2).collect();
         let expected: Vec<_> = pcm::resample_span(&mono, RATE, 0, 0..mono.len())
-            .into_iter()
+            .iter().copied()
             .flat_map(pcm::s16le)
             .collect();
         assert_eq!(expected.len(), 24_066);
@@ -552,7 +552,7 @@ mod checks {
                 .map(|lr| (lr[0] + lr[1]) / 2.0)
                 .collect();
             let expected: Vec<_> = pcm::resample_span(&mono, DEVICE_RATE, 0, 0..mono.len())
-                .into_iter()
+                .iter().copied()
                 .flat_map(pcm::s16le)
                 .collect();
             let full = ws.read().unwrap();

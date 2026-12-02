@@ -18,7 +18,7 @@ fn signal(index: usize, channel: usize) -> f32 {
 
 fn golden(samples: &[f32], rate: u32) -> Vec<u8> {
     pcm::resample_span(samples, rate, 0, 0..samples.len())
-        .into_iter()
+        .iter().copied()
         .flat_map(pcm::s16le)
         .collect()
 }
