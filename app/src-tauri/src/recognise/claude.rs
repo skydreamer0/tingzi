@@ -280,16 +280,16 @@ impl RoundControl {
 
     fn ready_at(&self, observed: Instant, deadline: Instant) -> bool {
         observed < deadline
-            && self
-                .0
-                .compare_exchange(CONNECTING, RECORDING, SeqCst, SeqCst)
-                .is_ok()
+            && matches!(
+                self.0.compare_exchange(CONNECTING, RECORDING, SeqCst, SeqCst),
+                Ok(_) | Err(STOPPING)
+            )
     }
 
-    /// Before Ready a release aborts; after Ready it seals audio; after that it cancels.
+    /// A release seals the audio, even while connecting. A second stop explicitly cancels.
     pub(crate) fn toggle(&self) {
         let _ = self.0.fetch_update(SeqCst, SeqCst, |state| {
-            Some(if state == RECORDING {
+            Some(if state < STOPPING {
                 STOPPING
             } else {
                 CANCELLED
@@ -330,7 +330,7 @@ impl Provider for WorkerProvider<'_> {
     type Round = Adapter<Opening<Box<dyn Transport + Send>>>;
 
     fn preflight(&self, _: &str) -> Result<(), Failure> {
-        if self.candidate.ctl.cancelled()
+        if !self.candidate.ctl.recording()
             || Instant::now() >= self.connect_by
             || !OPEN_SLOT.available()
         {
@@ -341,7 +341,7 @@ impl Provider for WorkerProvider<'_> {
             .service
             .readiness()
             .map_err(|_| Failure::Transport)?;
-        if self.candidate.ctl.cancelled() || Instant::now() >= self.connect_by {
+        if !self.candidate.ctl.recording() || Instant::now() >= self.connect_by {
             return Err(Failure::Transport);
         }
         Ok(())
@@ -349,7 +349,8 @@ impl Provider for WorkerProvider<'_> {
 
     fn start_round(&self, run: NonZeroU64, language: &str) -> Result<Self::Round, Failure> {
         let deadline = self.connect_by;
-        if self.candidate.ctl.cancelled() || Instant::now() >= deadline {
+        // No opener exists yet. Do not start a new session for a gesture already released.
+        if !self.candidate.ctl.recording() || Instant::now() >= deadline {
             return Err(Failure::Transport);
         }
         let service = self.candidate.picked.service;
@@ -366,7 +367,7 @@ impl Provider for WorkerProvider<'_> {
                 service.open(run, &options, cancel, opening)
             },
         )?;
-        Adapter::new(run, language, wire)
+        Adapter::with_preroll(run, language, wire, CONNECT_SECONDS)
     }
 }
 
@@ -510,8 +511,11 @@ mod tests {
         let deadline = now + Duration::from_secs(2);
         let c = RoundControl::default();
         c.toggle();
+        assert!(c.ready_at(now, deadline));
+        assert!(c.stopping() && !c.recording());
+        c.toggle();
         assert!(!c.ready_at(now, deadline));
-        assert!(c.cancelled() && !c.recording());
+        assert!(c.cancelled());
         let c = RoundControl::default();
         assert!(c.ready_at(now, deadline));
         c.toggle();
@@ -531,10 +535,7 @@ mod tests {
             let ctl = RoundControl::default();
             assert!(!ctl.ready_at(observed, deadline));
             ctl.toggle();
-            assert!(
-                ctl.cancelled(),
-                "the expired Ready must not enable graceful stop"
-            );
+            assert!(!ctl.ready_at(observed, deadline));
         }
     }
 }
@@ -552,10 +553,10 @@ pub(crate) enum Update<T> {
 
 /// How long a connection may take before the round gives up. Measured on the real service with this
 /// computer's Claude Code sign-in (2026-12-01): the upgrade answered in 0.85–1.33 s, so two seconds
-/// left no room for a cold DNS lookup or a slower link. While connecting, the Gate holds one second
-/// of what was said and then ends the round rather than dropping it quietly (`session::MAX_PREROLL`),
-/// so a long budget only helps a connection that answers fast enough to be worth waiting for.
-const CONNECT_LIMIT: Duration = Duration::from_secs(4);
+/// left no room for a cold lookup or slower link. Bound the captured onset to this same window;
+/// a failed or timed-out connection must never deliver a truncated result.
+pub(super) const CONNECT_SECONDS: u8 = 4;
+const CONNECT_LIMIT: Duration = Duration::from_secs(CONNECT_SECONDS as u64);
 const FINALIZATION_LIMIT: Duration = Duration::from_secs(10);
 
 impl Admitted {
@@ -574,7 +575,7 @@ impl Admitted {
         use crate::audio::b2::source::Step;
 
         let mut owner = Coordinator::default();
-        if self.ctl.cancelled() {
+        if !self.ctl.recording() {
             return emit(Update::Cancelled);
         }
         let connect_by = Instant::now() + CONNECT_LIMIT;
@@ -590,7 +591,7 @@ impl Admitted {
             self.gate_language(),
             microphone,
         );
-        if self.ctl.cancelled() {
+        if self.ctl.cancelled() || (started.is_err() && self.ctl.stopping()) {
             owner.cancel(id);
             return emit(Update::Cancelled);
         }
@@ -636,7 +637,7 @@ impl Admitted {
                 self.ctl.toggle();
             }
             if self.ctl.stopping() && stop_by.is_none() {
-                owner.stop(id);
+                owner.stop_preserving_preroll(id);
                 stop_by = Some(Instant::now() + FINALIZATION_LIMIT);
                 emit(Update::Finalizing);
             }
@@ -662,7 +663,9 @@ impl Admitted {
                 }
                 Ok((step, None)) => {
                     let ui = owner.controls();
-                    if ui.status == Status::Recording && status != Status::Recording {
+                    if status == Status::Connecting
+                        && matches!(ui.status, Status::Recording | Status::Finalizing)
+                    {
                         // Even a nonblocking read may be followed by the Adapter's bounded
                         // pre-roll write. Check again before publishing Ready to the desktop.
                         if !self.ctl.ready_at(Instant::now(), connect_by) {
@@ -677,7 +680,7 @@ impl Admitted {
                     status = ui.status;
                     // A successful connection alone does not mean the mic has delivered audio.
                     // Keep consuming and buffering native samples during the handshake.
-                    if speak_cue.tick(&step, self.ctl.recording()) {
+                    if speak_cue.tick(&step, status == Status::Recording && self.ctl.recording()) {
                         emit(Update::Ready);
                     }
                     if ui.preview.version() != version {

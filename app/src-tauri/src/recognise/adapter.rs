@@ -5,7 +5,7 @@
     reason = "No eligible production B2 provider is registered yet."
 )]
 
-use super::session::{Event, Failure, Finish, Gate, Notice, Output, Pcm16Le};
+use super::session::{Event, Failure, Finish, Gate, Notice, Output, Pcm16Le, MAX_PCM_CHUNK};
 use std::{num::NonZeroU64, task::Poll};
 
 /// Exactly one connection and provider session per round. Translate wire events here rather
@@ -74,9 +74,18 @@ pub(super) struct Adapter<T: Transport> {
 
 impl<T: Transport> Adapter<T> {
     pub(super) fn new(id: NonZeroU64, language: &str, transport: T) -> Result<Self, Failure> {
+        Self::with_preroll(id, language, transport, 1)
+    }
+
+    pub(super) fn with_preroll(
+        id: NonZeroU64,
+        language: &str,
+        transport: T,
+        seconds: u8,
+    ) -> Result<Self, Failure> {
         Ok(Self {
             id,
-            gate: Gate::start(id, language).ok_or(Failure::Protocol)?,
+            gate: Gate::start(id, language, seconds).ok_or(Failure::Protocol)?,
             transport,
         })
     }
@@ -154,9 +163,12 @@ impl<T: Transport> Adapter<T> {
             Some(Output::Ready) => {
                 self.transport.ready();
                 if let Some(bytes) = self.gate.take_preroll(round) {
-                    self.transport
-                        .send_pcm(&bytes)
-                        .map_err(|why| self.fail(why))?;
+                    // A valid connection window can contain more than one legal wire packet.
+                    for packet in bytes.chunks(MAX_PCM_CHUNK) {
+                        self.transport
+                            .send_pcm(packet)
+                            .map_err(|why| self.fail(why))?;
+                    }
                 }
             }
             Some(Output::Error(why)) => return Err(self.fail(*why)),

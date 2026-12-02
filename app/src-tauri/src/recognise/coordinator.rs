@@ -160,6 +160,15 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
             self.cancel(id);
             return;
         }
+        self.stop_preserving_preroll(id);
+    }
+
+    /// The Claude product finalizes even when the key is released during the handshake.
+    /// Stop input now. End-of-audio requires *both* a drained device and provider Ready.
+    pub(crate) fn stop_preserving_preroll(&mut self, id: NonZeroU64) {
+        if self.ui.active() != Some(id) {
+            return;
+        }
         if let Some(live) = &mut self.live {
             if let Some(source) = live.capture.take() {
                 source.stop();
@@ -225,12 +234,18 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
             let live = self.live.as_mut().unwrap();
             live.drain = None;
             live.tail_deadline = None;
-            live.wire
-                .stop_after_tail()
-                .map_err(|why| self.fail(id, why))?;
-            self.ui.stop(id);
+            self.finish_if_drained(id)?;
         }
         Ok(step)
+    }
+
+    fn finish_if_drained(&mut self, id: NonZeroU64) -> Result<(), Failure> {
+        let live = self.live.as_mut().ok_or(Failure::Protocol)?;
+        if live.drain.is_none() && self.ui.status == Status::Recording {
+            live.wire.stop_after_tail().map_err(|why| self.fail(id, why))?;
+            self.ui.stop(id);
+        }
+        Ok(())
     }
 
     /// Native worker integration: service both channels on every tick, so a busy socket or
@@ -260,6 +275,9 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
             return Ok(None);
         };
         let delivery = self.ui.observe(notice);
+        // Ready may be the last of the two conditions after an early stop. Observing it
+        // here also guarantees the Adapter has already written the complete pre-roll.
+        self.finish_if_drained(id)?;
         if let Status::Failed(why) = self.ui.status {
             return Err(self.fail(id, why));
         }

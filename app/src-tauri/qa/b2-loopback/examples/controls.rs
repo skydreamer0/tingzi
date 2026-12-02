@@ -215,6 +215,15 @@ mod checks {
 
     #[test]
     fn delayed_ready_keeps_the_entire_onset_and_a_short_release_tail() {
+        delayed_ready_keeps_audio(false);
+    }
+
+    #[test]
+    fn release_during_handshake_flushes_the_same_round_before_finalizing() {
+        delayed_ready_keeps_audio(true);
+    }
+
+    fn delayed_ready_keeps_audio(release_before_ready: bool) {
         use std::{net::Ipv4Addr, sync::mpsc, time::Duration};
         use tingzi_b2_loopback::LocalOpenSlot;
         struct Deferred(u16);
@@ -294,7 +303,9 @@ mod checks {
                 }
             }
             assert_eq!(received, expected);
-            assert_eq!(sizes.last(), Some(&386), "final short PCM packet");
+            if !release_before_ready {
+                assert_eq!(sizes.last(), Some(&386), "final short PCM packet");
+            }
             for msg in [
                 json!({"kind":"final","round":1,"text":"測試定稿。"}),
                 json!({"kind":"completed","round":1}),
@@ -326,17 +337,25 @@ mod checks {
             assert!(result.1.is_none());
             assert_eq!(owner.controls().status, controls::Status::Connecting);
         }
-        allow_upgrade.send(()).unwrap();
-        assert!(owner.read(id, true).unwrap().is_none());
-        assert_eq!(owner.controls().status, controls::Status::Recording);
+        if !release_before_ready {
+            allow_upgrade.send(()).unwrap();
+            assert!(owner.read(id, true).unwrap().is_none());
+            assert_eq!(owner.controls().status, controls::Status::Recording);
+        }
         owner
             .capture_mut(id)
             .unwrap()
             .0
             .callback(&source[PRE_READY * 2..], |x| x);
-        owner.stop(id);
+        owner.stop_preserving_preroll(id);
         assert_eq!(owner.pump(id), Ok(Step::Consumed(TAIL)));
         assert_eq!(owner.pump(id), Ok(Step::Finished));
+        if release_before_ready {
+            assert_eq!(owner.controls().status, controls::Status::Connecting);
+            assert!(owner.capture_mut(id).is_none(), "mic released before upgrade");
+            allow_upgrade.send(()).unwrap();
+            assert!(owner.read(id, true).unwrap().is_none());
+        }
         assert_eq!(owner.controls().status, controls::Status::Finalizing);
         assert!(owner.read(id, true).unwrap().is_none()); // Final is held.
         let mut result = owner.read(id, true).unwrap().unwrap();

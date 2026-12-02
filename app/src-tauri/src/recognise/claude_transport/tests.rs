@@ -190,6 +190,40 @@ fn the_peer_sees_the_vocabulary_as_one_header() {
 }
 
 #[test]
+fn full_connection_window_flushes_byte_exact_audio_in_legal_frames() {
+    let seconds = crate::recognise::claude::CONNECT_SECONDS;
+    let expected: Vec<_> = (0..usize::from(seconds) * 32_000)
+        .map(|n| (n % 251) as u8)
+        .collect();
+    let captured = expected.clone();
+    let peer = spawn_peer(move |socket, _log| {
+        let mut bytes = Vec::new();
+        while bytes.len() < expected.len() {
+            let Message::Binary(packet) = socket.read().unwrap() else {
+                panic!("expected complete pre-roll before stop");
+            };
+            assert!(crate::recognise::claude_wire::audio(&packet).is_some());
+            bytes.extend_from_slice(&packet);
+        }
+        assert_eq!(bytes, expected);
+        assert_eq!(socket.read().unwrap().to_text().unwrap(), r#"{"type":"CloseStream"}"#);
+        text(socket, r#"{"type":"TranscriptEndpoint"}"#);
+        assert!(matches!(socket.read(), Ok(Message::Close(_))));
+    });
+    let wire = connect(&peer.url, id(31)).unwrap();
+    let mut adapter = Adapter::with_preroll(id(31), "en", wire, seconds).unwrap();
+    for block in captured.chunks(640) {
+        adapter.audio(block).unwrap();
+    }
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Ready));
+    adapter.stop_after_tail().unwrap();
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Final));
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Completed(None)));
+    adapter.finish_close();
+    peer.thread.join().unwrap();
+}
+
+#[test]
 fn streams_pcm_then_close_stream_and_delivers_one_whole_round_after_the_endpoint() {
     let peer = spawn_peer(|socket, log| {
         for _ in 0..3 {
