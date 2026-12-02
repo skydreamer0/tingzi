@@ -830,10 +830,6 @@ pub fn secret_clear(name: &str) {
 
 // ---- Claude Code's own sign-in
 
-/// Largest sign-in store this app will read. Claude Code keeps every connector's login in one
-/// file, so a healthy one is a few KiB; a huge file is not a sign-in we should parse.
-const CLAUDE_LOGIN_LIMIT: u64 = 1024 * 1024;
-
 /// Where Claude Code writes its sign-in on this system: the file named by the official client's
 /// settings directory, or `CLAUDE_CONFIG_DIR` when the user gave Claude Code another one.
 fn claude_login_path(config_dir: Option<&std::ffi::OsStr>, profile: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
@@ -851,26 +847,8 @@ pub fn claude_code_login() -> std::io::Result<Option<Vec<u8>>> {
     let profile = std::env::var_os("USERPROFILE");
     let config = std::env::var_os("CLAUDE_CONFIG_DIR");
     let path = claude_login_path(config.as_deref(), profile.as_deref())
-        .ok_or_else(login_unreadable)?;
-    claude_code_login_at(&path)
-}
-
-/// Says the store could not be used without naming it: the file sits inside the user's profile,
-/// and this text can reach a problem report.
-fn login_unreadable() -> std::io::Error {
-    std::io::Error::other("claude sign-in store unreadable")
-}
-
-fn claude_code_login_at(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    let file = match std::fs::metadata(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(login_unreadable()),
-    };
-    if !file.is_file() || file.len() > CLAUDE_LOGIN_LIMIT {
-        return Err(login_unreadable());
-    }
-    std::fs::read(path).map(Some).map_err(|_| login_unreadable())
+        .ok_or_else(super::login_file::unreadable)?;
+    super::login_file::read(&path)
 }
 
 #[cfg(test)]
@@ -891,22 +869,6 @@ mod claude_login_path_tests {
             "an empty CLAUDE_CONFIG_DIR is not a directory"
         );
         assert_eq!(claude_login_path(None, None), None);
-    }
-
-    #[test]
-    fn an_absent_store_is_not_an_error_and_an_unusable_one_is() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(".credentials.json");
-        assert_eq!(claude_login_path(Some(dir.path().as_os_str()), None), Some(file.clone()));
-        assert_eq!(claude_code_login_at(&file).unwrap(), None, "no store is not a fault");
-        std::fs::write(&file, "{}").unwrap();
-        assert_eq!(claude_code_login_at(&file).unwrap().as_deref(), Some("{}".as_bytes()));
-        std::fs::remove_file(&file).unwrap();
-        std::fs::create_dir(&file).unwrap();
-        assert!(claude_code_login_at(&file).is_err(), "a folder is not a sign-in");
-        std::fs::remove_dir(&file).unwrap();
-        std::fs::write(&file, [b'x'; (CLAUDE_LOGIN_LIMIT + 1) as usize]).unwrap();
-        assert!(claude_code_login_at(&file).is_err(), "an oversized file is not read");
     }
 }
 

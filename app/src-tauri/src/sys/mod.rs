@@ -3,6 +3,8 @@
 //! The rest of the app holds the rules; these files hold the calls. Both files offer the same
 //! functions, so a module that uses `sys::` builds on Windows and on macOS.
 
+mod login_file;
+
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
