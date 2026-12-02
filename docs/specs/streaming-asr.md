@@ -26,7 +26,7 @@
 | 擴充點 | Provider 必須履行的契約 |
 | --- | --- |
 | 登錄與選項 | [`claude.rs`](../../app/src-tauri/src/recognise/claude.rs) 的 `registered(choices)` 只在 `ClaudeDictation::use_claude_login` 開啟時回傳 `VoiceStream`。維護者 2026-12-01 接受讀取 Claude Code 登入狀態的使用條件風險；這個開關預設關閉，是唯一的啟用途徑——存好的引擎選擇、Lab 的暫時 Provider 與本機測試站都不能充作登錄。`readiness()` 只做本機資格檢查；`Capabilities` 分開宣告支援的語言、自動辨識與詞彙數量／UTF-8 位元組上限。不接受的選項在錄音前報錯，不暗中改語言或送出詞彙。 |
-| 音訊與期限 | [`native_coordinator.rs`](../../app/src-tauri/src/recognise/native_coordinator.rs) 把 [CPAL 串流擁有者](../../app/src-tauri/src/audio/b2/native.rs) 接上 Coordinator；[`source.rs`](../../app/src-tauri/src/audio/b2/source.rs) 的原生佇列約 250 ms，[Gate](../../app/src-tauri/src/recognise/session.rs) 的 Ready 前 PCM 上限 1 秒。Provider 的 `start_round` 不等待連線，原生執行緒持續清空佇列；`Approved::open` 在單一背景名額完成 DNS、認證與握手，並把可移交的傳輸交給該輪。未 Ready 的 PCM 仍只進原有 Gate，不因增加握手工作而加大緩衝。Provider 必須讓 DNS／認證／握手與後續寫入遵守取消及同一絕對期限；取消或逾時不等待執行緒 join，未移交的連線一定釋放。若 Provider 違約卡住，名額保留並拒絕再開，不會累積執行緒；Rust 無法強制終止任意阻塞 I/O，實際 Provider 必須在登錄前證明這些期限。現有候選開始至 Ready 最多 4 秒（2026-12-01 真實握手實測 0.85–1.33 秒，2 秒沒有餘裕），停錄後等原生尾段最多 2 秒，停錄至同輪定稿最多 10 秒。握手階段的 socket 讀取等待其餘下的期限，完成提升後才改回 100 ms 的短讀取逾時（讓 I/O 執行緒常醒來檢查計時器與取消）；用短逾時等 101 回覆會讓跨網路的連線必定失敗，本機對端測不出來。空收音、溢位或裝置中斷不能當成正常結尾。 |
+| 音訊與期限 | [`native_coordinator.rs`](../../app/src-tauri/src/recognise/native_coordinator.rs) 把 [CPAL 串流擁有者](../../app/src-tauri/src/audio/b2/native.rs) 接上 Coordinator；[`source.rs`](../../app/src-tauri/src/audio/b2/source.rs) 的原生佇列約 250 ms，[Gate](../../app/src-tauri/src/recognise/session.rs) 的 Ready 前 PCM 上限在 Claude 產品為 4 秒（128,000 bytes），通用 QA 預設為 1 秒。Provider 的 `start_round` 不等待連線，原生執行緒持續清空佇列；`Approved::open` 在單一背景名額完成 DNS、認證與握手，並把可移交的傳輸交給該輪。未 Ready 的 PCM 只進有上限的 Gate；超出上限時明確結束，不靜默截斷句首。Provider 必須讓 DNS／認證／握手與後續寫入遵守取消及同一絕對期限；取消或逾時不等待執行緒 join，未移交的連線一定釋放。若 Provider 違約卡住，名額保留並拒絕再開，不會累積執行緒；Rust 無法強制終止任意阻塞 I/O，實際 Provider 必須在登錄前證明這些期限。現有候選開始至 Ready 最多 4 秒（2026-12-01 真實握手實測 0.85–1.33 秒，2 秒沒有餘裕），停錄後等原生尾段最多 2 秒，停錄至同輪定稿最多 10 秒。握手階段的 socket 讀取等待其餘下的期限，完成提升後才改回 100 ms 的短讀取逾時（讓 I/O 執行緒常醒來檢查計時器與取消）；用短逾時等 101 回覆會讓跨網路的連線必定失敗，本機對端測不出來。空收音、溢位或裝置中斷不能當成正常結尾。 |
 | 事件與關閉 | [`Transport`](../../app/src-tauri/src/recognise/adapter.rs) 負責把服務事件轉成 `Ready`、`Interim`、由 1 起算的 `Segment`、整輪 `Final`、`Completed` 或 `Error`；使用經核對的服務工作階段與本機錄音編號配對，不拿任何到達的事件套用到當前輪次。`poll()` 的 `Pending` 表示暫無可讀資料，`Ready(None)` 表示沒有應用層事件；正常定稿前的斷線、EOF 或對端 Close 應回報傳輸失敗。尾段送完才可 `end_audio`。只有同輪 `Final` 加明確 `Completed` 能交付一次；空白定稿不交付，逾時、錯輪、EOF 或 WebSocket Close 均不能替代。正常關閉交握在交付後獨立完成，不能拖住結果或再交付。 |
 
 驗收以固定版本分開記錄：`cargo test --locked --manifest-path app/src-tauri/Cargo.toml` 是產品回歸；`cargo test --locked --all-targets --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml` 是本機串流與定稿契約。兩者都不證明 Claude 後端有接通，也不等於原生欄位的實機驗收。服務核可後，才用固定非敏感音訊驗證授權、音訊上行、即時稿與同一輪定稿，再分開補做實機輸入。
@@ -69,7 +69,7 @@
 | 觸發鍵預設是按住 Space。 | 預設沿用聽字的錄音快捷鍵，觸發鍵要在「Claude 辨識偏好」選擇後才生效。聽字已有自己的錄音快捷鍵，且多數使用者用聽字的注音輸入法打字；預設攔截空白鍵會讓已安裝的使用者升級後，按住空白鍵（例如連續輸入空白）突然開始錄音。選了空白鍵之後的行為與 Claudio 相同。 |
 | 沒打出字時一律補一個空白。 | 只在按住空白鍵觸發、而且已經退格吃掉那個空白時才補回，並且只補回錄音開始的欄位；用其他觸發鍵時不打出多餘的空白。 |
 | 開錄前不檢查登入（雲端檢查被註解掉）就退格。 | 先確認 Claude 可以開始錄音再退格；不能開始時按鍵照常，空白不會被吃掉。 |
-| 錄音在連上服務前就放開，仍送出定稿要求。 | 沿用共用核心：連上前放開就取消這一輪，不交付文字。 |
+| 錄音在連上服務前就放開，仍送出定稿要求。 | Claude 已開始收音、握手仍進行時放開會立即歸還麥克風；尾包保留到同輪 Ready，送完後請求定稿。不曾開始收音的手勢不啟動傳輸，明確取消或逾時則不交付。 |
 | Windows 無對應。 | 打字用 `SendInput` 的 Unicode 按鍵，不經剪貼簿與輸入法；退格一次刪一個使用者看到的字。和 Claudio 一次送一批不同，Windows 每次只送一個字或一個退格，等欄位的內容變了（讀不到內容、讀一次超過 30 ms，或 250 ms 內沒有變化的欄位，這次更新剩下的字改成等程式的訊息佇列再加幾毫秒）才送下一個：實機在 Windows 11 記事本整批送出時，程式來不及收的字都變成最後一個字（「 hello wrld」變成十個 d）。表情符號等基本平面以外的字，兩個 UTF-16 單位一起送。另外，Windows 的輸入法在中文模式下仍會攔下這種按鍵（實機上微軟注音在 Edge 把「。」移到英文前面），所以打字期間先把該欄位的輸入法切成直接輸入，打完再切回原來的狀態，連中英模式一起還原（微軟注音重新打開時會回到中文模式）。macOS 的按鍵事件不經過輸入法，不需要這一步。表情符號與組合字元在各種欄位的退格行為需要實機驗收。 |
 
 Claudio README 宣告 MIT 是程式碼授權，不是服務授權。[Claude Code 語音文件](https://code.claude.com/docs/en/voice-dictation) 描述的是原生客戶端；[作者提交的 cookbook 建議](https://github.com/anthropics/claude-cookbooks/issues/653) 尚不是受支援的接入契約。維護者 2026-12-01 決定接受讀取 Claude Code 登入狀態在使用條件上的風險，維持非官方標示並預設關閉。
@@ -117,7 +117,7 @@ Claudio README 宣告 MIT 是程式碼授權，不是服務授權。[Claude Code
 | 連上前的 `ws` 錯誤是致命錯誤，所有致命錯誤都顯示鑰匙圖示（包括網路錯誤）。 | 握手失敗本輪不開始；只有 401／403 交給 `auth::refused()` 顯示重新登入訊息，其他失敗顯示一般錯誤。 | 刻意差異（維護者 2026-12-01 已決定）：網路錯誤不是登入問題 |
 | `shutdown` 控制或 stdin 結束：`ws.close()`。 | 取消時 I/O 執行緒在 10 ms 內送 Close 後釋放；完成後送 Close 並最多等對端 450 ms。呼叫端不會被網路卡住。 | 已移植，本機驗證取消在 1 秒內收到 Close |
 | Swift 另有 5.5 秒的後備期限。 | 產品既有的 10 秒停錄期限。 | 自行改變：沿用產品既有期限 |
-| Ready 前的音訊無上限暫存。 | Ready 前最多 1 秒、上行佇列最多 256 包（約 5 秒），滿了就結束這一輪。 | 自行改變：限制記憶體用量 |
+| Ready 前的音訊無上限暫存。 | Claude Ready 前最多 4 秒（128,000 bytes，普通 QA 預設 1 秒）、上行佇列最多 256 包（約 5 秒），滿了就結束這一輪。 | 自行改變：限制記憶體用量 |
 | 停錄計時從使用者放開按鍵起算。 | 從最後一包音訊送出、`CloseStream` 送出時起算，相差一次佇列清空的時間。 | 自行改變：確保尾包送完才開始計時 |
 
 連線與登入來源都已接上，但要使用者首次點 Claude 並確認使用 Claude Code 登入（預設關閉）才會發生；未開啟時 `registered()` 回傳 `None`，每一條入口都還是在開麥克風前停下。上表是本機兩端測試加上一次真實握手（2026-12-01：升級要求被接受、假權杖 401）；另有 Windows 固定非敏感音檔實測音訊上行、即時稿與同一輪定稿通過，見 [#98 驗收紀錄](https://github.com/skydreamer0/tingzi/issues/98#issuecomment-7317664679)；這不等同實體麥克風或產品跨 App 驗收。

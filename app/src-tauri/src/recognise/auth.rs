@@ -169,14 +169,14 @@ pub(super) struct ClaudeCode;
 /// `Ok(None)` means no file, so no sign-in on this computer, and `Err` a file that could not be read.
 fn from_host(
     token: Option<String>,
-    store: std::io::Result<Option<Vec<u8>>>,
+    store: impl FnOnce() -> std::io::Result<Option<Vec<u8>>>,
 ) -> Result<SignIn, AuthProblem> {
     let token = token.filter(|value| !value.trim().is_empty());
     if let Some(token) = token {
         let bearer = Bearer::new(token).ok_or(AuthProblem::Malformed)?;
         return Ok(SignIn::new(bearer, None));
     }
-    let store = store.map_err(|_| AuthProblem::Unreadable)?.ok_or(AuthProblem::SignedOut)?;
+    let store = store().map_err(|_| AuthProblem::Unreadable)?.ok_or(AuthProblem::SignedOut)?;
     let raw = std::str::from_utf8(&store).map_err(|_| AuthProblem::Malformed)?;
     SignIn::from_oauth_json(raw)
 }
@@ -191,7 +191,7 @@ fn exported_token() -> Option<String> {
 
 impl Source for ClaudeCode {
     fn current(&self) -> Result<SignIn, AuthProblem> {
-        from_host(exported_token(), crate::sys::claude_code_login())
+        from_host(exported_token(), crate::sys::claude_code_login)
     }
 }
 
@@ -311,11 +311,14 @@ mod tests {
 
     fn host(token: Option<&str>, store: std::io::Result<Option<&str>>) -> Result<String, AuthProblem> {
         let store = store.map(|bytes| bytes.map(str::as_bytes).map(<[u8]>::to_vec));
-        from_host(token.map(str::to_string), store).map(|sign_in| sign_in.bearer.expose().to_string())
+        from_host(token.map(str::to_string), || store).map(|sign_in| sign_in.bearer.expose().to_string())
     }
 
     #[test]
     fn an_exported_token_is_used_before_the_stored_sign_in() {
+        for (token, valid) in [("made-up-exported", true), ("two\nlines", false)] {
+            assert_eq!(from_host(Some(token.into()), || panic!("unexpected disk access")).is_ok(), valid);
+        }
         let stored = r#"{"claudeAiOauth":{"accessToken":"made-up-stored"}}"#;
         assert_eq!(host(Some("made-up-exported"), Ok(Some(stored))).as_deref(), Ok("made-up-exported"));
         // A blank export is no export; the stored sign-in is read instead.
@@ -333,7 +336,7 @@ mod tests {
         }
         let bytes = vec![0xff, 0xfe];
         assert_eq!(
-            from_host(None, Ok(Some(bytes))).unwrap_err(),
+            from_host(None, || Ok(Some(bytes))).unwrap_err(),
             AuthProblem::Malformed
         );
     }

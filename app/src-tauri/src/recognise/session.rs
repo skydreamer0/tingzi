@@ -10,9 +10,7 @@ use std::num::NonZeroU64;
 
 const MAX_TEXT: usize = 64 * 1024;
 const MAX_SEGMENTS: usize = 1024;
-const MAX_PCM_CHUNK: usize = 2 * 16_000 * 2;
-// One second of canonical PCM. Losing the onset must not silently deliver a truncated result.
-const MAX_PREROLL: usize = 16_000 * 2;
+pub(super) const MAX_PCM_CHUNK: usize = 2 * 16_000 * 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {
@@ -99,11 +97,12 @@ pub(super) struct Gate {
     final_text: Option<String>,
     committed_segments: usize,
     committed_bytes: usize,
+    preroll_limit: usize,
     preroll: Vec<u8>,
 }
 
 impl Gate {
-    pub(super) fn start(run: NonZeroU64, language: &str) -> Option<Self> {
+    pub(super) fn start(run: NonZeroU64, language: &str, preroll_seconds: u8) -> Option<Self> {
         // A shape check, not a claim that the chosen service supports a locale.
         let mut parts = language.split('-');
         let primary = parts.next()?;
@@ -122,6 +121,7 @@ impl Gate {
             final_text: None,
             committed_segments: 0,
             committed_bytes: 0,
+            preroll_limit: usize::from(preroll_seconds) * 16_000 * 2,
             preroll: Vec::new(),
         })
     }
@@ -139,7 +139,7 @@ impl Gate {
         if run != self.run || self.phase != Phase::Connecting {
             return Ok(false);
         }
-        if pcm.as_bytes().len() > MAX_PREROLL - self.preroll.len() {
+        if pcm.as_bytes().len() > self.preroll_limit - self.preroll.len() {
             self.close();
             return Err(Failure::Transport);
         }
@@ -280,7 +280,22 @@ mod tests {
     }
 
     fn gate() -> Gate {
-        Gate::start(id(1), "zh-TW").unwrap()
+        Gate::start(id(1), "zh-TW", 1).unwrap()
+    }
+
+    #[test]
+    fn full_preroll_fails_closed_without_dropping_the_first_sample() {
+        let mut gate = Gate::start(id(1), "en", 4).unwrap();
+        let second = [1; 32_000];
+        for _ in 0..4 {
+            assert_eq!(gate.buffer_connecting(id(1), &Pcm16Le::new(&second).unwrap()), Ok(true));
+        }
+        assert_eq!(
+            gate.buffer_connecting(id(1), &Pcm16Le::new(&[2, 0]).unwrap()),
+            Err(Failure::Transport)
+        );
+        assert!(gate.observed(id(1), Event::Ready).is_none());
+        assert!(gate.take_preroll(id(1)).is_none());
     }
 
     #[test]
@@ -392,7 +407,7 @@ mod tests {
 
     #[test]
     fn late_stop_or_cancel_cannot_touch_the_next_round() {
-        let mut next = Gate::start(id(2), "zh-TW").unwrap();
+        let mut next = Gate::start(id(2), "zh-TW", 1).unwrap();
         assert_eq!(next.finish(id(1)), None);
         assert!(!next.cancel(id(1)));
         assert_eq!(next.observed(id(2), Event::Ready), Some(Output::Ready));
@@ -428,7 +443,7 @@ mod tests {
             "中文",
             "en-longer-than-an-allowed-locale-here",
         ] {
-            assert!(Gate::start(id(1), lang).is_none());
+            assert!(Gate::start(id(1), lang, 1).is_none());
         }
         assert!(Pcm16Le::new(&[]).is_none());
         assert!(Pcm16Le::new(&[0]).is_none());
