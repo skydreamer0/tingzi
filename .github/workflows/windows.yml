@@ -34,6 +34,8 @@ jobs:
       - name: Build
         shell: cmd
         run: windows\build.cmd
+      - name: Verify disabled Claude entry points in the built app
+        run: python .github/check_claude_release.py .build/package/TingziFloat/TingziFloat.exe
       - name: Package the release ZIP
         run: python windows/package_release.py .build/package .build/release/Tingzi-windows-x64.zip --cargo-metadata .build/cargo-metadata.json
       - name: Make sure Inno Setup is available

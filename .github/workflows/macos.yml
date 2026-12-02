@@ -23,6 +23,8 @@ jobs:
         run: cargo test --locked --all-targets --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml
       - name: Build Tingzi.app and the disk image
         run: bash macos/build.sh
+      - name: Verify disabled Claude entry points in the built app
+        run: python3 .github/check_claude_release.py .build/macos/Tingzi.app/Contents/MacOS/Tingzi
       - name: Check the disk image
         run: bash macos/check_dmg.sh .build/macos/Tingzi-*-macos.dmg
       - uses: actions/upload-artifact@v4

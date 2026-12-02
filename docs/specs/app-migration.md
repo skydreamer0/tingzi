@@ -105,8 +105,8 @@ cargo build --release
 - 設定環境變數 `TINGZI_RECORD_KEY` 為一個字母（例如 `T`）再啟動開發版，它會改用該字母當錄音鍵，並使用另一組執行個體名稱，可以和已安裝的版本同時執行。
 - 程式執行中時，再執行一次並加上 `--show`、`--settings`、`--edit` 或 `--open-wav 音檔.wav`，要求會交給執行中的那一份。
 - `Tingzi.exe --transcribe 音檔.wav` 不開視窗，直接用 Codex 線上辨識；在音檔前加上 `--local` 改用本機辨識，`--api` 改用設定裡的自選線上服務，`--codex` 明確指定 Codex。
-- `Tingzi.exe --claudio-check login` 只讀這台電腦上 Claude Code 的登入，說出用的是哪一種來源、還能用多久，然後結束；不錄音、不連網，輸出也不寫權杖值與檔案路徑。`Tingzi.exe --claudio-check connect [en|zh-TW]`（不填預設 `zh-TW`）是惟一會連到 Claude 的檢查：用同一份登入開一條語音串流連線，看一眼對方是否接受並維持一下，再正常關閉，全程不錄音、不送音訊與專業詞彙，只會說握手成功、被拒（含 HTTP 狀態）或連不到。兩者結果分別存成 `claudio-check-login.txt`、`claudio-check-connect.txt`。
-- `Tingzi.exe --claudio-check typing [說明] [程式]` 不錄音也不連網（給了程式名稱，例如 `notepad.exe`，前景是別的程式時就不打字，供無人看管時使用）：倒數 5 秒讓你點進一個空白文字欄位，焦點不是文字欄位就不打字；是的話，用即時出字的程式碼打一串固定的暫定稿、分段與定稿（含中英相接、改中間的字、組合字與表情、整段退掉、定稿加標點），每一步讀回欄位內容比對，只記錄檢查自己打的部分。`Tingzi.exe --claudio-check keys [space|right_option|right_command|caps_lock|f13|f14|f15] [hold|toggle] [秒數]` 安裝觸發鍵的鍵盤掛鉤，列出每次按下、放開與觸發鍵的決定（開始錄音、照常送出、結束），按住空白鍵開始時會退掉打出的空格、結束時補回。執行檔是安裝資料夾裡的 `TingziFloat.exe`。兩者的結果都存在 `%LOCALAPPDATA%\\Tingzi` 的 `claudio-check-typing.txt`、`claudio-check-keys.txt`；在 PowerShell 用 `& .\Tingzi.exe --claudio-check typing | Out-Host` 執行可以同時看到輸出。
+- 正式候選的 `--claudio-check login`、`connect`、`keys` 一律以代碼 2 拒絕，不讀取登入、不開連線、也不裝 Claude 觸發鍵掛鉤。授權未確認，不開放正式接入。
+- `Tingzi.exe --claudio-check typing [說明] [程式]` 是保留的本機隔離文字欄位測試，不錄音、不連網。只在明確要驗收時，讓指定的空白測試欄位成為前景；不要在日用檔案或聊天欄位執行。
 
 ## 已知限制
 

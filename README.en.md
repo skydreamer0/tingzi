@@ -8,9 +8,7 @@
 
 The recording overlay defaults to compact mode, with optional live captions in Settings → Voice, with a preview. It hides when idle; uninserted text can still be copied. After text is inserted, it hides in about one second. The microphone test only shows the local input level; it does not transcribe or upload audio.
 
-Claude only writes to a verified text control and selection. In browsers or on macOS where a field cannot be verified, copy the result from the overlay instead.
 
-Claude history is off by default. To save confirmed final text only to the shared 50-item history, select Claude and enable both history switches in Privacy. Live drafts and audio are not saved there, and these entries are not used for learning.
 
 **Speak it, then fix the wrong characters with Zhuyin.**
 
@@ -111,19 +109,19 @@ The full key table and settings reference are in the [Windows manual](windows/RE
 
 ## Recognition and privacy
 
-Choose a recognition method on the 語音 (Voice) settings page. Select an engine icon; the current label shows the saved choice. Select Claude and confirm the first time you use it. Where your audio goes depends on the method:
+Choose a recognition method on the 語音 (Voice) settings page. The active label shows the selected method. Where your audio goes depends on the method:
 
 | Method | Where the audio goes | What you need |
 | --- | --- | --- |
 | Local Whisper | Stays on your computer | Download a model and whisper.cpp from the settings page with one click; the source, size and license are listed before downloading, and models you no longer need can be deleted; you do not need to install the Visual C++ runtime separately. With an NVIDIA GPU you can also download an acceleration package |
 | Your own online service | The OpenAI-compatible transcription service you enter (for example OpenAI or Groq), along with your custom words | Your own API key, billed by that service. If the URL is `localhost`, the audio stays on your computer |
-| Claude shortcut dictation (unofficial) | Claude. Until the switch is on, Tingzi does not record or send audio for Claude | Sign in to Claude Code on this computer, then choose Claude in Voice settings and confirm the first time |
+| Claude (unavailable in this candidate) | Tingzi does not read Claude sign-in or send it audio | Use remains disabled pending applicable service authorization |
 | Codex online recognition (unofficial) | ChatGPT | A working Codex sign-in on this computer |
 
 > [!WARNING]
 > Codex online recognition uses [codex-asr](https://crates.io/crates/codex-asr), an unofficial third-party component that reuses the ChatGPT sign-in of Codex on this computer to transcribe your audio. It is not provided or supported by OpenAI and may stop working at any time if OpenAI changes the service. If you need it to work reliably, use local Whisper or your own online service instead.
 >
-> Claude recognition uses the voice endpoint inside Claude Code. It is likewise not provided or supported by Anthropic, and may stop working whenever Claude Code updates. Tingzi only reads the Claude Code sign-in on this computer: it never changes, renews or copies it, and never writes it into settings, logs or problem reports.
+> The Claude streaming implementation is retained but its service connection is disabled in this candidate. Previously saved preferences do not open a connection.
 
 With AI refinement on, Tingzi sends the recognized **text** (not the audio), with your custom words and any notes you wrote. With it off, nothing is sent. API keys are stored in Windows Credential Manager, not in the settings file. History, learned words and local learning data stay on your computer and can be cleared on the 隱私 (Privacy) page.
 
