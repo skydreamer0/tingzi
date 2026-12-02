@@ -48,30 +48,36 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
     unsigned long long compositionGeneration=0;
     DWORD activationFlags=0;
     DWORD learningStatus=0;
-    Dictionary& dictionary() {
-        static Dictionary data;
-        static const bool loaded=data.load(folder(module));
-        static const bool extended=(data.loadPairs(folder(module)+L"pairs.txt"),true);
-        static const bool user=(refreshUserWords(data,Learning().learnedWords()),true);
-        (void)user;(void)extended;(void)loaded;return data;
+    static const Dictionary& dictionary() {
+        static const Dictionary data=[] {
+            Dictionary bundled;
+            auto dir=folder(module);
+            bundled.load(dir);
+            bundled.loadPairs(dir+L"pairs.txt");
+            return bundled;
+        }();
+        return data;
     }
-    // Words added in the settings page, kept with Shift+Enter or Ctrl and a digit, or learned from
-    // picks reach programs that are already open: each new composition checks whether they changed.
-    static void refreshUserWords(Dictionary& data,const std::vector<NewWord>& learned){
-        struct Seen {
-            std::filesystem::file_time_type phrases,templates; std::vector<std::pair<Text,Text>> learned;
-            bool operator==(const Seen& o) const {return phrases==o.phrases && templates==o.templates && learned==o.learned;}
-        };
-        static std::optional<Seen> last;
+    // A service belongs to one TSF apartment. Never mutate the bundled, process-wide dictionary.
+    struct Seen {
+        std::filesystem::file_time_type phrases,templates; std::vector<std::pair<Text,Text>> learned;
+        bool operator==(const Seen& o) const {return phrases==o.phrases && templates==o.templates && learned==o.learned;}
+    };
+    std::optional<Seen> last;
+    std::shared_ptr<const Dictionary::UserPhrases> userWords;
+    // Refresh at composition boundaries; retained Input copies keep a stable view.
+    void refreshUserWords(Input& state,const std::vector<NewWord>& learned){
         auto stamp=[](const Text& file){std::error_code error;auto at=std::filesystem::last_write_time(std::filesystem::path(file),error);return error?std::filesystem::file_time_type{}:at;};
         Seen now{stamp(userPhraseFile()),stamp(userTemplateFile()),{}};
         for(const auto& word:learned)now.learned.push_back({word.reading,word.text});
-        if(last && *last==now)return;
-        last=std::move(now);
-        auto words=Dictionary::readUser(userPhraseFile());
-        for(auto& word:Dictionary::readTemplates(userTemplateFile()))words.push_back(std::move(word));
-        for(const auto& word:learned)words.push_back({word.reading,word.text,userPhraseScore});
-        data.setUserWords(words);
+        if(!last || !(*last==now)){
+            auto words=Dictionary::readUser(userPhraseFile());
+            for(auto& word:Dictionary::readTemplates(userTemplateFile()))words.push_back(std::move(word));
+            for(const auto& word:learned)words.push_back({word.reading,word.text,userPhraseScore});
+            userWords=dictionary().withUserWords(words);
+            last=std::move(now);
+        }
+        state.setUserWords(userWords);
     }
     std::unique_ptr<Input> input;
     // A standalone symbol list is selectable without any text in the composition.
@@ -330,6 +336,7 @@ public:
             if(SUCCEEDED(hr))hr=source->AdviseSink(IID_ITfThreadMgrEventSink,static_cast<ITfThreadMgrEventSink*>(this),&focusCookie);
             if(FAILED(hr)){keys->UnadviseKeyEventSink(id);note(L"無法接收焦點變化 "+hex(hr));return hr;}
             thread=mgr;client=id;input=std::make_unique<Input>(data);
+            refreshUserWords(*input,Learning().learnedWords());
             Text mode;
             if(flags&TF_TMAE_SECUREMODE)mode+=L"，安全模式";
             if(flags&TF_TMAE_CONSOLE)mode+=L"，主控台";
@@ -474,7 +481,7 @@ public:
         else if(!input->active() && !wasMenuOnly && !opensMenuOnly){
             Learning store;
             bool enabled=store.enabled();learningStatus=enabled?3:2;
-            refreshUserWords(dictionary(),store.learnedWords());
+            refreshUserWords(next,store.learnedWords());
             next.setPreferences(enabled?std::make_shared<const Preferences>(store.ranks()):nullptr);
             next.setFavorites(enabled?std::make_shared<const Favorites>(store.favorites()):nullptr);
             next.setSentences(enabled?std::make_shared<const std::vector<Sentence>>(store.sentences()):nullptr);

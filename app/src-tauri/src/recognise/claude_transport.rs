@@ -20,7 +20,7 @@ use super::{
     claude_wire::{
         CloudRound, Control, DecodeError, Frame, HistoricalStop, Message as Wire, StopReason,
     },
-    session::{Event, Failure},
+    session::{Event, Failure, RecoveredDraft, RecoveryReason, MAX_SEGMENTS, MAX_TEXT},
 };
 use std::{
     collections::VecDeque,
@@ -54,7 +54,10 @@ const KEYTERMS_LIMIT: usize = 1024;
 pub(super) const MAX_KEYTERMS: usize = 50;
 
 // Bounds of this port, not of the original helper (Node's queue is unbounded).
-const MAX_WIRE: usize = 128 * 1024;
+// A segment can own one queued mutable preview plus its immutable event. Add
+// Ready, a remaining interim and two reserved slots for Final+Completed or recovery/error.
+// The same session budgets are enforced *before* any report enters this channel.
+const DOWNLINK_REPORTS: usize = 2 * MAX_SEGMENTS + 4;
 /// About five seconds of 20 ms packets. A stalled uplink fails instead of growing memory.
 const UPLINK_PACKETS: usize = 256;
 /// How often the I/O thread looks at the uplink, timers and cancellation while reading.
@@ -300,8 +303,8 @@ pub(super) fn dial(
     };
 
     let config = WebSocketConfig::default()
-        .max_frame_size(Some(MAX_WIRE))
-        .max_message_size(Some(MAX_WIRE));
+        .max_frame_size(Some(super::claude_wire::MAX_FRAME))
+        .max_message_size(Some(super::claude_wire::MAX_FRAME));
     let mut attempt = tungstenite::client::client_with_config(request, stream, Some(config));
     let mut socket = loop {
         match attempt {
@@ -382,8 +385,11 @@ pub(crate) fn latest_notice(run: NonZeroU64) -> Option<(u64, ServiceNotice)> {
 }
 
 /// What the I/O thread reports. `PeerEnded` is the helper exiting while the user still
-/// records: the round ends normally with this whole-round text once capture is stopped.
+/// records: wait for capture to stop, then present a draft, never a confirmed final.
 enum Out {
+    /// Only this provisional tail is replaceable. A following segment/terminal
+    /// detaches this slot, so a newer tail never jumps across that boundary.
+    Interim(Arc<Mutex<Option<String>>>),
     Event(Event),
     PeerEnded(String),
 }
@@ -403,13 +409,22 @@ pub(crate) fn take_peer_ended(run: NonZeroU64) -> bool {
     false
 }
 
+/// A handshake probe reports only what this round's I/O worker observed. It never
+/// reads payloads into a report or touches the recording thread's peer-ended slot.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Observation {
+    PeerEnded,
+    WorkerFailed,
+    NoTerminalObserved,
+}
+
 /// The owner side of one connection: what the Swift parent held of its helper process.
 pub(super) struct ClaudeStream {
     run: NonZeroU64,
     uplink: SyncSender<Uplink>,
     events: Receiver<Out>,
     queue: VecDeque<Event>,
-    /// Whole-round text once the service closed during recording.
+    /// Last available text on mid-recording EOF (not a service-confirmed final).
     peer_ended: Option<String>,
     shared: Arc<Shared>,
     ended: bool,
@@ -419,7 +434,7 @@ pub(super) struct ClaudeStream {
 impl ClaudeStream {
     fn spawn(run: NonZeroU64, socket: WebSocket<Stream>) -> io::Result<Self> {
         let (uplink, audio) = mpsc::sync_channel(UPLINK_PACKETS);
-        let (emit, events) = mpsc::channel();
+        let (emit, events) = mpsc::sync_channel(DOWNLINK_REPORTS);
         let shared = Arc::new(Shared {
             state: AtomicU8::new(LIVE),
             notice: Mutex::new(None),
@@ -432,7 +447,8 @@ impl ClaudeStream {
             shared: shared.clone(),
             round: CloudRound::default(),
             epoch: Instant::now(),
-            segments: Vec::new(),
+            committed: String::new(),
+            pending_interim: None,
             end_sent: false,
         };
         std::thread::Builder::new()
@@ -450,6 +466,21 @@ impl ClaudeStream {
         })
     }
 
+    pub(super) fn observe_handshake(&mut self, window: Duration) -> Observation {
+        let end = Instant::now() + window;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            match self.events.recv_timeout(left) {
+                Ok(Out::PeerEnded(_)) => return Observation::PeerEnded,
+                Ok(Out::Event(Event::Error(_))) | Err(RecvTimeoutError::Disconnected) => {
+                    return Observation::WorkerFailed;
+                }
+                Ok(Out::Event(_) | Out::Interim(_)) => {}
+                Err(RecvTimeoutError::Timeout) => break,
+            }
+        }
+        Observation::NoTerminalObserved
+    }
+
     /// The most recent non-fatal service error of this round, if any.
     pub(crate) fn notice(&self) -> Option<ServiceNotice> {
         self.shared.notice.lock().ok()?.clone()
@@ -461,9 +492,25 @@ impl ClaudeStream {
 
     fn accept(&mut self, out: Out) {
         match out {
+            Out::Interim(slot) => {
+                if let Some(text) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    self.queue.push_back(Event::Interim(text));
+                }
+            }
             Out::Event(event) => self.queue.push_back(event),
-            Out::PeerEnded(text) => self.peer_ended = Some(text),
+            Out::PeerEnded(text) if self.ended => self.queue_closed_draft(text),
+            Out::PeerEnded(text) => {
+                self.peer_ended = Some(text);
+                // Only the owner that actually received this recovery asks capture to stop.
+                if let Ok(mut slot) = PEER_ENDED.lock() {
+                    *slot = Some(self.run);
+                }
+            }
         }
+    }
+
+    fn queue_closed_draft(&mut self, text: String) {
+        self.queue.push_back(recovery_event(RecoveryReason::PeerClosed, text));
     }
 
     /// Move everything the I/O thread already reported into the local queue.
@@ -491,7 +538,7 @@ impl Transport for ClaudeStream {
     fn poll(&mut self) -> Result<Poll<Option<(NonZeroU64, Event)>>, Failure> {
         loop {
             if let Some(event) = self.queue.pop_front() {
-                if matches!(event, Event::Completed) {
+                if matches!(event, Event::Completed | Event::Recovered(_)) {
                     self.finished = true;
                 }
                 return Ok(Poll::Ready(Some((self.run, event))));
@@ -548,21 +595,22 @@ impl Transport for ClaudeStream {
     }
 
     fn end_audio(&mut self) -> Result<(), Failure> {
-        if std::mem::replace(&mut self.ended, true) {
+        if self.ended {
             return Ok(());
         }
         if self.peer_ended.is_none() {
             // Blocking is bounded: the I/O thread drains at least one packet per tick or exits.
             if self.uplink.send(Uplink::EndAudio).is_ok() {
+                self.ended = true;
                 return Ok(());
             }
             self.drain();
         }
-        // The service already closed during recording: finish as Claudio's `closed` does.
+        // The socket may close between the user's Stop and the helper receiving EndAudio.
+        // Either way, EOF preserves the text without granting a confirmed result.
         let text = self.peer_ended.take().ok_or(Failure::Transport)?;
-        self.peer_ended = Some(String::new());
-        self.queue.push_back(Event::Final(text));
-        self.queue.push_back(Event::Completed);
+        self.ended = true;
+        self.queue_closed_draft(text);
         Ok(())
     }
 
@@ -596,12 +644,13 @@ struct Helper {
     run: NonZeroU64,
     socket: WebSocket<Stream>,
     audio: Receiver<Uplink>,
-    emit: mpsc::Sender<Out>,
+    emit: SyncSender<Out>,
     shared: Arc<Shared>,
     round: CloudRound,
     epoch: Instant,
     /// The original Swift `accumulatedFinal`, kept here so the whole-round text can be built.
-    segments: Vec<String>,
+    committed: String,
+    pending_interim: Option<Arc<Mutex<Option<String>>>>,
     end_sent: bool,
 }
 
@@ -611,19 +660,36 @@ enum Next {
 }
 
 impl Helper {
-    fn out(&self, event: Event) -> Result<(), ()> {
-        self.emit.send(Out::Event(event)).map_err(|_| ())
+    fn out(&mut self, event: Event) -> Result<(), ()> {
+        let out = if let Event::Interim(text) = event {
+            if let Some(last) = &self.pending_interim {
+                let mut pending = last.lock().unwrap_or_else(|e| e.into_inner());
+                if pending.is_some() {
+                    *pending = Some(text);
+                    return Ok(());
+                }
+            }
+            let slot = Arc::new(Mutex::new(Some(text)));
+            self.pending_interim = Some(slot.clone());
+            Out::Interim(slot)
+        } else {
+            self.pending_interim = None;
+            Out::Event(event)
+        };
+        // Never wait for the UI on the socket owner. For a valid round (see
+        // read's byte/count limits) even a completely paused consumer fits.
+        self.emit.try_send(out).map_err(|_| ())
     }
 
     fn now(&self) -> Duration {
         self.epoch.elapsed()
     }
 
-    fn send(&mut self, message: Message) -> Result<(), ()> {
-        self.socket.send(message).map_err(|_| ())
+    fn send(&mut self, message: Message) -> Result<(), WsError> {
+        self.socket.send(message)
     }
 
-    fn control(&mut self, control: Control) -> Result<(), ()> {
+    fn control(&mut self, control: Control) -> Result<(), WsError> {
         self.send(Message::text(control.text()))
     }
 
@@ -652,13 +718,13 @@ impl Helper {
     }
 
     fn tick(&mut self) -> Next {
-        if let Err(()) = self.drain_uplink() {
-            return self.fail();
+        if let Err(err) = self.drain_uplink() {
+            return self.wire_error(err);
         }
         let now = self.now();
         if let Some(keep_alive) = self.round.keep_alive(now) {
-            if self.control(keep_alive).is_err() {
-                return self.fail();
+            if let Err(err) = self.control(keep_alive) {
+                return self.wire_error(err);
             }
         }
         if let Some(stop) = self.round.deadline(now) {
@@ -668,7 +734,7 @@ impl Helper {
     }
 
     /// stdin `0x01` audio frames and the `finalize` control, in arrival order.
-    fn drain_uplink(&mut self) -> Result<(), ()> {
+    fn drain_uplink(&mut self) -> Result<(), WsError> {
         loop {
             match self.audio.try_recv() {
                 Ok(Uplink::Audio(pcm)) => {
@@ -699,7 +765,7 @@ impl Helper {
             Ok(message) => message,
             Err(WsError::Io(err)) if timed_out(&err) => return Next::Continue,
             // ws.on('close') and ws.on('error') after open: the peer is gone.
-            Err(_) => return self.peer_closed(),
+            Err(err) => return self.wire_error(err),
         };
         let bytes = match message {
             Message::Text(text) => text.as_bytes().to_vec(),
@@ -711,7 +777,7 @@ impl Helper {
                 return match self.socket.flush() {
                     Ok(()) => Next::Continue,
                     Err(WsError::Io(err)) if timed_out(&err) => Next::Continue,
-                    Err(_) => self.peer_closed(),
+                    Err(err) => self.wire_error(err),
                 };
             }
         };
@@ -733,8 +799,22 @@ impl Helper {
         }
         let (preview, stop) = self.round.received(&frame);
         if let Some(event) = preview {
-            if let Event::Segment { text, .. } = &event {
-                self.segments.push(text.clone());
+            match &event {
+                Event::Interim(text) if text.len() > MAX_TEXT - self.committed.len() => {
+                    return self.fail_with(Failure::Protocol);
+                }
+                Event::Segment { sequence, text } => {
+                    if *sequence > MAX_SEGMENTS || text.trim().is_empty()
+                        || text.len() > MAX_TEXT - self.committed.len()
+                    {
+                        return self.fail_with(Failure::Protocol);
+                    }
+                    crate::live_diff::append_joined(&mut self.committed, text);
+                    if self.committed.len() > MAX_TEXT {
+                        return self.fail_with(Failure::Protocol);
+                    }
+                }
+                _ => {}
             }
             if self.out(event).is_err() {
                 self.abort();
@@ -781,46 +861,60 @@ impl Drop for Helper {
     }
 }
 
+fn recovery_event(reason: RecoveryReason, text: String) -> Event {
+    if text.trim().is_empty() {
+        return Event::Error(Failure::MissingFinal);
+    }
+    Event::Recovered(RecoveredDraft { reason, text })
+}
+
 impl Helper {
-    /// `onResolve` of the original finalize: promote any pending interim to a final segment,
-    /// then `{"type":"finalized"}`. A close while still recording is the helper exiting early.
+    /// After CloseStream, only a service endpoint confirms this round. Claudio also
+    /// preserves an unfinished tail on timeout/EOF: keep that text, not its authority.
     fn stopped(&mut self, stop: HistoricalStop) -> Next {
-        let HistoricalStop {
-            reason,
-            unconfirmed_tail,
-        } = stop;
+        let HistoricalStop { reason, unconfirmed_tail } = stop;
+        let mut text = std::mem::take(&mut self.committed);
         if !unconfirmed_tail.trim().is_empty() {
-            self.segments.push(unconfirmed_tail.clone());
-            let _ = self.out(Event::Segment {
-                sequence: self.segments.len(),
-                text: unconfirmed_tail,
-            });
-        }
-        let text = self
-            .segments
-            .iter()
-            .fold(String::new(), |whole, next| join(&whole, next));
-        if !self.end_sent {
-            // The helper's `close` handler: promote, report `closed`, and Swift ends the
-            // round normally. The owner stops capture and then receives this text.
-            debug_assert_eq!(reason, StopReason::PeerClosed);
-            if let Ok(mut slot) = PEER_ENDED.lock() {
-                *slot = Some(self.run);
+            crate::live_diff::append_joined(&mut text, &unconfirmed_tail);
+            if text.len() > MAX_TEXT {
+                return self.fail_with(Failure::Protocol);
             }
-            let _ = self.emit.send(Out::PeerEnded(text));
+        }
+        if !self.end_sent {
+            debug_assert_eq!(reason, StopReason::Recovery(RecoveryReason::PeerClosed));
+            let _ = self.emit.try_send(Out::PeerEnded(text));
             return Next::Exit;
         }
-        let _ = self.out(Event::Final(text));
-        let _ = self.out(Event::Completed);
-        if reason == StopReason::PeerClosed {
-            return Next::Exit;
+        match reason {
+            StopReason::Endpoint => {
+                let _ = self.out(Event::Final(text));
+                let _ = self.out(Event::Completed);
+            }
+            StopReason::Recovery(reason) => {
+                let _ = self.out(recovery_event(reason, text));
+                if reason == RecoveryReason::PeerClosed {
+                    return Next::Exit;
+                }
+            }
         }
         // Wait for the owner's completion (normal close) or cancellation; keep answering pings.
         Next::Continue
     }
 
-    fn fail(&mut self) -> Next {
-        self.fail_with(Failure::Transport)
+    /// A post-Ready socket loss means the same thing on read, audio write,
+    /// CloseStream write or heartbeat. A malformed frame is not an ordinary EOF.
+    fn wire_error(&mut self, error: WsError) -> Next {
+        if self.shared.state.load(SeqCst) == ABORTED {
+            self.abort();
+            return Next::Exit;
+        }
+        match error {
+            WsError::Io(_) | WsError::ConnectionClosed
+            | WsError::Protocol(tungstenite::error::ProtocolError::ResetWithoutClosingHandshake) => {
+                self.peer_closed()
+            }
+            _ => self.fail_with(Failure::Protocol),
+        }
     }
 
     fn fail_with(&mut self, why: Failure) -> Next {
@@ -861,12 +955,6 @@ impl Helper {
         }
         let _ = self.socket.get_ref().tcp().shutdown(Shutdown::Both);
     }
-}
-
-/// Claudio's `accumulatedFinal += " " + text`. The desktop's live-diff module owns this rule;
-/// the transport uses the same one so the delivered whole-round text matches what was typed.
-fn join(committed: &str, next: &str) -> String {
-    crate::live_diff::join(committed, next)
 }
 
 #[cfg(test)]

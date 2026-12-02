@@ -600,13 +600,13 @@ pub fn learning_data(app: AppHandle, action: String) -> Option<bool> {
 }
 
 #[tauri::command(async)]
-pub fn words_load(templates: bool) -> Vec<Entry> {
-    words::load(&words::own_file(templates), templates)
+pub fn words_load(templates: bool) -> Option<Vec<Entry>> {
+    words::editable(&words::own_file(templates), templates).ok()
 }
 
 #[tauri::command(async)]
 pub fn words_save(templates: bool, entries: Vec<Entry>) -> bool {
-    words::save(&words::own_file(templates), &entries, templates).is_ok()
+    words::save_editable(&words::own_file(templates), &entries, templates).is_ok()
 }
 
 /// The readings of each character in `word`, most common first. None when the word list is missing;

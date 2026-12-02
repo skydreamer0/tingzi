@@ -4,7 +4,7 @@ use crate::deliver::ConfirmedWrite::{self, Inserted, Refused, Unknown};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClassNameW, GetWindowLongW, GetWindowThreadProcessId, IsWindowUnicode,
-    SendMessageTimeoutW, GA_ROOT, GWL_STYLE, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT, WM_GETTEXTLENGTH,
+    SendMessageTimeoutW, GA_ROOT, GWL_STYLE, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT, WM_GETTEXT, WM_GETTEXTLENGTH,
 };
 
 const EM_GETSEL: u32 = 0x00B0;
@@ -159,4 +159,96 @@ pub(super) fn write_with_boundaries(
                 && after.style == before.style
         });
     Some(if confirmed { Inserted } else { Unknown })
+}
+
+/// One external Unicode Edit, captured at the recording gesture. An existing selection is
+/// never touched by a draft. Only a field that started empty can own an entire mutable draft.
+pub struct LiveField {
+    spot: Spot,
+    thread: u32,
+    initial: Layout,
+}
+
+impl LiveField {
+    pub fn capture(spot: Spot) -> Option<Self> {
+        if spot != super::spot() { return None; }
+        Self::capture_native(spot)
+    }
+
+    // Also used by the disposable cross-process test with a fixed, owned target.
+    pub(super) fn capture_native(spot: Spot) -> Option<Self> {
+        if spot.ours() { return None; }
+        let control = text_box(&spot)?;
+        let mut name = [0u16; 16];
+        let len = unsafe { GetClassNameW(control, &mut name) } as usize;
+        if !String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("edit")
+            || !unsafe { IsWindowUnicode(control) }.as_bool() { return None; }
+        let thread = owning_thread(&spot, control)?;
+        let initial = layout(control)?;
+        // Win32 offsets alone cannot prove an interior UTF-16 boundary.
+        // A selected existing value may change to an equally long different one. Do not
+        // overwrite it or snapshot its contents; require an unchanged collapsed boundary.
+        if initial.start != initial.end || (initial.start != 0 && initial.start != initial.count) { return None; }
+        Some(Self { spot, thread, initial })
+    }
+
+    pub fn drafts(&self) -> bool { self.initial.count == 0 }
+
+    /// Never dispatch global keys, read pre-existing text, or fall through after a timeout.
+    pub fn apply(&self, old: &str, new: &str, valid: &dyn Fn() -> bool) -> ConfirmedWrite {
+        self.apply_native(old, new, &|| valid() && self.spot == super::spot())
+    }
+
+    pub(super) fn apply_native(&self, old: &str, new: &str, valid: &dyn Fn() -> bool) -> ConfirmedWrite {
+        let control = handle(self.spot.focus);
+        let valid = || valid() && owning_thread(&self.spot, control) == Some(self.thread)
+            && text_box(&self.spot) == Some(control);
+        if !valid() || new.contains(['\0', '\r', '\n']) { return Refused; }
+        if !self.drafts() {
+            return if old.is_empty() {
+                write_with_boundaries(&self.spot, new, &valid, |now| now == self.initial).unwrap_or(Refused)
+            } else { Refused };
+        }
+        let old_units = old.encode_utf16().count();
+        let new_units = new.encode_utf16().count();
+        if old_units > u16::MAX as usize || new_units > self.initial.limit.min(u16::MAX as usize) { return Refused; }
+        let before = Layout { count: old_units, start: old_units, end: old_units, ..self.initial };
+        let expected = |probe| layout(control) == Some(probe);
+        // Only compare bytes previously written by THIS recording. Never fetch an existing
+        // document; a mismatch/timeout discards the temporary buffer without exposing it.
+        let same_draft = || {
+            if old.is_empty() { return true; }
+            let mut buf = vec![0u16; old_units + 1];
+            let mut got = 0;
+            let ok = unsafe { SendMessageTimeoutW(control, WM_GETTEXT, WPARAM(buf.len()), LPARAM(buf.as_mut_ptr() as isize),
+                SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 100, Some(&mut got)) }.0 != 0;
+            ok && got == old_units && buf[..got].iter().copied().eq(old.encode_utf16())
+        };
+        if !expected(before) || !same_draft() || !valid() || !expected(before) { return Refused; }
+        if old == new { return Inserted; }
+        let edit = crate::live_diff::diff(old, new);
+        let suffix = edit.insert.encode_utf16().count();
+        let start = new_units - suffix;
+        // Select only the suffix this recording owns, addressing the control by handle.
+        // No keyboard Backspace, Escape, clipboard, refocus or automatic retry.
+        if start != old_units {
+            if !valid() || !expected(before) { return Refused; }
+            let selected = unsafe { SendMessageTimeoutW(control, 0x00B1 /* EM_SETSEL */, WPARAM(start), LPARAM(old_units as isize),
+                SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 100, None) }.0 != 0;
+            if !selected { return Unknown; }
+        }
+        let selected = Layout { start, ..before };
+        let ready = || valid() && expected(selected) && same_draft();
+        let outcome = write_with_boundaries(&self.spot, &edit.insert, &ready, |now| now == selected).unwrap_or(Refused);
+        // If validation failed AFTER selecting our range, release our own selection only if
+        // it is still exactly what we set. Never retry a write with an uncertain outcome.
+        if outcome == Refused && start != old_units && valid()
+            && owning_thread(&self.spot, control) == Some(self.thread)
+            && text_box(&self.spot) == Some(control) && expected(selected) && same_draft() && expected(selected) && valid()
+        {
+            unsafe { let _ = SendMessageTimeoutW(control, 0x00B1, WPARAM(old_units), LPARAM(old_units as isize),
+                SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 100, None); }
+        }
+        outcome
+    }
 }

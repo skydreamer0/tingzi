@@ -4,7 +4,9 @@
 use cpal_coreaudio as cpal;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::borrow::Cow;
+use std::io::{ErrorKind, Read};
 use std::ops::Range;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -556,7 +558,7 @@ fn encode_with_gain(samples: &[f32], rate: u32, origin: usize, range: Range<usiz
     let mut output = resample_span(&gained, rate, origin, range);
     // The anti-aliasing filter can overshoot its input peaks.
     if rate > TARGET_RATE && exceeds_peak_limit(&output) {
-        limit_peaks(&mut output);
+        limit_peaks(output.to_mut());
     }
     (wav(&output), (20.0 * gain.log10()).round() as i32)
 }
@@ -579,7 +581,7 @@ fn limit_peaks(samples: &mut [f32]) {
 }
 
 #[cfg(test)]
-fn resample(samples: &[f32], rate: u32) -> Vec<f32> {
+fn resample(samples: &[f32], rate: u32) -> Cow<'_, [f32]> {
     resample_span(samples, rate, 0, 0..samples.len())
 }
 
@@ -604,9 +606,68 @@ fn wav(samples: &[f32]) -> Vec<u8> {
     out
 }
 
+// Ten minutes at 48 kHz in stereo PCM16 fits both limits. The independent mono
+// budget also bounds the extra gain buffer when a low-width or high-rate file expands.
+const MAX_IMPORT_BYTES: usize = 128 * 1024 * 1024;
+const MAX_MONO_SAMPLES: usize = MAX_IMPORT_BYTES / size_of::<f32>();
+const IMPORT_SIZE: &str = "WAV 音檔超過 128 MiB，請分段匯入";
+const IMPORT_MONO: &str = "WAV 解碼後的音訊太大，請分段匯入";
+const IMPORT_DURATION: &str = "WAV 音檔超過 10 分鐘，請分段匯入";
+
+/// Both file entry points use the same budgets, before invoking any recogniser.
+pub fn import_wav(path: &Path, noise_suppression: bool) -> Result<Vec<u8>, String> {
+    let unreadable = |_| "無法讀取這個音檔".to_string();
+    // Check the path before open (e.g. a named pipe is not a WAV file) and
+    // use the opened regular file's length, not a potentially stale path stat.
+    if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+        return Err("請選擇一般 WAV 檔案".into());
+    }
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let meta = file.metadata().map_err(unreadable)?;
+    if !meta.is_file() {
+        return Err("請選擇一般 WAV 檔案".into());
+    }
+    let bytes = read_import(file, meta.len())?;
+    normalise(&bytes, noise_suppression)
+}
+
+fn read_import(mut reader: impl Read, reported_len: u64) -> Result<Vec<u8>, String> {
+    let len = usize::try_from(reported_len).ok().filter(|&n| n <= MAX_IMPORT_BYTES)
+        .ok_or(IMPORT_SIZE)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).map_err(|_| "讀取音檔時記憶體不足")?;
+    bytes.resize(len, 0);
+    // Read at most len + one probe byte, even if the file grows. Do not
+    // silently transcribe a prefix or reserve another buffer to detect EOF.
+    let changed = "讀取時音檔不完整或已變動，請重新選取";
+    reader.read_exact(&mut bytes).map_err(|_| changed)?;
+    match reader.read_exact(&mut [0]) {
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(bytes),
+        Ok(()) => Err(changed.into()),
+        Err(_) => Err("無法讀取這個音檔".into()),
+    }
+}
+
+/// Check the actual input frames and the worst-case resampled output *before* allocating mono,
+/// gain, denoise or PCM output. Budget full input, never just its trimmed speech span.
+fn import_frame_budget(frames: usize, rate: u32) -> Result<(), &'static str> {
+    if frames > MAX_MONO_SAMPLES {
+        return Err(IMPORT_MONO);
+    }
+    let source = frames as u64;
+    let duration_limit = u64::from(rate) * LONGEST_SECONDS as u64;
+    if source > duration_limit {
+        return Err(IMPORT_DURATION);
+    }
+    // With a nonzero rate and this duration bound, resample produces at most
+    // LONGEST_SECONDS * TARGET_RATE samples (19,200,044 bytes as PCM16 WAV).
+    Ok(())
+}
+
 /// Turns any PCM or float WAV file into the 16 kHz mono form the recognisers expect.
 pub fn normalise(file: &[u8], noise_suppression: bool) -> Result<Vec<u8>, String> {
     let unreadable = || "無法讀取這個 WAV 音檔".to_string();
+    if file.len() > MAX_IMPORT_BYTES { return Err(IMPORT_SIZE.into()); }
     if file.len() < 12 || &file[0..4] != b"RIFF" || &file[8..12] != b"WAVE" {
         return Err(unreadable());
     }
@@ -614,18 +675,20 @@ pub fn normalise(file: &[u8], noise_suppression: bool) -> Result<Vec<u8>, String
     let mut at = 12;
     while at + 8 <= file.len() {
         let size = u32::from_le_bytes(file[at + 4..at + 8].try_into().unwrap()) as usize;
-        let body = &file[at + 8..(at + 8 + size).min(file.len())];
+        let start = at + 8;
+        let end = start.checked_add(size).filter(|&end| end <= file.len()).ok_or_else(unreadable)?;
+        let body = &file[start..end];
         match &file[at..at + 4] {
             b"fmt " if body.len() >= 16 => format = Some(body),
             b"data" => data = Some(body),
             _ => {}
         }
-        at += 8 + size + (size & 1);
+        at = end + (size & 1);
     }
     let (format, data) = (format.ok_or_else(unreadable)?, data.ok_or_else(unreadable)?);
     let word = |at: usize| u16::from_le_bytes([format[at], format[at + 1]]);
     let mut kind = word(0);
-    let channels = usize::from(word(2).max(1));
+    let channels = usize::from(word(2));
     let rate = u32::from_le_bytes(format[4..8].try_into().unwrap());
     let bits = word(14);
     if kind == 0xFFFE && format.len() >= 26 {
@@ -642,11 +705,14 @@ pub fn normalise(file: &[u8], noise_suppression: bool) -> Result<Vec<u8>, String
             _ => return None,
         })
     };
-    if rate == 0 || width == 0 || sample(&[0; 4]).is_none() {
+    if channels == 0 || rate == 0 || width == 0 || sample(&[0; 4]).is_none() {
         return Err("不支援這個 WAV 的格式，請轉成 PCM".into());
     }
+    let frame_bytes = width * channels; // Supported widths <= 4, channels is a u16.
+    if data.len() % frame_bytes != 0 { return Err(unreadable()); }
+    import_frame_budget(data.len() / frame_bytes, rate)?;
     let mono: Vec<f32> = data
-        .chunks_exact(width * channels)
+        .chunks_exact(frame_bytes)
         .map(|frame| frame.chunks_exact(width).filter_map(&sample).sum::<f32>() / channels as f32)
         .collect();
     if mono.is_empty() {
@@ -1131,6 +1197,48 @@ mod tests {
     }
 
     #[test]
+    fn wav_import_accepts_a_short_regular_file_without_changing_its_audio() {
+        use std::io::Write;
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("tingzi-r01-{}-{:?}.wav", std::process::id(), std::thread::current().id()));
+        let wav = wav(&vec![0.25; 4_000]);
+        std::fs::File::create_new(&path).unwrap().write_all(&wav).unwrap();
+        let actual = import_wav(&path, false);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(actual, normalise(&wav, false));
+        assert!(import_wav(&dir, false).is_err());
+    }
+
+    #[test]
+    fn wav_import_reads_only_observed_length_and_one_probe() {
+        use std::io::Cursor;
+        let data = b"abcdef";
+        let mut growing = Cursor::new(data);
+        assert_eq!(read_import(Cursor::new(data), 6).unwrap(), data);
+        assert!(read_import(Cursor::new(data), 7).is_err());
+        assert!(read_import(&mut growing, 2).is_err());
+        assert_eq!(growing.position(), 3); // never consumed the remainder
+        let mut empty = Cursor::new([]);
+        assert_eq!(read_import(&mut empty, MAX_IMPORT_BYTES as u64 + 1).unwrap_err(), IMPORT_SIZE);
+        assert_eq!(empty.position(), 0);
+    }
+
+    #[test]
+    fn wav_import_budgets_check_the_full_input_before_decoding() {
+        assert_eq!(import_frame_budget(48_000 * LONGEST_SECONDS, 48_000), Ok(()));
+        assert_eq!(import_frame_budget(48_000 * LONGEST_SECONDS + 1, 48_000), Err(IMPORT_DURATION));
+        assert_eq!(import_frame_budget(MAX_MONO_SAMPLES + 1, 96_000), Err(IMPORT_MONO));
+        // Small fixtures; no large allocation required to exercise the header checks.
+        let mut file = wav(&vec![0.25; 4_000]); // a quarter-second syllable stays valid
+        assert!(normalise(&file, false).is_ok());
+        file[24..28].copy_from_slice(&1u32.to_le_bytes());
+        file[28..32].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(normalise(&file, false).unwrap_err(), IMPORT_DURATION);
+        file.pop();
+        assert!(normalise(&file, false).is_err_and(|s| s.contains("無法讀取")));
+    }
+
+    #[test]
     fn other_wav_formats_become_16k_mono() {
         // One second of 8 kHz stereo 16-bit silence.
         let frames = 8_000u32;
@@ -1196,7 +1304,12 @@ mod tests {
     #[test]
     fn resampling_at_the_target_rate_preserves_each_sample() {
         let input = [0.125, -0.75, 0.0, 0.25];
-        assert_eq!(resample(&input, 16_000), input);
+        let full = resample(&input, 16_000);
+        assert!(matches!(full, Cow::Borrowed(_)));
+        assert_eq!(full.as_ref(), &input);
+        let offset_span = resample_span(&input, 16_000, 100, 101..103);
+        assert!(matches!(offset_span, Cow::Borrowed(_)));
+        assert_eq!(offset_span.as_ref(), &input[1..3]);
     }
 
     #[test]

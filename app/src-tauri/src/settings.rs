@@ -296,7 +296,7 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        std::fs::read_to_string(Self::file())
+        crate::paths::storage::text(&Self::file(), crate::paths::storage::SETTINGS)
             .ok()
             .and_then(|text| serde_json::from_str::<Self>(&text).ok())
             .filter(|saved| saved.problem().is_none())
@@ -355,11 +355,14 @@ impl Settings {
         patch(doc.as_object_mut().ok_or_else(bad)?)?;
         let prefs: Self = serde_json::from_value(doc.clone()).map_err(|_| bad())?;
         if prefs.problem().is_some() { return Err(bad()); }
+        // This consent-only patch already requires an fsync before replacement. Keep the
+        // stronger guarantee; use the same size ceiling as other preference writes.
         let parent = file.parent().ok_or_else(bad)?;
         std::fs::create_dir_all(parent)?;
         let mut draft = tempfile::NamedTempFile::new_in(parent)?;
         serde_json::to_writer(&mut draft, &doc)?;
         draft.flush()?;
+        if draft.as_file().metadata()?.len() > crate::paths::storage::SETTINGS { return Err(bad()); }
         draft.as_file().sync_all()?;
         draft.persist(file)?;
         Ok(prefs)
@@ -373,7 +376,7 @@ impl Settings {
 
     fn read_for_edit(file: &Path) -> io::Result<(serde_json::Value, Self)> {
         use serde_json::Value;
-        let raw: Value = match std::fs::read(file) {
+        let raw: Value = match crate::paths::storage::read(file, crate::paths::storage::SETTINGS) {
             Ok(raw) => serde_json::from_slice(&raw)?,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((Value::Object(Default::default()), Self::default())),
             Err(err) => return Err(err),
@@ -438,13 +441,9 @@ impl Settings {
             }
         }
         update(&mut stored, serde_json::to_value(form)?);
-        if let Some(folder) = file.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let draft = file.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::write(&draft, serde_json::to_vec(&stored)?)?;
-        std::fs::rename(&draft, file).inspect_err(|_| { let _ = std::fs::remove_file(&draft); })?;
-        Ok(std::fs::read(file).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()).as_ref() == Some(&stored))
+        use crate::paths::storage;
+        storage::replace(file, storage::SETTINGS, |out| Ok(serde_json::to_writer(out, &stored)?))?;
+        Ok(storage::read(file, storage::SETTINGS).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()).as_ref() == Some(&stored))
     }
 
     pub fn mode(&self) -> Mode {
@@ -493,6 +492,18 @@ mod tests {
         let yes = Settings { keep_claude_history: true, ..legacy };
         assert!(yes.claude_history_enabled());
         assert!(!Settings { keep_history: false, ..yes }.claude_history_enabled());
+    }
+
+    #[test]
+    fn r05_oversize_settings_remain_untouched_instead_of_becoming_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, b"{}").unwrap();
+        let f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        f.set_len(crate::paths::storage::SETTINGS + 1).unwrap();
+        assert_eq!(Settings::read_for_edit(&file).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(Settings::default().store_file_at(&file, true).is_err());
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), crate::paths::storage::SETTINGS + 1);
     }
 
     #[test]

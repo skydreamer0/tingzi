@@ -12,13 +12,15 @@ pub(crate) mod native_coordinator;
 pub(crate) mod presentation;
 pub(crate) mod controls;
 pub(crate) mod session;
+mod whisper_job;
+use whisper_job::{Failure, Scratch};
 
 use crate::settings::{Engine, Settings};
 use codex_asr::{CodexAsrClient, CodexAsrError, CodexAuth};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 // Every product transport uses Adapter's existing gate, never raw wire text/EOF.
 impl<T: adapter::Transport> coordinator::ProviderRound for adapter::Adapter<T> {
@@ -80,29 +82,43 @@ pub fn warm(engine: Engine, prefs: &Settings) {
 // A cancelled Codex upload keeps its slot until the blocking client returns.
 static CODEX_REQUEST: Mutex<()> = Mutex::new(());
 
+// The two blocking HTTP clients use the same request budgets. They cannot retract
+// audio already sent; the upload worker, not its caller, retains ownership until return.
+pub(crate) const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
+pub(crate) const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const CANCELED: &str = "已取消";
+
+pub(crate) fn check_active(cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    if cancelled() { Err(CANCELED.into()) } else { Ok(()) }
+}
+
 /// Recognises 16 kHz mono WAV bytes with `engine`. Blocks; call it off the UI thread.
 pub fn run(engine: Engine, prefs: &Settings, wav: Vec<u8>, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
-    match engine {
+    check_active(cancelled)?;
+    let result = match engine {
         Engine::Claude => Err(claude::problem(claude::Action::Wav, &prefs.claude_dictation)
             .unwrap_or(claude::WAV_UNSUPPORTED)
             .into()),
         Engine::Local => local(prefs.local_model.as_deref(), prefs.gpu, &wav, cancelled),
         Engine::Codex => {
-            if cancelled() {
-                return Err("已取消".into());
-            }
             let _request = CODEX_REQUEST.lock().map_err(|_| "線上辨識無法使用".to_string())?;
             // The previous upload may have occupied the slot while the user cancelled this one.
-            if cancelled() {
-                return Err("已取消".into());
-            }
-            online(wav)
+            check_active(cancelled)?;
+            online(wav, cancelled)
         }
         Engine::Api => {
             let hint = hint();
-            crate::api::transcribe(&prefs.api_url, &prefs.api_model, wav, &hint).map(|heard| drop_echo(heard, &hint))
+            crate::api::transcribe(&prefs.api_url, &prefs.api_model, wav, &hint, cancelled).map(|heard| drop_echo(heard, &hint))
         }
-    }
+    };
+    finish_round(result, cancelled)
+}
+
+/// Only live rounds can publish a transcript. Preserve any engine or child-cleanup error.
+fn finish_round(result: Result<String, String>, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    let heard = result?;
+    check_active(cancelled)?;
+    Ok(heard)
 }
 
 /// Roughly what fits in Whisper's prompt, which keeps only the last 224 tokens.
@@ -163,14 +179,16 @@ fn auth_file() -> PathBuf {
 }
 
 /// Sends WAV bytes to Codex and returns the recognised text. Blocks; call it off the UI thread.
-pub fn online(wav: Vec<u8>) -> Result<String, String> {
+fn online(wav: Vec<u8>, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
     if wav.len() <= 44 {
         return Err("沒有錄到聲音".into());
     }
     if wav.len() > LARGEST_UPLOAD {
         return Err("錄音超過 50 MiB，請分段錄".into());
     }
-    let heard = client()?.transcribe_bytes(wav, "audio.wav", "audio/wav", Some("zh".into())).map_err(explain)?;
+    let client = client()?;
+    check_active(cancelled)?; // Also catch cancellation during client construction.
+    let heard = client.transcribe_bytes(wav, "audio.wav", "audio/wav", Some("zh".into())).map_err(explain)?;
     Ok(heard.text.trim().to_string())
 }
 
@@ -203,8 +221,8 @@ fn client() -> Result<CodexAsrClient, String> {
     }
     let fresh = builder
         .proxy(proxy.clone())
-        .timeout(Some(Duration::from_secs(90)))
-        .connect_timeout(Some(Duration::from_secs(15)))
+        .timeout(Some(HTTP_REQUEST_TIMEOUT))
+        .connect_timeout(Some(HTTP_CONNECT_TIMEOUT))
         .build()
         .map_err(explain)?;
     *kept = Some((changed, proxy, named, fresh.clone()));
@@ -365,14 +383,29 @@ pub fn local_parts(chosen: Option<&str>, gpu: bool) -> Option<Parts> {
 /// Windows code page, so Chinese in `--prompt` arrives garbled and has no effect.
 pub fn local(chosen: Option<&str>, gpu: bool, wav: &[u8], cancelled: &dyn Fn() -> bool) -> Result<String, String> {
     let parts = local_parts(chosen, gpu).ok_or(NOT_READY)?;
-    let outcome = match whisper(&parts, wav, cancelled) {
-        Err(_) if parts.gpu && !cancelled() => match local_parts(chosen, false) {
-            Some(plain) => whisper(&plain, wav, cancelled),
-            None => Err("顯示卡加速無法使用，請在設定關閉顯示卡加速".into()),
+    let _run = whisper_job::Run::begin().map_err(Failure::message)?;
+    let deadline = whisper_deadline(wav.len());
+    let outcome = match whisper(&parts, wav, cancelled, deadline, false) {
+        Err(Failure::Engine(_)) if parts.gpu => match local_parts(chosen, false) {
+            Some(plain) => whisper(&plain, wav, cancelled, deadline, false),
+            None => Err(Failure::Engine("顯示卡加速無法使用，請在設定關閉顯示卡加速")),
         },
         outcome => outcome,
     };
-    outcome.map(|(heard, _)| heard)
+    outcome.map(|(heard, _)| heard).map_err(Failure::message)
+}
+
+pub fn reclaim_old_local_audio() { Scratch::recover_if_due(); }
+
+pub fn close_local_jobs() {
+    whisper_job::close();
+}
+
+// Normalised WAV is 16 kHz mono PCM16. Allow model startup plus four times
+// the clip duration on CPU, never a second full budget for GPU→CPU fallback.
+fn whisper_deadline(len: usize) -> Instant {
+    let seconds = (len.saturating_sub(44) / 32_000).min(600) as u64;
+    Instant::now() + Duration::from_secs(120 + 4 * seconds)
 }
 
 /// One second of silence, for trying a program and a model without a microphone.
@@ -400,7 +433,10 @@ fn silence() -> Vec<u8> {
 /// Runs `parts` once on silence. Ok tells whether the graphics card really did the work:
 /// the program falls back to the processor by itself when it finds no card it can use.
 pub fn trial(parts: &Parts, cancelled: &dyn Fn() -> bool) -> Result<bool, String> {
-    whisper(parts, &silence(), cancelled).map(|(_, log)| parts.gpu && used_gpu(&log))
+    let _run = whisper_job::Run::begin().map_err(Failure::message)?;
+    let wav = silence();
+    whisper(parts, &wav, cancelled, whisper_deadline(wav.len()), parts.gpu)
+        .map(|(_, gpu)| gpu).map_err(Failure::message)
 }
 
 /// Whether the program's log says a graphics card was set up.
@@ -408,22 +444,29 @@ fn used_gpu(log: &str) -> bool {
     log.lines().any(|line| line.contains("whisper_backend_init_gpu: using"))
 }
 
-/// Runs the program in a folder of its own and returns the text with what the program logged.
-fn whisper(parts: &Parts, wav: &[u8], cancelled: &dyn Fn() -> bool) -> Result<(String, String), String> {
-    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|since| since.as_nanos()).unwrap_or(0);
-    let folder = std::env::temp_dir().join("TingziVoice").join(format!("local-{}-{stamp}", std::process::id()));
-    std::fs::create_dir_all(&folder).map_err(|_| "無法建立暫存資料夾")?;
-    let outcome = run_whisper(parts, &folder, wav, cancelled);
-    let _ = std::fs::remove_dir_all(&folder);
+/// Only the GPU settings probe captures diagnostics. Normal dictation returns text without retaining logs.
+fn whisper(parts: &Parts, wav: &[u8], cancelled: &dyn Fn() -> bool, deadline: Instant, probe_gpu: bool) -> Result<(String, bool), Failure> {
+    whisper_job::check(cancelled, deadline)?;
+    let scratch = Scratch::new().map_err(|_| Failure::Stop("無法建立本機辨識暫存資料夾"))?;
+    let outcome = run_whisper(parts, &scratch, wav, cancelled, deadline, probe_gpu);
+    if let Err(Failure::Unreaped(child)) = outcome {
+        whisper_job::defer_cleanup(child, Some(scratch));
+        return Err(Failure::Stop(whisper_job::UNCERTAIN));
+    }
+    scratch.finish().map_err(|_| Failure::Stop("無法清除本機辨識暫存檔，請關閉占用該檔案的程式"))?;
     outcome
 }
 
-fn run_whisper(parts: &Parts, folder: &Path, wav: &[u8], cancelled: &dyn Fn() -> bool) -> Result<(String, String), String> {
+fn run_whisper(parts: &Parts, scratch: &Scratch, wav: &[u8], cancelled: &dyn Fn() -> bool, deadline: Instant, probe_gpu: bool) -> Result<(String, bool), Failure> {
+    let folder = &scratch.path;
     let input = folder.join("input.wav");
     let result = folder.join("result");
+    let text_path = result.with_extension("txt");
     let log = folder.join("log.txt");
-    std::fs::write(&input, wav).map_err(|_| "無法寫入暫存音檔")?;
-    let record = std::fs::File::create(&log).map_err(|_| "無法寫入暫存檔")?;
+    std::fs::write(&input, wav).map_err(|_| Failure::Stop("無法寫入暫存音檔"))?;
+    let record = if probe_gpu {
+        Stdio::from(std::fs::File::create(&log).map_err(|_| Failure::Stop("無法寫入暫存檔"))?)
+    } else { Stdio::null() };
     // Half the logical processors, between four and eight, measured fastest for short clips.
     let threads = (std::thread::available_parallelism().map_or(4, |count| count.get()) / 2).clamp(4, 8);
     // A program downloaded by an earlier version may still lack the runtime it needs.
@@ -443,30 +486,62 @@ fn run_whisper(parts: &Parts, folder: &Path, wav: &[u8], cancelled: &dyn Fn() ->
         .arg("-of")
         .arg(&result)
         .current_dir(parts.program.parent().unwrap_or(folder))
-        .stdin(Stdio::null())
+        .stdin(scratch.stdin().map_err(|_| Failure::Stop("無法取得本輪暫存檔的所有權"))?)
         .stdout(Stdio::null())
         .stderr(record);
-    let mut child = crate::sys::quiet(&mut command).spawn().map_err(|_| "無法啟動本機語音辨識")?;
-    let finished = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if cancelled() => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("已取消".into());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
-            Err(_) => break false,
-        }
-    };
-    let text = std::fs::read_to_string(result.with_extension("txt")).ok().filter(|_| finished);
-    let logged = std::fs::read(&log).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
-    text.map(|heard| (heard.trim().to_string(), logged)).ok_or_else(|| "本機語音辨識失敗，請檢查音檔或模型".to_string())
+    whisper_job::check(cancelled, deadline)?;
+    let child = crate::sys::quiet(&mut command).spawn().map_err(|_| Failure::Engine("無法啟動本機語音辨識"))?;
+    drop(command); // release parent's copy of stderr before cleaning the directory on Windows
+    let _lifetime = crate::sys::whisper_lifetime(&child);
+    const TEXT_LIMIT: usize = 2 * 1024 * 1024;
+    const LOG_LIMIT: usize = 1024 * 1024;
+    let files = [(text_path.as_path(), TEXT_LIMIT), (log.as_path(), LOG_LIMIT)];
+    whisper_job::wait(child, cancelled, deadline, &files[..if probe_gpu { 2 } else { 1 }])?;
+    let text = whisper_job::bounded(&text_path, TEXT_LIMIT).map_err(result_read_error)?;
+    let heard = std::str::from_utf8(&text).map_err(|_| Failure::Stop("本機辨識結果不是有效的文字"))?;
+    let gpu = if probe_gpu {
+        let bytes = whisper_job::bounded(&log, LOG_LIMIT).map_err(|_| Failure::Stop("無法確認顯示卡試跑結果"))?;
+        used_gpu(&String::from_utf8_lossy(&bytes))
+    } else { false };
+    whisper_job::check(cancelled, deadline)?;
+    Ok((heard.trim().to_owned(), gpu))
+}
+
+fn result_read_error(error: std::io::Error) -> Failure {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => Failure::Engine("本機辨識程式未產生結果"),
+        _ => Failure::Stop("本機辨識結果無法讀取或超出大小限制"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_round_does_not_enter_any_batch_engine() {
+        let prefs = Settings::default();
+        for engine in [Engine::Local, Engine::Codex, Engine::Api] {
+            // No recording, model, key store or service needs to be opened to cancel.
+            assert_eq!(run(engine, &prefs, vec![], &|| true), Err(CANCELED.into()));
+        }
+    }
+
+    #[test]
+    fn cancelled_completion_discards_text_but_preserves_cleanup_errors() {
+        assert_eq!(finish_round(Ok("本輪".into()), &|| false), Ok("本輪".into()));
+        assert_eq!(finish_round(Ok("晚到".into()), &|| true), Err(CANCELED.into()));
+        assert_eq!(finish_round(Err("cleanup".into()), &|| true), Err("cleanup".into()));
+    }
+
+    #[test]
+    fn only_missing_whisper_output_is_eligible_for_cpu_fallback() {
+        use std::io::ErrorKind;
+        assert!(matches!(result_read_error(ErrorKind::NotFound.into()), Failure::Engine(_)));
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::InvalidData, ErrorKind::Other] {
+            assert!(matches!(result_read_error(kind.into()), Failure::Stop(_)));
+        }
+    }
 
     #[test]
     fn one_proxy_for_every_protocol_is_used() {

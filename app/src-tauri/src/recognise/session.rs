@@ -8,8 +8,8 @@
 
 use std::num::NonZeroU64;
 
-const MAX_TEXT: usize = 64 * 1024;
-const MAX_SEGMENTS: usize = 1024;
+pub(super) const MAX_TEXT: usize = 64 * 1024;
+pub(super) const MAX_SEGMENTS: usize = 1024;
 pub(super) const MAX_PCM_CHUNK: usize = 2 * 16_000 * 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,6 +19,21 @@ pub enum Failure {
     MissingFinal,
     /// Device stop returned but its callback never sealed the last native block.
     CaptureTimeout,
+}
+
+/// The provider stopped without confirming the end of this round. This text has
+/// no insertion target or history capability; only the user can choose to copy it.
+#[derive(Debug, Eq, PartialEq)]
+pub struct RecoveredDraft {
+    pub reason: RecoveryReason,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecoveryReason {
+    NoData,
+    Deadline,
+    PeerClosed,
 }
 
 pub(super) enum Event {
@@ -33,6 +48,8 @@ pub(super) enum Event {
     },
     /// The host's explicit whole-round result, not a segment endpoint or partial.
     Final(String),
+    /// A terminal recovery, not a Final/Completed pair.
+    Recovered(RecoveredDraft),
     /// The host's explicit acknowledgement after the tail, never EOF or a timeout.
     Completed,
     Error(Failure),
@@ -49,6 +66,7 @@ pub enum Output {
     /// The final is held; no text can leave the gate until Completed.
     Final,
     Completed(Option<String>),
+    Recovered(RecoveredDraft),
     Error(Failure),
 }
 
@@ -248,6 +266,13 @@ impl Gate {
                 self.final_text = Some(text);
                 Some(Output::Final)
             }
+            (Phase::Draining, Event::Recovered(draft)) => {
+                if draft.text.len() > MAX_TEXT || self.final_text.is_some() {
+                    return self.fail(Failure::Protocol);
+                }
+                self.close();
+                Some(Output::Recovered(draft))
+            }
             (Phase::Draining, Event::Completed) => {
                 let Some(text) = self.final_text.take() else {
                     return self.fail(Failure::MissingFinal);
@@ -281,6 +306,22 @@ mod tests {
 
     fn gate() -> Gate {
         Gate::start(id(1), "zh-TW", 1).unwrap()
+    }
+
+    #[test]
+    fn recovery_is_terminal_round_scoped_and_never_becomes_a_confirmed_final() {
+        let recovered = || Event::Recovered(RecoveredDraft {
+            reason: RecoveryReason::NoData,
+            text: "draft".into(),
+        });
+        let mut gate = gate();
+        gate.observed(id(1), Event::Ready);
+        gate.finish(id(1));
+        assert_eq!(gate.observed(id(2), recovered()), None);
+        assert!(matches!(gate.observed(id(1), recovered()), Some(Output::Recovered(_))));
+        assert_eq!(gate.observed(id(1), Event::Final("late".into())), None);
+        assert_eq!(gate.observed(id(1), Event::Completed), None);
+        assert_eq!(gate.observed(id(1), recovered()), None);
     }
 
     #[test]

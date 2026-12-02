@@ -2,25 +2,24 @@
 //! credentials. Registration/preflight are the recogniser's responsibility.
 use crate::{
     deliver::{self, Desk, Desktop},
-    live_diff::{self, Shown, Typist},
+    live_diff,
     recognise::claude::{self, RoundControl, Update},
-    settings::Settings,
+    settings::{Engine, Settings},
     Session,
 };
-use std::{num::NonZeroU64, sync::atomic::Ordering::SeqCst, time::Duration};
+use std::{collections::VecDeque, num::NonZeroU64, sync::{Arc, Mutex, mpsc}, sync::atomic::{AtomicBool, Ordering::SeqCst}, time::Duration};
 use tauri::{AppHandle, Manager};
 
 /// Shown when a live-typed recording ends without its text being finished in the field.
 const KEPT_IN_FIELD: &str = "已即時輸入的文字留在欄位";
 
-pub(crate) fn start(app: &AppHandle, prefs: &Settings) {
-    start_with(app, prefs, false);
-}
-
-/// Starts a Claude recording. `restore_space` is set when Claudio's held Space trigger already
-/// typed a space and took it back; if the recording then types nothing, the space is put back
-/// (Claudio `resolveFinalize`). False when no recording started.
-pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool) -> bool {
+/// Start the same round for the common shortcut and the optional hold trigger.
+pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
+    // An optional trigger can outlive an engine selection; it cannot admit an
+    // unselected engine, inspect its readiness, or start a network round.
+    if prefs.engine() != Engine::Claude {
+        return false;
+    }
     // Fail closed before reserving generation, target or opening I/O.
     let admitted = match claude::prepare(&prefs.claude_dictation) {
         Ok(candidate) => candidate,
@@ -47,9 +46,8 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
     let here = crate::apps::effective(prefs, rule.as_ref());
     let control = admitted.control();
     *session.claude_live.lock().unwrap() = Some(control.clone());
-    // Claudio types into the focused field while the user speaks. Here that happens only when
-    // this recording's text is to be inserted and recording started from a known place.
-    let live = here.mode() == deliver::Mode::Insert && target.window != 0;
+    // Capture the original caret/selection now, never when a late first result arrives.
+    let anchor = (here.mode() == deliver::Mode::Insert).then(|| crate::sys::LiveField::capture(target)).flatten();
     let sound = prefs.claude_dictation.sound;
     crate::claudio_hotkey::mark(app, crate::claudio_hotkey::Mark::Recording);
     // Retained audio from an earlier engine is neither reused nor sent to Claude.
@@ -61,15 +59,20 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
         false,
     );
     let app = app.clone();
+    let microphone = here.microphone_name.clone();
+    let (mut sender, receiver) = mailbox();
+    let audio_ended = sender.sealed.clone();
+    std::thread::spawn(move || {
+        admitted.run(id, target, microphone.as_deref(), |update| sender.send(update));
+    });
     std::thread::spawn(move || {
         let current = || app.state::<Session>().run.load(SeqCst) == id.get();
-        let mut typist = Typist::new(live);
-        let mut keys = FieldKeys(Desktop::new(target));
-        admitted.run(id, target, here.microphone_name.as_deref(), |update| {
-            if !current() {
-                typist.stop();
-                return;
-            }
+        let valid = || current() && !control.cancelled() && Desktop::new(target).confirmed_target_current();
+        let mut field = Field { anchor, typed: String::new(), unknown: false };
+        let slot = Arc::new(Mutex::new(None));
+        receiver.drain(|update| {
+            if !current() { return; }
+            if terminal(&update) { slot.lock().unwrap_or_else(|p| p.into_inner()).take(); }
             match update {
                 Update::Ready => {
                     let ready_control = control.clone();
@@ -92,18 +95,26 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
                     })
                 }
                 Update::Preview(value) => {
-                    if !control.cancelled() {
-                        let shown = live_text(&value, &here);
-                        typist.show(&shown, &mut keys);
+                    if control.cancelled() { return; }
+                    if field.anchor.as_ref().is_some_and(|a| a.drafts()) && !crate::sys::modifier_held() {
+                        field.write(&live_text(&value, &here), &|| !audio_ended.load(SeqCst) && valid());
                     }
-                    post_live(&app, id, &control, move |app| {
-                        crate::change_streaming_preview(app, |preview| preview.adopt(id.get(), value));
-                    })
+                    // At most one pending snapshot on the UI thread too.
+                    let queued = slot.lock().unwrap_or_else(|p| p.into_inner()).replace(value).is_some();
+                    if !queued {
+                        let pending = slot.clone();
+                        let ended = audio_ended.clone();
+                        post_live(&app, id, &control, move |app| {
+                            let value = pending.lock().unwrap_or_else(|p| p.into_inner()).take();
+                            if let Some(value) = value.filter(|_| !ended.load(SeqCst)) {
+                                crate::change_streaming_preview(app, |preview| preview.adopt(id.get(), value));
+                            }
+                        });
+                    }
                 }
                 Update::Done(result) => {
                     if control.cancelled() {
-                        typist.stop();
-                        return post_terminal(&app, id, &control, Terminal::Cancelled, typist.typed(), None);
+                        return post_terminal(&app, id, &control, Terminal::Cancelled, &field.typed, None);
                     }
                     let mut history_final = None;
                     let terminal = match result {
@@ -111,8 +122,8 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
                             let raw = std::mem::take(&mut confirmed.text);
                             confirmed.text = format_final(&raw, &here, rule.as_ref());
                             history_final = history.take().map(|permit| (permit, confirmed.text.clone()));
-                            if typist.live() || !typist.typed().is_empty() {
-                                finish_live(&mut typist, &mut keys, confirmed.text, &control)
+                            if here.mode() == deliver::Mode::Insert {
+                                field.finish(confirmed.text, &valid, &control)
                             } else {
                                 let visible = confirmed.text.clone();
                                 let accepted =
@@ -128,18 +139,11 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
                             }
                         }
                         None => {
-                            // Claudio renders the final over the live text; an empty final clears it.
-                            if typist.live() && !typist.typed().is_empty() {
-                                wait_for_keys_up(&control);
-                                typist.show("", &mut keys);
-                            }
+                            if !field.typed.is_empty() { field.write("", &valid); }
                             Terminal::Error("Claude 未辨識到文字。".into())
                         }
                     };
-                    if restore_space && !terminal.inserted() {
-                        put_back_space(&typist, &mut keys);
-                    }
-                    post_terminal(&app, id, &control, terminal, typist.typed(), history_final);
+                    post_terminal(&app, id, &control, terminal, &field.typed, history_final);
                 }
                 // Shown by the live-typing status work; until then the round just continues.
                 Update::Notice(_) => {
@@ -164,19 +168,15 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
                         }
                     });
                 }
+                Update::Recovered(draft) => {
+                    let terminal = Terminal::Recovered { draft, kept: !field.typed.is_empty() };
+                    post_terminal(&app, id, &control, terminal, &field.typed, None)
+                }
                 Update::Cancelled => {
-                    typist.stop();
-                    if restore_space {
-                        put_back_space(&typist, &mut keys);
-                    }
-                    post_terminal(&app, id, &control, Terminal::Cancelled, typist.typed(), None)
+                    post_terminal(&app, id, &control, Terminal::Cancelled, &field.typed, None)
                 }
                 Update::Error(reason) => {
-                    typist.stop();
-                    if restore_space {
-                        put_back_space(&typist, &mut keys);
-                    }
-                    post_terminal(&app, id, &control, Terminal::Error(reason), typist.typed(), None)
+                    post_terminal(&app, id, &control, Terminal::Error(reason), &field.typed, None)
                 }
             }
         });
@@ -184,30 +184,75 @@ pub(crate) fn start_with(app: &AppHandle, prefs: &Settings, restore_space: bool)
     true
 }
 
-/// The keys of the real desktop, aimed at the field recording started from.
-struct FieldKeys(Desktop);
+/// The capture pump never waits on a desktop/native-window call, even for the final.
+struct Sender<T> { events: Arc<Mutex<VecDeque<Update<T>>>>, wake: mpsc::SyncSender<()>, sealed: Arc<AtomicBool> }
+struct Receiver<T> { events: Arc<Mutex<VecDeque<Update<T>>>>, wake: mpsc::Receiver<()> }
 
-impl live_diff::Keys for FieldKeys {
-    fn here(&mut self) -> bool {
-        self.0.still_there()
-    }
-    fn held(&mut self) -> bool {
-        crate::sys::modifier_held()
-    }
-    fn backspaces(&mut self, count: usize) -> bool {
-        crate::sys::press_backspaces(count)
-    }
-    fn type_text(&mut self, text: &str) -> bool {
-        crate::sys::type_text(text)
+fn mailbox<T>() -> (Sender<T>, Receiver<T>) {
+    let events = Arc::new(Mutex::new(VecDeque::new()));
+    let (tx, rx) = mpsc::sync_channel(1);
+    (Sender { events: events.clone(), wake: tx, sealed: Arc::new(AtomicBool::new(false)) }, Receiver { events, wake: rx })
+}
+
+fn terminal<T>(e: &Update<T>) -> bool {
+    matches!(e, Update::Done(_) | Update::Recovered(_) | Update::Error(_) | Update::Cancelled)
+}
+
+impl<T> Sender<T> {
+    fn send(&mut self, event: Update<T>) {
+        if self.sealed.load(SeqCst) { return; }
+        let end = terminal(&event);
+        if end { self.sealed.store(true, SeqCst); }
+        {
+            let mut events = self.events.lock().unwrap_or_else(|p| p.into_inner());
+            if end { events.clear(); }
+            else { events.retain(|old| std::mem::discriminant(old) != std::mem::discriminant(&event)); }
+            events.push_back(event);
+        }
+        // Closed means the consumer is gone. Full means it already has a wakeup.
+        let _ = self.wake.try_send(());
     }
 }
 
-/// Claudio types one space when a recording ends with nothing typed, giving back the space its
-/// held trigger produced. Only into the field recording started from.
-fn put_back_space(typist: &Typist, keys: &mut FieldKeys) {
-    use live_diff::Keys;
-    if typist.typed().is_empty() && keys.here() {
-        keys.type_text(" ");
+impl<T> Receiver<T> {
+    fn drain(self, mut handle: impl FnMut(Update<T>)) {
+        while self.wake.recv().is_ok() {
+            loop {
+                // Never hold the queue lock while applying a desktop operation.
+                let next = self.events.lock().unwrap_or_else(|p| p.into_inner()).pop_front();
+                let Some(event) = next else { break };
+                let end = terminal(&event);
+                handle(event);
+                if end { return; }
+            }
+        }
+    }
+}
+
+/// Refusal/uncertainty permanently revokes writes for this recording. Never fall back to
+/// a paste or a second insertion: a timed-out operation might already have been applied.
+struct Field { anchor: Option<crate::sys::LiveField>, typed: String, unknown: bool }
+impl Field {
+    fn write(&mut self, text: &str, valid: &dyn Fn() -> bool) -> bool {
+        let Some(a) = self.anchor.as_ref() else { return false };
+        match a.apply(&self.typed, text, valid) {
+            deliver::ConfirmedWrite::Inserted => { self.typed.clear(); self.typed.push_str(text); true }
+            why => { self.unknown = why == deliver::ConfirmedWrite::Unknown; self.anchor = None; false }
+        }
+    }
+
+    fn finish(&mut self, text: String, valid: &dyn Fn() -> bool, control: &RoundControl) -> Terminal {
+        // Directed Edit messages are not keyboard events and do not interpret held modifiers.
+        if control.cancelled() { return Terminal::Cancelled; }
+        let inserted = self.write(&text, valid);
+        let message = if inserted { "已輸入文字" } else if self.unknown {
+            "無法確認欄位是否已輸入，請先檢查；不會自動重送"
+        } else if self.typed.is_empty() { "無法確認原欄位或游標，完整結果在預覽" }
+        else { "欄位保留先前的文字，完整結果在預覽" };
+        Terminal::Done {
+            outcome: deliver::Outcome { copied: false, inserted, cancelled: false, expand: !inserted, message },
+            text: if inserted { String::new() } else { text },
+        }
     }
 }
 
@@ -221,53 +266,6 @@ fn live_text(view: &crate::streaming_preview::Preview, prefs: &Settings) -> Stri
     deliver::convert_script(&text, prefs.simplified)
 }
 
-/// A shortcut held to talk is still down for a moment after release; Ctrl or Alt with Backspace
-/// would be a shortcut in the user's program, so wait as the paste path does.
-fn wait_for_keys_up(control: &RoundControl) {
-    for _ in 0..40 {
-        if !crate::sys::modifier_held() || control.cancelled() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-}
-
-/// Claudio's final: the last render turns the live text into the confirmed text in place, and
-/// nothing is pasted. When that cannot happen, the field keeps what was typed and the whole
-/// result opens in the preview, without the clipboard.
-fn finish_live(typist: &mut Typist, keys: &mut FieldKeys, text: String, control: &RoundControl) -> Terminal {
-    if typist.live() {
-        wait_for_keys_up(control);
-        if control.cancelled() {
-            typist.stop();
-            return Terminal::Cancelled;
-        }
-        if typist.show(&text, keys) == Shown::Typed {
-            return Terminal::Done {
-                outcome: deliver::Outcome {
-                    copied: false,
-                    inserted: true,
-                    cancelled: false,
-                    expand: false,
-                    message: "已即時輸入文字",
-                },
-                text: String::new(),
-            };
-        }
-        typist.stop();
-    }
-    Terminal::Done {
-        outcome: deliver::Outcome {
-            copied: false,
-            inserted: false,
-            cancelled: false,
-            expand: true,
-            message: "輸入位置已變更，已即時輸入的文字留在欄位，完整結果在預覽",
-        },
-        text,
-    }
-}
-
 fn format_final(heard: &str, prefs: &Settings, rule: Option<&crate::apps::AppRule>) -> String {
     crate::apps::finish(&crate::correct(&crate::clean(heard, prefs), prefs), rule)
 }
@@ -275,6 +273,10 @@ fn format_final(heard: &str, prefs: &Settings, rule: Option<&crate::apps::AppRul
 enum Terminal {
     Cancelled,
     Error(String),
+    Recovered {
+        draft: crate::recognise::session::RecoveredDraft,
+        kept: bool,
+    },
     Done {
         outcome: deliver::Outcome,
         text: String,
@@ -318,6 +320,16 @@ impl Terminal {
         match self {
             Self::Cancelled => ("idle", "已取消".into(), String::new(), false),
             Self::Error(reason) => ("error", reason, String::new(), false),
+            Self::Recovered { draft, kept } => {
+                use crate::recognise::session::RecoveryReason;
+                let reason = match draft.reason {
+                    RecoveryReason::NoData => "服務沒有回傳確認定稿",
+                    RecoveryReason::Deadline => "等待服務定稿逾時",
+                    RecoveryReason::PeerClosed => "連線中斷",
+                };
+                let suffix = if kept { format!("・{KEPT_IN_FIELD}") } else { String::new() };
+                ("done", format!("{reason}，僅保留回復稿{suffix}"), draft.text, true)
+            }
             Self::Done { outcome, text } => ("done", outcome.message.into(), text, outcome.expand),
         }
     }
@@ -326,9 +338,9 @@ impl Terminal {
 fn post_terminal(app: &AppHandle, id: NonZeroU64, control: &RoundControl, terminal: Terminal, typed: &str, history: Option<(crate::history::ClaudePermit, String)>) {
     let ctl = control.clone();
     let kept = !typed.is_empty();
-    post(app, id, move |app| {
+    crate::post_voice_round(app, id.get(), move |app| {
         let inserted = terminal.inserted() && !ctl.cancelled();
-        // post() already checked the round on the UI thread. Never persist a draft, a
+        // The shared UI dispatcher already checked the round. Never persist a draft, a
         // cancelled delivery (even if partially copied) or a terminal from a prior round.
         if terminal.may_keep_final(&ctl) {
             if let Some((permit, confirmed)) = history {
@@ -352,18 +364,9 @@ fn post_live(
     update: impl FnOnce(&AppHandle) + Send + 'static,
 ) {
     let ctl = control.clone();
-    post(app, id, move |app| {
-        if !ctl.cancelled() {
+    crate::post_voice_round(app, id.get(), move |app| {
+        if !ctl.cancelled() && app.state::<Session>().claude_live.lock().unwrap().is_some() {
             update(app);
-        }
-    });
-}
-
-fn post(app: &AppHandle, id: NonZeroU64, update: impl FnOnce(&AppHandle) + Send + 'static) {
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if handle.state::<Session>().run.load(SeqCst) == id.get() {
-            update(&handle);
         }
     });
 }
@@ -407,6 +410,73 @@ mod tests {
             expand: true,
             message: "完成",
         }
+    }
+
+    #[test]
+    fn recovered_results_stay_in_preview_and_are_not_history_eligible() {
+        use crate::recognise::session::{RecoveredDraft, RecoveryReason};
+        let payload = || RecoveredDraft { reason: RecoveryReason::PeerClosed, text: "保留這份稿".into() };
+        let control = RoundControl::default();
+        assert!(terminal(&Update::<()>::Recovered(payload())));
+        let recovered = || Terminal::Recovered { draft: payload(), kept: true };
+        assert!(!recovered().inserted());
+        assert!(!recovered().may_keep_final(&control));
+        let (state, label, preview, expand) = recovered().apply(&control);
+        assert_eq!(state, "done");
+        assert!(label.contains("回復稿") && label.contains(KEPT_IN_FIELD));
+        assert_eq!(preview, "保留這份稿");
+        assert!(expand);
+        control.cancel();
+        assert_eq!(recovered().apply(&control), ("idle", "已取消".into(), String::new(), false));
+    }
+
+    #[test]
+    fn slow_desktop_does_not_backpressure_audio_or_replay_drafts_after_terminal() {
+        let (mut tx, rx) = mailbox::<()>();
+        let (entered, blocked) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let sealed = tx.sealed.clone();
+        let worker = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            rx.drain(|u| match u {
+                Update::Ready => {
+                    entered.send(()).unwrap();
+                    resume.recv_timeout(Duration::from_secs(2)).unwrap();
+                    assert!(sealed.load(SeqCst)); // delayed desktop must not start an obsolete edit
+                    seen.push("ready");
+                }
+                Update::Done(None) => seen.push("terminal"),
+                _ => panic!("pending draft/status survived terminal"),
+            });
+            seen
+        });
+        tx.send(Update::Ready);
+        blocked.recv_timeout(Duration::from_secs(2)).unwrap();
+        for n in 0..128 {
+            let mut preview = crate::streaming_preview::Preview::default();
+            preview.sentences.push(n.to_string());
+            tx.send(Update::Preview(preview));
+        }
+        {
+            let q = tx.events.lock().unwrap();
+            assert_eq!(q.len(), 1);
+            assert!(matches!(&q[0], Update::Preview(p) if p.sentences == ["127"]));
+        }
+        tx.send(Update::Done(None));
+        tx.send(Update::Preview(Default::default()));
+        tx.send(Update::Cancelled);
+        release.send(()).unwrap();
+        assert_eq!(worker.join().unwrap(), ["ready", "terminal"]);
+    }
+
+    #[test]
+    fn no_field_proof_keeps_the_complete_final_without_touching_the_desktop() {
+        let mut field = Field { anchor: None, typed: String::new(), unknown: false };
+        let c = RoundControl::default();
+        let result = field.finish("原輪定稿".into(), &|| panic!("no desktop probe"), &c);
+        assert!(matches!(result, Terminal::Done { outcome, text } if outcome.expand && !outcome.inserted && !outcome.copied && text == "原輪定稿"));
+        c.cancel();
+        assert!(matches!(field.finish("不重送".into(), &|| panic!("no probe"), &c), Terminal::Cancelled));
     }
 
     #[test]

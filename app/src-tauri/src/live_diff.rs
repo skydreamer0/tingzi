@@ -185,20 +185,22 @@ pub fn diff(old: &str, new: &str) -> Edit {
 /// join are CJK the space is left out. Every other join keeps Claudio's single space.
 /// This is the one joining rule for B2 segments: the transport's whole-round text uses it too.
 pub fn join(committed: &str, next: &str) -> String {
-    if committed.is_empty() {
-        return next.to_owned();
-    }
-    if next.is_empty() {
-        return committed.to_owned();
-    }
-    let tight = committed.chars().next_back().is_some_and(is_cjk) && next.chars().next().is_some_and(is_cjk);
     let mut text = String::with_capacity(committed.len() + 1 + next.len());
     text.push_str(committed);
-    if !tight {
-        text.push(' ');
-    }
-    text.push_str(next);
+    append_joined(&mut text, next);
     text
+}
+
+/// Append one segment without allocating a new copy of the entire committed prefix.
+pub fn append_joined(committed: &mut String, next: &str) {
+    if !committed.is_empty() && !next.is_empty() {
+        let tight = committed.chars().next_back().is_some_and(is_cjk)
+            && next.chars().next().is_some_and(is_cjk);
+        if !tight {
+            committed.push(' ');
+        }
+    }
+    committed.push_str(next);
 }
 
 /// Han, kana, Hangul, Bopomofo, CJK punctuation and full-width forms.

@@ -14,6 +14,8 @@
 
 ## 架構
 
+資源的持有、交接和退出責任，見[資源生命週期與開發路線](../development/resource-lifecycle.md)。
+
 | 位置 | 職責 |
 | --- | --- |
 | `app/src-tauri/src/hotkey.rs` | 錄音快捷鍵的規則：可用的鍵（字母、數字搭配輔助鍵，或 F1 到 F24）、顯示名稱、與草稿貼入和貼上上一則的衝突，以及被占用時建議的替代組合。舊版設定檔的 `Modifiers`、`RecordKey` 照常讀取；新組合存在 `Hotkey`，舊版讀不懂的組合在舊欄位寫成 Ctrl+Alt+R。 |

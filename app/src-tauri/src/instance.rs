@@ -68,7 +68,7 @@ pub fn parse(arguments: &[String]) -> Option<Option<Request>> {
 }
 
 /// Claims the single-instance name. False means another copy is already running.
-pub fn first() -> bool {
+pub fn first() -> std::io::Result<bool> {
     crate::sys::first_instance(&name("TingziFloat020"))
 }
 

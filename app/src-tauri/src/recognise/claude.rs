@@ -211,16 +211,16 @@ pub(crate) fn handshake(language: &str) -> Vec<String> {
         Err(DialError::Cancelled) => return vec!["檢查已取消。".to_owned()],
     };
     let took = started.elapsed().as_millis();
-    std::thread::sleep(HANDSHAKE_HOLD);
-    let held = stream.check().is_ok();
+    let observation = stream.observe_handshake(HANDSHAKE_HOLD);
     drop(stream);
-    let mut lines = vec![format!(
-        "握手成功（{took} ms）：{language} 的升級要求被接受，並已正常關閉連線。"
-    )];
-    lines.push(if held {
-        "連線在關閉前都維持著。".to_owned()
-    } else {
-        "連線在關閉前已被對方中斷，代表服務接受登入但隨即結束這條連線。".to_owned()
+    let mut lines = vec![format!("握手成功（{took} ms）：{language} 的升級要求被接受。")];
+    lines.push(match observation {
+        claude_transport::Observation::PeerEnded =>
+            "觀察期間已收到連線結束通知；請先檢查網路，再重新測試。".to_owned(),
+        claude_transport::Observation::WorkerFailed =>
+            "握手後通訊發生錯誤；請檢查網路，再重新測試。".to_owned(),
+        claude_transport::Observation::NoTerminalObserved =>
+            "觀察期間未收到連線結束通知；無法證明連線仍正常或對端已確認關閉。".to_owned(),
     });
     lines.push("這項檢查沒有錄音，也沒有送出音訊與專業詞彙。".to_owned());
     lines
@@ -550,6 +550,7 @@ pub(crate) enum Update<T> {
     Finalizing,
     Preview(crate::streaming_preview::Preview),
     Done(Option<(T, super::presentation::ConfirmedText)>),
+    Recovered(super::session::RecoveredDraft),
     Cancelled,
     Error(String),
 }
@@ -660,7 +661,10 @@ impl Admitted {
                         complete.round.cancel();
                         return emit(Update::Error("Claude 未在期限內送回同一輪定稿。".into()));
                     }
-                    emit(Update::Done(complete.delivery));
+                    emit(match complete.result {
+                        super::controls::RoundEnd::Confirmed(delivery) => Update::Done(delivery),
+                        super::controls::RoundEnd::Recovered(draft) => Update::Recovered(draft),
+                    });
                     complete.round.finish_close();
                     return;
                 }

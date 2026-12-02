@@ -1,6 +1,8 @@
 //! The user's own words and text templates, and the readings needed to work with them.
 
 use serde::{Deserialize, Serialize};
+use crate::paths::storage;
+use std::io;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -64,40 +66,51 @@ pub fn own_file(templates: bool) -> PathBuf {
 
 /// Words are `reading word score`; templates are `reading TAB text`, where the text may contain spaces.
 pub fn load(file: &Path, templates: bool) -> Vec<Entry> {
-    let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
-    text.lines()
-        .filter_map(|line| {
-            let (reading, word) = if templates {
-                line.split_once('\t')?
-            } else {
-                let mut parts = line.split_whitespace();
-                (parts.next()?, parts.next()?)
-            };
-            (reading.contains('-') && !word.is_empty()).then(|| Entry { reading: reading.to_string(), word: word.to_string() })
-        })
-        .collect()
+    // Read-only use and explicit imports keep accepting mixed lists as before.
+    read_entries(file, templates, false).unwrap_or_default()
+}
+
+pub(crate) fn editable(file: &Path, templates: bool) -> io::Result<Vec<Entry>> {
+    read_entries(file, templates, true)
+}
+
+fn read_entries(file: &Path, templates: bool, strict: bool) -> io::Result<Vec<Entry>> {
+    let text = storage::missing_default(storage::text(file, storage::USER_DATA))?;
+    let mut entries = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let pair = if templates { line.split_once('\t') } else {
+            let mut fields = line.split_whitespace();
+            fields.next().zip(fields.next())
+        };
+        match pair {
+            Some((reading, word)) if reading.contains('-') && !word.is_empty() => {
+                entries.push(Entry { reading: reading.to_owned(), word: word.to_owned() });
+            }
+            _ if strict => return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported word list row")),
+            _ => {}
+        }
+    }
+    Ok(entries)
+}
+
+/// The editor may have stayed open while a file became unreadable. Revalidate private data at
+/// save time too. Explicit export keeps its separate, user-selected replacement semantics.
+pub(crate) fn save_editable(file: &Path, entries: &[Entry], templates: bool) -> io::Result<()> {
+    editable(file, templates)?;
+    save(file, entries, templates)
 }
 
 /// Replaces the file in one step, so a crash never leaves half a list.
-pub fn save(file: &Path, entries: &[Entry], templates: bool) -> std::io::Result<()> {
-    let lines: Vec<String> = entries
-        .iter()
-        .filter(|entry| entry.reading.contains('-') && !entry.reading.contains(char::is_whitespace))
-        .map(|entry| {
+pub fn save(file: &Path, entries: &[Entry], templates: bool) -> io::Result<()> {
+    storage::replace(file, storage::USER_DATA, |out| {
+        for entry in entries.iter().filter(|e| e.reading.contains('-') && !e.reading.contains(char::is_whitespace)) {
             if templates {
-                format!("{}\t{}", entry.reading, entry.word.replace(['\t', '\r', '\n'], " "))
+                write!(out, "{}\t{}\r\n", entry.reading, entry.word.replace(['\t', '\r', '\n'], " "))?;
             } else {
-                format!("{} {} 0", entry.reading, entry.word.split_whitespace().collect::<String>())
+                write!(out, "{} {} 0\r\n", entry.reading, entry.word.split_whitespace().collect::<String>())?;
             }
-        })
-        .collect();
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let draft = file.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&draft, lines.join("\r\n") + if lines.is_empty() { "" } else { "\r\n" })?;
-    std::fs::rename(&draft, file).inspect_err(|_| {
-        let _ = std::fs::remove_file(&draft);
+        }
+        Ok(())
     })
 }
 
@@ -144,6 +157,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tingzi-words-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn r05_unreadable_list_is_not_an_empty_editable_list() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("user-phrases.txt");
+        assert!(editable(&p, false).unwrap().is_empty());
+        std::fs::write(&p, b"abc-def phrase 0\nbroken").unwrap();
+        assert_eq!(load(&p, false).len(), 1); // read-only/import compatibility
+        assert!(editable(&p, false).is_err());
+        assert!(save_editable(&p, &[], false).is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), b"abc-def phrase 0\nbroken");
+        std::fs::write(&p, [0xff]).unwrap();
+        assert!(editable(&p, false).is_err());
+        assert!(editable(d.path(), false).is_err());
     }
 
     fn entry(reading: &str, word: &str) -> Entry {

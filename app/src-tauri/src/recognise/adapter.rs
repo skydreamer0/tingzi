@@ -172,7 +172,7 @@ impl<T: Transport> Adapter<T> {
                 }
             }
             Some(Output::Error(why)) => return Err(self.fail(*why)),
-            Some(Output::Completed(_)) => self.transport.completed(),
+            Some(Output::Completed(_) | Output::Recovered(_)) => self.transport.completed(),
             _ => {}
         }
         Ok(Poll::Ready(notice))

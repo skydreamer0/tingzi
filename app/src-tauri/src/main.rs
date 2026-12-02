@@ -42,7 +42,7 @@ use layout::Layout;
 use serde::Serialize;
 use settings::{Engine, Settings};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -69,6 +69,7 @@ struct Session {
     /// Goes up whenever work starts or is cancelled; a result from an older run is dropped.
     run: AtomicU64,
     working: AtomicBool,
+    importing: Arc<AtomicBool>,
     state: Mutex<&'static str>,
     message: Mutex<String>,
     preview: Mutex<String>,
@@ -376,14 +377,22 @@ fn refined(app: &AppHandle, run: u64, cleaned: String, prefs: &Settings, chosen:
     }
 }
 
-/// Changes what the window says while a dictation is worked on, unless the user has cancelled it by now.
-/// It runs on the main thread, as cancelling does, so a cancelled dictation never shows as working again.
-fn working(app: &AppHandle, run: u64, message: &'static str) {
+/// Queue voice UI work on the same thread as user cancellation, and reject work from
+/// a superseded app round at execution time, not only when it was queued.
+fn post_voice_round(app: &AppHandle, run: u64, update: impl FnOnce(&AppHandle) + Send + 'static) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let session = handle.state::<Session>();
-        if session.run.load(Ordering::SeqCst) == run && session.working.load(Ordering::SeqCst) {
-            show(&handle, "working", message, "", false);
+        if handle.state::<Session>().run.load(Ordering::SeqCst) == run {
+            update(&handle);
+        }
+    });
+}
+
+/// A batch recogniser can also leave the working phase without starting a new round.
+fn working(app: &AppHandle, run: u64, message: &'static str) {
+    post_voice_round(app, run, move |app| {
+        if app.state::<Session>().working.load(Ordering::SeqCst) {
+            show(app, "working", message, "", false);
         }
     });
 }
@@ -461,6 +470,7 @@ fn microphone_result(message: String, failed: bool) -> String {
 struct Recording {
     recorder: audio::Recorder,
     engine: Engine,
+    deadline: mpsc::Sender<()>,
 }
 
 /// Recognises `sound` in the background and delivers the text.
@@ -656,12 +666,8 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
             (Ok(_), _) => ("error", "沒有辨識到文字，點圖示重新錄音".to_string(), String::new(), false, false),
             (Err(reason), _) => ("error", reason, String::new(), false, false),
         };
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let session = handle.state::<Session>();
-            if session.run.load(Ordering::SeqCst) != run {
-                return;
-            }
+        post_voice_round(&app, run, move |app| {
+            let session = app.state::<Session>();
             if let Some(wav) = kept {
                 *session.kept.lock().unwrap() = Some(wav);
             } else {
@@ -669,9 +675,9 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
             }
             session.working.store(false, Ordering::SeqCst);
             if inserted {
-                show_inserted(&handle, text);
+                show_inserted(app, text);
             } else {
-                show(&handle, state, microphone_result(message, failed), text, expand);
+                show(app, state, microphone_result(message, failed), text, expand);
             }
         });
     });
@@ -776,6 +782,7 @@ fn rewrite_key(app: &AppHandle) {
 /// The mic button and the recording shortcut: start, stop, cancel, or retry on this computer.
 fn toggle(app: &AppHandle) {
     let session = app.state::<Session>();
+    if session.importing.load(Ordering::SeqCst) { return; }
     if let Some(control) = claude_live::control(&session) {
         control.toggle();
         return;
@@ -789,12 +796,14 @@ fn toggle(app: &AppHandle) {
         return;
     }
     if let Some(recording) = session.recorder.lock().unwrap().take() {
+        drop(recording.deadline);
         recognise(app, Sound::Recording(recording.recorder), recording.engine, Some(deliver::target()));
         return;
     }
     let prefs = Settings::load();
     if prefs.engine() == Engine::Claude {
-        return claude_live::start(app, &prefs);
+        claude_live::start_round(app, &prefs);
+        return;
     }
     if let Some(wav) = session.kept.lock().unwrap().take() {
         recognise(app, Sound::Wav(wav), Engine::Local, Some(deliver::target()));
@@ -850,7 +859,8 @@ fn toggle(app: &AppHandle) {
             for note in &notes {
                 report::note(note.clone());
             }
-            *session.recorder.lock().unwrap() = Some(Recording { recorder, engine: prefs.engine() });
+            let deadline = stop_at_limit(app.clone(), run);
+            *session.recorder.lock().unwrap() = Some(Recording { recorder, engine: prefs.engine(), deadline });
             // While the user speaks: the connection to an online service is opened, and words typed
             // to fix earlier dictations are picked up, which needs those dictations to have been kept.
             let ahead = prefs.clone();
@@ -865,7 +875,6 @@ fn toggle(app: &AppHandle) {
             if !notes.is_empty() {
                 let _ = app.emit("microphone", notes.join("・"));
             }
-            stop_at_limit(app.clone(), run);
         }
         Err(reason) => {
             cancel_streaming(app);
@@ -894,15 +903,21 @@ fn record_key(app: &AppHandle, pressed: bool) {
     }
 }
 
-/// Stops a recording that has run for ten minutes.
-fn stop_at_limit(app: AppHandle, run: u64) {
+/// The active recording owns this wait. Taking or discarding that recording
+/// closes the channel immediately; an already-dispatched deadline still
+/// checks the round on the main thread.
+fn recording_deadline(delay: Duration, elapsed: impl FnOnce() + Send + 'static) -> mpsc::Sender<()> {
+    let (owner, stop) = mpsc::channel();
     std::thread::spawn(move || {
-        for _ in 0..audio::LONGEST_SECONDS {
-            std::thread::sleep(Duration::from_secs(1));
-            if app.state::<Session>().run.load(Ordering::SeqCst) != run {
-                return;
-            }
+        if matches!(stop.recv_timeout(delay), Err(mpsc::RecvTimeoutError::Timeout)) {
+            elapsed();
         }
+    });
+    owner
+}
+
+fn stop_at_limit(app: AppHandle, run: u64) -> mpsc::Sender<()> {
+    recording_deadline(Duration::from_secs(audio::LONGEST_SECONDS as u64), move || {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             let session = handle.state::<Session>();
@@ -910,7 +925,7 @@ fn stop_at_limit(app: AppHandle, run: u64) {
                 toggle(&handle);
             }
         });
-    });
+    })
 }
 
 /// Drops whatever is in progress and any kept recording or text.
@@ -934,18 +949,39 @@ fn discard(app: &AppHandle) {
     idle(app, if was_working || was_recording { "已取消" } else { "" });
 }
 
-/// Whether a recording is running or a dictation is being recognised, so nothing should interrupt the user.
+/// Held from before the file picker until the main thread accepts the prepared WAV.
+/// Dropping the worker or an undispatched callback also releases its reservation.
+struct ImportPermit(Arc<AtomicBool>);
+
+impl ImportPermit {
+    fn acquire(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).ok()?;
+        Some(Self(Arc::clone(flag)))
+    }
+}
+
+impl Drop for ImportPermit {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn recording_or_working(session: &Session) -> bool {
+    session.recorder.lock().unwrap().is_some() || session.working.load(Ordering::SeqCst) || claude_live::control(session).is_some()
+}
+
+/// Import preparation also owns the single GUI dictation slot.
 pub fn busy(app: &AppHandle) -> bool {
     let session = app.state::<Session>();
-    let recording = session.recorder.lock().unwrap().is_some();
-    recording || session.working.load(Ordering::SeqCst) || claude_live::control(&session).is_some()
+    session.importing.load(Ordering::SeqCst) || recording_or_working(&session)
 }
 
 /// Recognises a WAV file, asking the user to pick one when none is given. The text is shown, never inserted.
 fn import(app: &AppHandle, chosen: Option<std::path::PathBuf>) {
-    if busy(app) {
-        return;
-    }
+    let session = app.state::<Session>();
+    let Some(permit) = ImportPermit::acquire(&session.importing) else { return };
+    if recording_or_working(&session) { return; }
+    let run = session.run.load(Ordering::SeqCst);
     let app = app.clone();
     std::thread::spawn(move || {
         let prefs = Settings::load();
@@ -955,22 +991,26 @@ fn import(app: &AppHandle, chosen: Option<std::path::PathBuf>) {
             }
         }
         let Some(file) = chosen.or_else(|| dialogs::pick(0, dialogs::Kind::Wav, None)) else { return };
+        if app.state::<Session>().run.load(Ordering::SeqCst) != run { return; }
         let local_wav = file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("wav")) && !file.to_string_lossy().starts_with(r"\\");
-        if !local_wav {
-            return show(&app, "error", "請選本機的 WAV 音檔", "", false);
-        }
-        if let Some(going) = recognise::destination(prefs.engine(), &prefs) {
-            if !dialogs::confirm(0, &format!("將這個 WAV {going}辨識？")) {
-                return;
+        let sound = if !local_wav {
+            Err("請選本機的 WAV 音檔".into())
+        } else {
+            if let Some(going) = recognise::destination(prefs.engine(), &prefs) {
+                if !dialogs::confirm(0, &format!("將這個 WAV {going}辨識？")) { return; }
             }
-        }
-        let sound = std::fs::read(&file).map_err(|_| "無法讀取這個音檔".to_string())
-            .and_then(|bytes| audio::normalise(&bytes, prefs.noise_suppression));
+            if app.state::<Session>().run.load(Ordering::SeqCst) != run { return; }
+            audio::import_wav(&file, prefs.noise_suppression)
+        };
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || match sound {
-            Ok(wav) if !busy(&handle) => recognise(&handle, Sound::Wav(wav), prefs.engine(), None),
-            Ok(_) => {}
-            Err(reason) => show(&handle, "error", reason, "", false),
+        let _ = app.run_on_main_thread(move || {
+            let _permit = permit;
+            let session = handle.state::<Session>();
+            if session.run.load(Ordering::SeqCst) != run || recording_or_working(&session) { return; }
+            match sound {
+                Ok(wav) => recognise(&handle, Sound::Wav(wav), prefs.engine(), None),
+                Err(reason) => show(&handle, "error", reason, "", false),
+            }
         });
     });
 }
@@ -1367,8 +1407,7 @@ fn transcribe_files(arguments: &[String]) -> i32 {
     };
     for file in files {
         let started = std::time::Instant::now();
-        let sound = std::fs::read(file).map_err(|_| "無法讀取音檔".to_string())
-            .and_then(|bytes| audio::normalise(&bytes, prefs.noise_suppression));
+        let sound = audio::import_wav(std::path::Path::new(file), prefs.noise_suppression);
         let heard = sound.and_then(|wav| recognise::run(engine, &prefs, wav, &|| false));
         match heard {
             Ok(text) => println!("{}", deliver::convert_script(&text, false)),
@@ -1421,8 +1460,10 @@ fn main() {
     let Some(asked) = instance::parse(&arguments) else { std::process::exit(2) };
     report::note_crashes();
     // A second launch hands its request to the copy already running, then leaves.
-    if !instance::first() {
-        std::process::exit(if instance::forward(&asked.unwrap_or(Request::Show)) { 0 } else { 4 });
+    match instance::first() {
+        Ok(true) => {}
+        Ok(false) => std::process::exit(if instance::forward(&asked.unwrap_or(Request::Show)) { 0 } else { 4 }),
+        Err(e) => { eprintln!("無法建立聽字單一執行個體：{e}"); std::process::exit(4); }
     }
 
     tauri::Builder::default()
@@ -1551,16 +1592,46 @@ fn main() {
                 serve(app.handle(), request);
             }
             // Reads the word list now so the first dictation does not wait for it.
-            std::thread::spawn(|| words::apply("預先載入"));
+            std::thread::spawn(|| {
+                recognise::reclaim_old_local_audio();
+                words::apply("預先載入");
+            });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("the voice window could not start");
+        .build(tauri::generate_context!())
+        .expect("the voice window could not start")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) { recognise::close_local_jobs(); }
+        });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_deadline_ends_with_its_owner_or_fires_once() {
+        let (tx, rx) = mpsc::channel();
+        let owner = recording_deadline(Duration::from_secs(60), move || { let _ = tx.send(()); });
+        drop(owner);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Err(mpsc::RecvTimeoutError::Disconnected));
+
+        let (tx, rx) = mpsc::channel();
+        let _owner = recording_deadline(Duration::from_millis(10), move || { let _ = tx.send(()); });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(()));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Err(mpsc::RecvTimeoutError::Disconnected));
+    }
+
+    #[test]
+    fn wav_import_reserves_before_dispatch_and_releases_on_abandoned_handoff() {
+        let slot = Arc::<AtomicBool>::default();
+        let permit = ImportPermit::acquire(&slot).unwrap();
+        assert!(ImportPermit::acquire(&slot).is_none());
+        let callback = move || drop(permit);
+        assert!(ImportPermit::acquire(&slot).is_none());
+        drop(callback); // e.g. window closed before the prepared WAV reached the main thread
+        assert!(ImportPermit::acquire(&slot).is_some());
+    }
 
     #[test]
     fn shortcut_follows_saved_preferences() {

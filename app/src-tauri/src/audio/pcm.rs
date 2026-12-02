@@ -1,6 +1,6 @@
 //! The native-rate mono converter used by both WAV capture and the B2 wire adapter.
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 pub(super) const TARGET_RATE: u32 = 16_000;
 
@@ -39,19 +39,19 @@ pub(super) fn resample_span(
     rate: u32,
     origin: usize,
     range: Range<usize>,
-) -> Vec<f32> {
+) -> Cow<'_, [f32]> {
     if range.is_empty() {
-        return Vec::new();
+        return Cow::Borrowed(&[]);
     }
     if rate == TARGET_RATE {
-        return samples[range.start - origin..range.end - origin].to_vec();
+        return Cow::Borrowed(&samples[range.start - origin..range.end - origin]);
     }
     let output = output_boundary(range.start, rate)..output_boundary(range.end, rate);
     if output.is_empty() {
-        return Vec::new();
+        return Cow::Borrowed(&[]);
     }
     let grid = Grid::new(rate);
-    output.map(|i| grid.at(samples, origin, i)).collect()
+    Cow::Owned(output.map(|i| grid.at(samples, origin, i)).collect())
 }
 
 fn output_boundary(native_frames: usize, rate: u32) -> usize {

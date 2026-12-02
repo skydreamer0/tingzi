@@ -859,6 +859,8 @@ function refill() {
 }
 
 async function openWords(forTemplates) {
+  const loaded = await invoke('words_load', { templates: forTemplates });
+  if (!loaded) { say('無法安全讀取詞表，原檔未變更。請確認檔案後再試。'); return; }
   templates = forTemplates;
   selected = -1;
   byId('words-title').textContent = templates ? '文字範本' : '自訂詞';
@@ -870,7 +872,7 @@ async function openWords(forTemplates) {
   expansion.hidden = !templates;
   newWord.value = expansion.value = wordsStatus.textContent = '';
   readings.replaceChildren();
-  entries = await invoke('words_load', { templates });
+  entries = loaded;
   refill();
   dialog.showModal();
   newWord.focus();

@@ -5,7 +5,7 @@
     reason = "B2 has no selectable provider; exercised by its local product entry point."
 )]
 use super::presentation::{project, ConfirmedText};
-use super::session::{Failure, Notice, Output};
+use super::session::{Failure, Notice, Output, RecoveredDraft};
 use crate::streaming_preview::Preview;
 use std::num::NonZeroU64;
 use std::time::Instant;
@@ -19,6 +19,22 @@ pub enum Status {
     Finished,
     Cancelled,
     Failed(Failure),
+}
+
+/// Only the confirmed variant can carry an original target and grant desktop delivery.
+pub enum RoundEnd<T> {
+    Confirmed(Option<(T, ConfirmedText)>),
+    Recovered(RecoveredDraft),
+}
+
+impl<T> RoundEnd<T> {
+    /// Delivery-only consumers (QA and disposable native-field checks) cannot type a draft.
+    pub fn into_delivery(self) -> Option<(T, ConfirmedText)> {
+        match self {
+            Self::Confirmed(result) => result,
+            Self::Recovered(_) => None,
+        }
+    }
 }
 
 pub struct Controls<T> {
@@ -111,6 +127,10 @@ impl<T> Controls<T> {
     /// Applies only gate-approved notices. A delivery is consumed with its original target.
     /// Pass its generation to ConfirmedText::deliver when a real desktop adapter is authorized.
     pub fn observe(&mut self, notice: Notice) -> Option<(T, ConfirmedText)> {
+        self.observe_round(notice).and_then(RoundEnd::into_delivery)
+    }
+
+    pub(super) fn observe_round(&mut self, notice: Notice) -> Option<RoundEnd<T>> {
         let id = notice.run;
         if self.active() != Some(id) {
             return None;
@@ -122,11 +142,15 @@ impl<T> Controls<T> {
                 return None;
             }
             // Do not accept an unsolicited completion before the user stopped recording.
-            Output::Completed(_) if self.status != Status::Finalizing => {
+            Output::Completed(_) | Output::Recovered(_) if self.status != Status::Finalizing => {
                 self.fail(id, Failure::Protocol);
                 return None;
             }
             _ => {}
+        }
+        if let Output::Recovered(draft) = notice.output {
+            self.end(id, Status::Finished);
+            return Some(RoundEnd::Recovered(draft));
         }
         let done = matches!(&notice.output, Output::Completed(_));
         let (_, result) = project(&mut self.preview, notice);
@@ -135,9 +159,8 @@ impl<T> Controls<T> {
         }
         self.status = Status::Finished;
         self.held_since = None;
-        self.target
-            .take()
-            .and_then(|(_, target)| result.map(|r| (target, r)))
+        let (_, target) = self.target.take()?;
+        Some(RoundEnd::Confirmed(result.map(|text| (target, text))))
     }
 }
 
@@ -147,6 +170,28 @@ mod tests {
     use std::time::Duration;
     fn event(id: NonZeroU64, output: Output) -> Notice {
         Notice { run: id, output }
+    }
+
+    #[test]
+    fn recovery_has_no_delivery_target_and_cannot_escape_its_round() {
+        use super::super::session::RecoveryReason;
+        let recovery = |id| event(id, Output::Recovered(RecoveredDraft {
+            reason: RecoveryReason::Deadline,
+            text: "舊稿".into(),
+        }));
+        let mut ui = Controls::default();
+        let id = ui.begin("original field", None).unwrap();
+        ui.observe(event(id, Output::Ready));
+        ui.stop(id);
+        let Some(RoundEnd::Recovered(draft)) = ui.observe_round(recovery(id)) else {
+            panic!("expected a non-deliverable draft");
+        };
+        assert_eq!(draft.text, "舊稿");
+        assert_eq!(ui.status, Status::Finished);
+        assert!(ui.active().is_none());
+        let next = ui.begin("new field", None).unwrap();
+        assert!(ui.observe_round(recovery(id)).is_none());
+        assert_eq!(ui.active(), Some(next));
     }
 
     #[test]

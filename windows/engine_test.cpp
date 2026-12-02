@@ -582,15 +582,18 @@ int wmain(int argc,wchar_t** argv) {
     expect(input.preview()==L"你","picks in other sentences do not change the sentence, only the list");
     input.clear();input.setFavorites(nullptr);
     // Words the user adds while a program is open replace the ones added before, and removing one brings back the bundled word.
-    d.setUserWords({{L"ㄋㄧˇ-ㄏㄠˇ",L"妳好",userPhraseScore}});
+    input.setUserWords(d.withUserWords({{L"ㄋㄧˇ-ㄏㄠˇ",L"妳好",userPhraseScore}}));
     enter("SU3CL3");
     expect(input.preview()==L"妳好","a word added while the program runs is used at once");
     input.clear();
-    d.setUserWords({{L"ㄋㄧˇ-ㄏㄠˇ",L"你好",userPhraseScore}});
+    Input otherService=input; // Both views share the same bundled dictionary.
+    input.setUserWords(d.withUserWords({{L"ㄋㄧˇ-ㄏㄠˇ",L"你好",userPhraseScore}}));
     enter("SU3CL3");
     expect(input.preview()==L"你好","replacing the added words drops the ones left out");
     input.clear();
-    d.setUserWords({});
+    input.setUserWords(d.withUserWords({}));
+    for(const char k:std::string("SU3CL3"))otherService.press(WPARAM(k));
+    expect(otherService.preview()==L"妳好","refreshing or retiring a user-word snapshot cannot change another active view");
     {
         auto bucket=d.phrases.find(L"ㄋㄧˇ-ㄏㄠˇ");
         auto count=[&](const Text& text){return bucket==d.phrases.end()?0:std::count_if(bucket->second.begin(),bucket->second.end(),[&](const Term& t){return t.text==text && t.score!=userPhraseScore;});};

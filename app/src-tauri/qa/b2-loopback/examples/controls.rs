@@ -7,7 +7,9 @@ use tingzi_b2_loopback::{CloseEvidence, Failure, LoopbackRound};
 
 use tingzi_b2_loopback::{presentation, streaming_preview};
 mod session {
-    pub use tingzi_b2_loopback::{Failure, Notice, Output};
+    pub use tingzi_b2_loopback::{Failure, Notice, Output, RecoveredDraft};
+    #[cfg(test)]
+    pub use tingzi_b2_loopback::RecoveryReason;
 }
 #[path = "../../../src/recognise/controls.rs"]
 mod controls;
@@ -164,7 +166,7 @@ fn run(
             }
             ("next" | "poll", Some(id)) => worker.read(id, command == "next").map(|done| {
                 if let Some(done) = done {
-                    delivery = done.delivery;
+                    delivery = done.result.into_delivery();
                     closing = Some(done.round);
                 }
             }),
@@ -361,7 +363,8 @@ mod checks {
         let mut result = owner.read(id, true).unwrap().unwrap();
         assert_eq!(
             result
-                .delivery
+                .result
+                .into_delivery()
                 .map(|(target, final_text)| (target, final_text.text)),
             Some(("initial fixture target", "測試定稿。".into()))
         );

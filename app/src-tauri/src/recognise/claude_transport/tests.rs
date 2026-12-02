@@ -287,7 +287,7 @@ fn streams_pcm_then_close_stream_and_delivers_one_whole_round_after_the_endpoint
 }
 
 #[test]
-fn promotes_the_interim_when_no_data_follows_close_stream() {
+fn no_data_recovers_the_interim_without_confirming_or_replaying_it() {
     let peer = spawn_peer(|socket, log| {
         text(socket, r#"{"type":"TranscriptText","data":"hold"}"#);
         assert_eq!(next(socket, log), r#"{"type":"CloseStream"}"#);
@@ -304,20 +304,37 @@ fn promotes_the_interim_when_no_data_follows_close_stream() {
     adapter.stop_after_tail().unwrap();
     assert_eq!(
         notice(&mut adapter, SECOND),
-        Some(Output::Segment {
-            sequence: 1,
-            text: "hold".into()
-        })
+        Some(Output::Recovered(RecoveredDraft {
+            reason: RecoveryReason::NoData,
+            text: "hold".into(),
+        }))
     );
     let waited = stopped.elapsed();
     assert!(
         waited >= Duration::from_millis(1_450) && waited < Duration::from_millis(2_500),
         "{waited:?}"
     );
-    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Final));
+    adapter.finish_close();
+    peer.thread.join().unwrap();
+}
+
+#[test]
+fn post_stop_text_with_no_endpoint_recovers_the_tail_at_the_final_deadline() {
+    let peer = spawn_peer(|socket, log| {
+        assert_eq!(next(socket, log), r#"{"type":"CloseStream"}"#);
+        text(socket, r#"{"type":"TranscriptInterim","data":"last draft"}"#);
+        assert_eq!(next(socket, log), "close");
+    });
+    let mut adapter = Adapter::new(id(12), "en", connect(&peer.url, id(12)).unwrap()).unwrap();
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Ready));
+    adapter.stop_after_tail().unwrap();
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Interim("last draft".into())));
     assert_eq!(
-        notice(&mut adapter, SECOND),
-        Some(Output::Completed(Some("hold".into())))
+        notice(&mut adapter, Duration::from_secs(7)),
+        Some(Output::Recovered(RecoveredDraft {
+            reason: RecoveryReason::Deadline,
+            text: "last draft".into(),
+        }))
     );
     adapter.finish_close();
     peer.thread.join().unwrap();
@@ -340,19 +357,14 @@ fn peer_close_resolves_the_round_after_stop_and_during_recording() {
     adapter.stop_after_tail().unwrap();
     assert_eq!(
         notice(&mut adapter, SECOND),
-        Some(Output::Segment {
-            sequence: 1,
-            text: "tail".into()
-        })
-    );
-    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Final));
-    assert_eq!(
-        notice(&mut adapter, SECOND),
-        Some(Output::Completed(Some("tail".into())))
+        Some(Output::Recovered(RecoveredDraft {
+            reason: RecoveryReason::PeerClosed,
+            text: "tail".into(),
+        }))
     );
     peer.thread.join().unwrap();
 
-    // While recording: Claudio promotes the interim and ends the round normally.
+    // A peer close during recording keeps segment + tail as a single unconfirmed draft.
     let peer = spawn_peer(|socket, _| {
         text(socket, r#"{"type":"TranscriptText","data":"第一句"}"#);
         text(socket, r#"{"type":"TranscriptEndpoint"}"#);
@@ -377,13 +389,6 @@ fn peer_close_resolves_the_round_after_stop_and_during_recording() {
         notice(&mut adapter, SECOND),
         Some(Output::Interim("第二".into()))
     );
-    assert_eq!(
-        notice(&mut adapter, SECOND),
-        Some(Output::Segment {
-            sequence: 2,
-            text: "第二".into()
-        })
-    );
     // Nothing else is reported, and the recording thread is told to stop capture once.
     assert_eq!(notice(&mut adapter, Duration::from_millis(200)), None);
     assert!(take_peer_ended(id(5)));
@@ -391,13 +396,12 @@ fn peer_close_resolves_the_round_after_stop_and_during_recording() {
     // The capture tail still drains into the ended round without failing it.
     adapter.audio(&[0; 640]).unwrap();
     adapter.stop_after_tail().unwrap();
-    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Final));
     assert_eq!(
         notice(&mut adapter, SECOND),
-        Some(Output::Completed(Some(crate::live_diff::join(
-            "第一句",
-            "第二"
-        ))))
+        Some(Output::Recovered(RecoveredDraft {
+            reason: RecoveryReason::PeerClosed,
+            text: crate::live_diff::join("第一句", "第二"),
+        }))
     );
     peer.thread.join().unwrap();
 
@@ -412,9 +416,46 @@ fn peer_close_resolves_the_round_after_stop_and_during_recording() {
     assert_eq!(notice(&mut adapter, Duration::from_millis(200)), None);
     assert!(take_peer_ended(id(11)));
     adapter.stop_after_tail().unwrap();
-    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Final));
-    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Completed(None)));
+    assert_eq!(
+        notice(&mut adapter, SECOND),
+        Some(Output::Error(Failure::MissingFinal))
+    );
     peer.thread.join().unwrap();
+}
+
+#[test]
+fn failed_audio_or_close_write_preserves_observed_text_without_confirming_it() {
+    for (run, packet) in [(40, Uplink::Audio(vec![0; 4])), (41, Uplink::EndAudio)] {
+        // Shut only this loopback socket's write side: deterministic error before its next read.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let socket = WebSocket::from_raw_socket(Stream::Plain(client), tungstenite::protocol::Role::Client, None);
+        let (uplink, audio) = mpsc::sync_channel(1);
+        let (emit, events) = mpsc::sync_channel(DOWNLINK_REPORTS);
+        let mut round = CloudRound::default();
+        round.opened(Duration::ZERO);
+        round.received(&Frame::decode(br#"{"type":"TranscriptInterim","data":"keep"}"#).unwrap());
+        let mut helper = Helper {
+            run: id(run), socket, audio, emit,
+            shared: Arc::new(Shared { state: AtomicU8::new(LIVE), notice: Mutex::new(None) }),
+            round, epoch: Instant::now(), committed: String::new(), pending_interim: None, end_sent: false,
+        };
+        uplink.send(packet).unwrap();
+        assert!(matches!(helper.tick(), Next::Exit));
+        assert!(matches!(events.try_recv(), Ok(Out::PeerEnded(text)) if text == "keep"));
+        assert!(events.try_recv().is_err()); // no promoted segment, Final or Completed
+        // The owner can get EndAudio into the channel before learning the socket already closed.
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let (_tx, reports) = mpsc::channel();
+        let mut stream = ClaudeStream { run: id(run), uplink: tx, events: reports,
+            queue: VecDeque::new(), peer_ended: None, shared: helper.shared.clone(),
+            ended: true, finished: false };
+        stream.accept(Out::PeerEnded("keep".into()));
+        assert!(matches!(stream.poll().unwrap(),
+            Poll::Ready(Some((_, Event::Recovered(RecoveredDraft { reason: RecoveryReason::PeerClosed, .. }))))));
+    }
 }
 
 #[test]
@@ -527,4 +568,88 @@ fn cancel_releases_the_connection_promptly_and_refuses_more_audio() {
 fn tls_configuration_uses_the_bundled_roots() {
     let config = tls_config().unwrap();
     assert!(config.alpn_protocols.is_empty());
+}
+
+#[test]
+fn handshake_observation_reports_actual_peer_end_not_the_local_cancel_flag() {
+    let peer = spawn_peer(|socket, _| socket.close(None).unwrap());
+    let mut stream = connect(&peer.url, id(610)).unwrap();
+    assert_eq!(stream.observe_handshake(SECOND), Observation::PeerEnded);
+    assert!(!take_peer_ended(id(610))); // probe did not signal production capture
+    peer.thread.join().unwrap();
+}
+
+#[test]
+fn quiet_handshake_is_unknown_not_proof_of_liveness_or_a_close_handshake() {
+    let peer = spawn_peer(|socket, log| assert_eq!(next(socket, log), "close"));
+    let mut stream = connect(&peer.url, id(611)).unwrap();
+    assert_eq!(stream.observe_handshake(TICK * 2), Observation::NoTerminalObserved);
+    drop(stream);
+    peer.thread.join().unwrap();
+}
+
+/// The matching pong is a wire barrier: the worker consumed everything before
+/// it, without relying on a scheduler delay or polling away queued reports.
+fn wire_barrier(socket: &mut WebSocket<TcpStream>) {
+    let nonce = b"barrier".to_vec();
+    socket.send(Message::Ping(nonce.clone().into())).unwrap();
+    assert!(matches!(socket.read(), Ok(Message::Pong(data)) if data.as_ref() == nonce));
+}
+
+#[test]
+fn stalled_consumer_keeps_only_latest_tail_and_preserves_all_segments_and_terminal_pair() {
+    let (at, barrier) = mpsc::channel();
+    let peer = spawn_peer(move |socket, log| {
+        socket.get_ref().set_nodelay(true).unwrap();
+        let segment = |socket: &mut WebSocket<TcpStream>| {
+            text(socket, r#"{"type":"TranscriptInterim","data":"superseded"}"#);
+            text(socket, r#"{"type":"TranscriptInterim","data":"x"}"#);
+            text(socket, r#"{"type":"TranscriptEndpoint"}"#);
+        };
+        for _ in 1..MAX_SEGMENTS {
+            segment(socket);
+        }
+        wire_barrier(socket);
+        at.send(()).unwrap();
+        assert_eq!(next(socket, log), r#"{"type":"CloseStream"}"#);
+        segment(socket);
+        wire_barrier(socket);
+        at.send(()).unwrap();
+        assert_eq!(next(socket, log), "close");
+    });
+    let run = id(612);
+    let mut adapter = Adapter::new(run, "en", connect(&peer.url, run).unwrap()).unwrap();
+    barrier.recv_timeout(Duration::from_secs(8)).unwrap();
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Ready));
+    adapter.stop_after_tail().unwrap();
+    barrier.recv_timeout(SECOND).unwrap();
+    for sequence in 1..=MAX_SEGMENTS {
+        assert_eq!(notice(&mut adapter, SECOND), Some(Output::Interim("x".into())));
+        assert_eq!(notice(&mut adapter, SECOND), Some(Output::Segment { sequence, text: "x".into() }));
+    }
+    assert_eq!(notice(&mut adapter, SECOND), Some(Output::Final));
+    assert_eq!(notice(&mut adapter, SECOND),
+        Some(Output::Completed(Some(vec!["x"; MAX_SEGMENTS].join(" ")))));
+    adapter.finish_close();
+    peer.thread.join().unwrap();
+}
+
+#[test]
+fn accumulated_downlink_text_fails_before_slow_owner_reads_it() {
+    let first = "x".repeat(MAX_TEXT - 1);
+    let body = serde_json::json!({"type":"TranscriptInterim", "data":first}).to_string();
+    let peer = spawn_peer(move |socket, log| {
+        text(socket, &body);
+        text(socket, r#"{"type":"TranscriptEndpoint"}"#);
+        text(socket, r#"{"type":"TranscriptInterim","data":"超"}"#);
+        assert_eq!(next(socket, log), "close"); // owner has not polled once
+    });
+    let run = id(613);
+    let mut stream = connect(&peer.url, run).unwrap();
+    peer.thread.join().unwrap();
+    assert!(matches!(stream.poll(), Ok(Poll::Ready(Some((_, Event::Ready))))));
+    assert!(matches!(stream.poll(), Ok(Poll::Ready(Some((_, Event::Interim(t))))) if t == first));
+    assert!(matches!(stream.poll(), Ok(Poll::Ready(Some((_, Event::Segment { sequence: 1, .. }))))));
+    assert!(matches!(stream.poll(), Ok(Poll::Ready(Some((_, Event::Error(Failure::Protocol)))))));
+    assert!(stream.poll().is_err()); // no confirmed or recovered text after capacity failure
 }

@@ -52,7 +52,7 @@ pub fn project(view: &mut Preview, notice: Notice) -> (bool, Option<ConfirmedTex
                 });
             (cleared, delivery)
         }
-        Output::Error(_) => (view.clear_recording(id), None),
+        Output::Error(_) | Output::Recovered(_) => (view.clear_recording(id), None),
         Output::Ready | Output::Final => (false, None),
     }
 }

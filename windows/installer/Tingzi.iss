@@ -77,7 +77,6 @@ Filename: "{app}\v{#AppVersion}\TingziFloat\TingziFloat.exe"; Flags: nowait runa
 
 [UninstallRun]
 ; 先關掉語音浮窗，再用既有的移除腳本取消註冊並刪除捷徑。
-Filename: "{sys}\taskkill.exe"; Parameters: "/f /im TingziFloat.exe"; Flags: runhidden; RunOnceId: "StopFloat"
 Filename: "{cmd}"; Parameters: "/c """"{app}\RemoveTingzi.cmd"" /quiet"""; Flags: runhidden; RunOnceId: "RemoveTingzi"
 
 [Code]
@@ -460,9 +459,10 @@ begin
     2: Result := '這不是 64 位元的 Windows。';
     4: Result := '安裝內容不完整，或既有的聽字註冊和這個版本對不上。請重新下載安裝程式。';
     5: Result := '無法建立安裝資料夾。';
-    6: Result := '輸入法註冊失敗，已還原這次的變更。';
+    6: Result := '程式檔覆裝或初次輸入法註冊失敗，安裝已停止。';
     7: Result := '複製程式檔失敗，沒有註冊輸入法。';
-    8, 11: Result := '升級時更新登錄失敗。';
+    8: Result := '升級未完成；已還原這次覆裝所變更的程式檔與登錄值。';
+    11: Result := '升級未完成，而且無法完整還原。請勿繼續啟動新版；保留安裝記錄及仍在版本目錄內的 .tingzi-upgrade-* 備份供修復。';
     9: Result := '另一個聽字安裝正在進行，或只有 32 位元的註冊。';
     10: Result := '讀寫安裝資料夾時出錯。';
   else
@@ -488,13 +488,46 @@ begin
   Result := '''' + Value + '''';
 end;
 
+// Only the floating window for the registered installation and current login session.
+// A side-by-side preview may have exactly the same executable name.
+function RegisteredFloat: String;
+var
+  DllPath, Parent, Root: String;
+begin
+  Result := '';
+  if not RegQueryStringValue(HKLM64, ServiceKey, '', DllPath) then exit;
+  if CompareText(ExtractFileName(DllPath), 'TingziTextService64.dll') <> 0 then exit;
+  Parent := ExtractFileDir(DllPath);
+  Root := ExpandConstant('{commonpf64}\Tingzi');
+  if (CompareText(Parent, Root) <> 0) and not
+     ((CompareText(ExtractFileDir(Parent), Root) = 0) and IsProgramVersion(ExtractFileName(Parent))) then exit;
+  Result := Parent + '\TingziFloat\TingziFloat.exe';
+end;
+
+function StopRegisteredFloat(const Image: String): Boolean;
+var
+  Code: Integer;
+  Script: String;
+begin
+  Result := False;
+  if Image = '' then exit;
+  Script := '$session = [Diagnostics.Process]::GetCurrentProcess().SessionId; $stopped = 0; ' +
+    'foreach ($p in [Diagnostics.Process]::GetProcessesByName(''TingziFloat'')) { try { ' +
+    '$held = $p.Handle; if (($p.SessionId -eq $session) -and ($p.MainModule.FileName -ieq ' +
+    PowerShellQuoted(Image) + ')) { $p.Kill(); if ($p.WaitForExit(3000)) { $stopped = 1 } } ' +
+    '} catch {} finally { $p.Dispose() } }; if ($stopped) { exit 71 } else { exit 0 }';
+  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -Command "' + Script + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 71);
+end;
+
 // 完成程式檔複製與輸入法註冊後，才讓 Inno Setup 登記應用程式清單。
 function InstallPayload: String;
 var
   Code: Integer;
-  Payload, Archive, Output: String;
+  Payload, Archive, Output, PriorFloat: String;
 begin
   Result := '';
+  PriorFloat := RegisteredFloat;
   ExtractTemporaryFile('payload.zip');
   Archive := ExpandConstant('{tmp}\payload.zip');
   Payload := ExpandConstant('{tmp}\payload');
@@ -525,8 +558,8 @@ begin
   end;
   ReportInstallStage('正在完成安裝準備…');
   // 新版的語音浮窗和舊版用同一個單一執行個體名稱，舊版還開著時新版開不起來，所以先關掉舊版。
-  // 設定每改一次就存檔，關掉不會遺失設定。taskkill 找到並結束程式時回傳 0。
-  if WasInstalled and Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im TingziFloat.exe', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+  // 無法確認映像檔或仍在執行時，不冒然關閉預覽版等同名程序。
+  if WasInstalled and StopRegisteredFloat(PriorFloat) then
   begin
     FloatWasRunning_ := True;
     Log('Closed the running voice window; it will be opened again after setup.');
@@ -605,6 +638,7 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
+    StopRegisteredFloat(RegisteredFloat);
     DeletePersonalData := False;
     if not UninstallSilent then
       DeletePersonalData := MsgBox('要一併刪除你的個人資料嗎？' + #13#10#13#10 +

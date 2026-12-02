@@ -3,6 +3,7 @@
 
 use crate::deliver::Spot;
 use crate::dialogs::Kind;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -169,7 +170,7 @@ fn text_box(spot: &Spot) -> Option<HWND> {
 
 #[path = "win/b2_edit.rs"]
 mod b2_edit;
-pub use b2_edit::write_confirmed_edit;
+pub use b2_edit::{write_confirmed_edit, LiveField};
 
 /// Writes straight into a standard text box, without the clipboard. False when the field is not one.
 pub fn write_to_text_box(spot: &Spot, text: &str) -> bool {
@@ -778,37 +779,49 @@ fn local(name: &str) -> Vec<u16> {
 }
 
 /// Claims the single-instance name. False means another copy is already running.
-pub fn first_instance(name: &str) -> bool {
+pub fn first_instance(name: &str) -> std::io::Result<bool> {
     let name = local(name);
     // SAFETY: the name is null-terminated; the handle is kept for the life of the process on purpose.
-    unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())).is_ok() && GetLastError() != ERROR_ALREADY_EXISTS }
+    unsafe {
+        let handle = CreateMutexW(None, true, PCWSTR(name.as_ptr())).map_err(std::io::Error::other)?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(handle);
+            Ok(false)
+        } else {
+            Ok(true)
+        }
+    }
 }
 
 /// Raises a named signal in the copy that is already running. False when it could not be reached.
 pub fn signal(name: &str) -> bool {
     let name = local(name);
-    // SAFETY: the name is null-terminated and the handle is only used to raise the signal.
-    unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())).is_ok_and(|event| SetEvent(event).is_ok()) }
+    // SAFETY: OpenEventW returns an owned handle. Keep it alive through SetEvent,
+    // and close it on either success or failure.
+    unsafe {
+        let Ok(raw) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) else { return false };
+        let event = OwnedHandle::from_raw_handle(raw.0);
+        SetEvent(HANDLE(event.as_raw_handle())).is_ok()
+    }
 }
 
 /// Listens for the named signals for the life of the app, and calls `raised` with a signal's place in `names`.
 pub fn listen(names: Vec<String>, raised: impl Fn(usize) + Send + 'static) {
-    // Handles are plain numbers here so the list can move to the listening thread.
-    let events: Vec<isize> = names
-        .iter()
-        .filter_map(|name| {
-            let name = local(name);
-            // SAFETY: the name is null-terminated; auto-reset events start unsignalled.
-            unsafe { CreateEventW(None, false, false, PCWSTR(name.as_ptr())).ok() }.map(|event| event.0 as isize)
-        })
-        .collect();
-    if events.len() != names.len() {
-        return;
+    let mut owners = Vec::with_capacity(names.len());
+    for name in &names {
+        let name = local(name);
+        // SAFETY: the name is null-terminated. Each successful create hands us
+        // one owned reference, even if the named event already existed.
+        let event = unsafe {
+            let Ok(raw) = CreateEventW(None, false, false, PCWSTR(name.as_ptr())) else { return };
+            OwnedHandle::from_raw_handle(raw.0)
+        };
+        owners.push(event);
     }
     std::thread::spawn(move || {
-        let events: Vec<HANDLE> = events.into_iter().map(|event| HANDLE(event as *mut core::ffi::c_void)).collect();
+        let events: Vec<HANDLE> = owners.iter().map(|event| HANDLE(event.as_raw_handle())).collect();
         loop {
-            // SAFETY: the handles stay open for the life of the process.
+            // SAFETY: owners is held by this thread until it exits, including wait failures.
             let woken = unsafe { WaitForMultipleObjects(&events, false, INFINITE) };
             let index = woken.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
             if index >= events.len() {
@@ -1066,6 +1079,28 @@ pub fn tar() -> PathBuf {
     system_file("tar.exe")
 }
 
+/// Keep our whisper-cli and its descendants in an unnamed, non-inherited
+/// job object: even a forced stop of the owning app closes its last handle.
+/// On hosts which prohibit nested jobs the direct Child remains supervised.
+pub fn whisper_lifetime(child: &std::process::Child) -> Option<std::os::windows::io::OwnedHandle> {
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    // SAFETY: ownership of the newly created handle is transferred exactly once;
+    // the PROCESS handle is only borrowed while child is alive.
+    unsafe {
+        let job = CreateJobObjectW(None, PCWSTR::null()).ok()?;
+        let owner = OwnedHandle::from_raw_handle(job.0);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(),
+            std::mem::size_of_val(&limits) as u32).ok()?;
+        AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())).ok()?;
+        Some(owner)
+    }
+}
+
 /// Keeps a console program from flashing a window of its own.
 pub fn quiet(command: &mut Command) -> &mut Command {
     const NO_WINDOW: u32 = 0x0800_0000;
@@ -1265,6 +1300,34 @@ mod tests {
             let _ = DestroyWindow(open);
             let _ = DestroyWindow(locked);
         }
+    }
+
+    #[test]
+    fn named_signal_drops_its_handle_after_notifying() {
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        let name = format!("TingziTestSignalHandle-{}", std::process::id());
+        let wide_name = local(&name);
+        // SAFETY: the test owns the only persistent reference to a fresh auto-reset event.
+        let owner = unsafe {
+            OwnedHandle::from_raw_handle(CreateEventW(None, false, false, PCWSTR(wide_name.as_ptr())).unwrap().0)
+        };
+        assert!(signal(&name));
+        assert_eq!(unsafe { WaitForSingleObject(HANDLE(owner.as_raw_handle()), 0) }, WAIT_OBJECT_0);
+        drop(owner);
+        assert!(!signal(&name), "a sender kept the named event alive");
+    }
+
+    #[test]
+    fn partial_listener_creation_drops_earlier_events() {
+        let seed = format!("TingziTestPartialSignals-{}", std::process::id());
+        let busy = format!("{seed}-mutex");
+        let busy_name = local(&busy);
+        // SAFETY: a private mutex forces the second CreateEventW to fail (different object type).
+        let _mutex = unsafe {
+            OwnedHandle::from_raw_handle(CreateMutexW(None, false, PCWSTR(busy_name.as_ptr())).unwrap().0)
+        };
+        listen(vec![seed.clone(), busy], |_| panic!("a partial listener must never run"));
+        assert!(!signal(&seed), "the failed listener retained its first event");
     }
 
     #[test]

@@ -24,7 +24,7 @@ mod session;
 pub mod streaming_preview;
 use adapter::{Adapter, Transport};
 use session::Event;
-pub use session::{Failure, Notice, Output};
+pub use session::{Failure, Notice, Output, RecoveredDraft, RecoveryReason};
 
 use serde::Deserialize;
 use serde_json::json;

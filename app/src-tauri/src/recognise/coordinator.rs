@@ -2,8 +2,7 @@
 //! desktop verifies the selected provider before opening I/O. The B2 candidate
 //! uses this for opted-in Claude rounds; QA uses its own provider, never a production fallback.
 
-use super::controls::{Controls, Status};
-use super::presentation::ConfirmedText;
+use super::controls::{Controls, RoundEnd, Status};
 use super::session::{Failure, Notice};
 use crate::audio::b2::source::{Drain, DrainError, SourceFailure, Step};
 use std::{
@@ -52,7 +51,7 @@ pub enum StartError {
 /// The caller can finish the bounded wire-close handshake on the returned handle after
 /// publishing the text. Socket closure/EOF is never evidence of business completion.
 pub struct Completion<T, R> {
-    pub delivery: Option<(T, ConfirmedText)>,
+    pub result: RoundEnd<T>,
     pub round: R,
 }
 
@@ -276,17 +275,17 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
         let Poll::Ready(Some(notice)) = next else {
             return Ok(None);
         };
-        let delivery = self.ui.observe(notice);
+        let terminal = self.ui.observe_round(notice);
         // Ready may be the last of the two conditions after an early stop. Observing it
         // here also guarantees the Adapter has already written the complete pre-roll.
         self.finish_if_drained(id)?;
         if let Status::Failed(why) = self.ui.status {
             return Err(self.fail(id, why));
         }
-        if self.ui.status == Status::Finished {
+        if let Some(result) = terminal {
             let live = self.live.take().unwrap();
             return Ok(Some(Completion {
-                delivery,
+                result,
                 round: live.wire,
             }));
         }

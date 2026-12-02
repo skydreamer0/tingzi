@@ -1,7 +1,8 @@
 //! The most recent dictations, kept on this computer so text that did not land can be got back.
 
 use serde::{Deserialize, Serialize};
-use std::io::{self, Write};
+use std::io;
+use crate::paths::storage;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -26,6 +27,14 @@ pub struct Item {
     /// Opting in to Claude history does not opt in to learning from these entries.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub history_only: bool,
+    // Newer versions may attach privacy provenance. Older versions may display known text,
+    // but never rewrite unknown fields away or treat such history as learning input.
+    #[serde(flatten, skip_serializing, deserialize_with = "unknown_fields")]
+    pub(crate) newer_fields: bool,
+}
+
+fn unknown_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    std::collections::BTreeMap::<String, serde::de::IgnoredAny>::deserialize(d).map(|extra| !extra.is_empty())
 }
 
 fn file() -> PathBuf {
@@ -34,7 +43,19 @@ fn file() -> PathBuf {
 
 /// Newest first.
 pub fn load() -> Vec<Item> {
-    std::fs::read_to_string(file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    read_at(&file()).unwrap_or_default()
+}
+
+pub(crate) fn checked() -> io::Result<Vec<Item>> { load_at(&file()) }
+
+fn load_at(path: &Path) -> io::Result<Vec<Item>> {
+    let items = read_at(path)?;
+    if items.iter().any(|i| i.newer_fields) { return Err(io::ErrorKind::InvalidData.into()); }
+    Ok(items)
+}
+
+fn read_at(path: &Path) -> io::Result<Vec<Item>> {
+    storage::missing_default(storage::read(path, storage::USER_DATA).and_then(|bytes| Ok(serde_json::from_slice(&bytes)?)))
 }
 
 /// Deduplicate consecutive identical entries only within the same privacy domain.
@@ -47,20 +68,10 @@ fn push(list: &mut Vec<Item>, item: Item) {
 }
 
 fn append_at(path: &Path, text: &str, before: Option<String>, inserted: bool, history_only: bool) -> io::Result<()> {
-    let mut list = match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e),
-    };
+    let mut list = load_at(path)?;
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
-    push(&mut list, Item { at, text: text.to_owned(), before, inserted, history_only });
-    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    std::fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer(&mut tmp, &list)?;
-    tmp.flush()?;
-    tmp.persist(path)?;
-    Ok(())
+    push(&mut list, Item { at, text: text.to_owned(), before, inserted, history_only, newer_fields: false });
+    storage::replace(path, storage::USER_DATA, |out| Ok(serde_json::to_writer(out, &list)?))
 }
 
 pub fn add(text: &str, before: Option<String>, inserted: bool) {
@@ -113,8 +124,27 @@ pub fn clear() -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn r05_failed_history_read_never_replaces_old_entries() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("history.json");
+        append_at(&p, "新句", None, false, false).unwrap();
+        assert_eq!(load_at(&p).unwrap()[0].text, "新句");
+        let future = br#"[{"text":"future","at":1,"inserted":true,"future_privacy":true}]"#;
+        std::fs::write(&p, future).unwrap();
+        assert_eq!(read_at(&p).unwrap()[0].text, "future"); // read-only UI, not learning
+        assert!(load_at(&p).is_err());
+        assert!(append_at(&p, "不改新版本的紀錄", None, true, true).is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), future);
+        for bad in [b"".as_slice(), b"broken", b"null"] {
+            std::fs::write(&p, bad).unwrap();
+            assert!(append_at(&p, "不寫入", None, false, false).is_err());
+            assert_eq!(std::fs::read(&p).unwrap(), bad);
+        }
+    }
+
     fn item(text: &str, at: u64) -> Item {
-        Item { at, text: text.into(), before: None, inserted: true, history_only: false }
+        Item { at, text: text.into(), before: None, inserted: true, history_only: false, newer_fields: false }
     }
 
     #[test]
@@ -152,8 +182,8 @@ mod tests {
     #[test]
     fn a_repeat_replaces_the_previous_entry() {
         let mut list = vec![item("早安", 1)];
-        push(&mut list, Item { at: 2, text: "早安".into(), before: None, inserted: false, history_only: false });
-        assert_eq!(list, vec![Item { at: 2, text: "早安".into(), before: None, inserted: false, history_only: false }]);
+        push(&mut list, Item { at: 2, text: "早安".into(), before: None, inserted: false, history_only: false, newer_fields: false });
+        assert_eq!(list, vec![Item { at: 2, text: "早安".into(), before: None, inserted: false, history_only: false, newer_fields: false }]);
     }
 
     #[test]

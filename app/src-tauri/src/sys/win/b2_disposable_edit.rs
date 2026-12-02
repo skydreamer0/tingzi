@@ -298,6 +298,26 @@ fn confirmed_round_writes_only_the_disposable_process() {
         },
         allow: hwnd,
     };
+    // An originally empty native field can revise only this round's exact text.
+    // A moved caret or a same-length manual edit must suppress BOTH deletion and insertion.
+    let field = bound(handles[0]);
+    let anchor = LiveField::capture_native(field.spot).unwrap();
+    let here = || field.valid();
+    assert_eq!(anchor.apply_native("", "abc🙂", &here), ConfirmedWrite::Inserted);
+    assert_eq!(anchor.apply_native("abc🙂", "ax", &here), ConfirmedWrite::Inserted);
+    assert_eq!(field.read(), "ax");
+    field.set_selection(0, 0);
+    assert_eq!(anchor.apply_native("ax", "NO", &here), ConfirmedWrite::Refused);
+    assert_eq!(field.read(), "ax");
+    field.set_selection(0, -1);
+    assert!(replace_selection(handle(field.allow), &wide("zz"), SMTO_ABORTIFHUNG));
+    assert_eq!(field.selection(), (2, 2));
+    assert_eq!(anchor.apply_native("ax", "NO", &here), ConfirmedWrite::Refused);
+    assert_eq!(field.read(), "zz");
+    assert_eq!(anchor.apply_native("zz", "NO", &|| false), ConfirmedWrite::Refused);
+    field.set_selection(0, -1);
+    assert!(replace_selection(handle(field.allow), &wide(""), SMTO_ABORTIFHUNG));
+    assert!(bound(handles[1]).read().is_empty());
     let mut ui = Controls::default();
     let id = ui.begin(handles[0], None).unwrap();
     let notice = |output| Notice { run: id, output };
@@ -403,6 +423,7 @@ fn confirmed_round_writes_only_the_disposable_process() {
     // A full-value selection has provable boundaries without the fixture's content callback.
     ordinary.set_selection(0, -1);
     assert_eq!(ordinary.selection(), (0, 9));
+    assert!(LiveField::capture_native(ordinary.spot).is_none());
     assert_eq!(
         write_confirmed_edit(&ordinary.spot, FIXTURE, &|| ordinary.valid()),
         Some(ConfirmedWrite::Inserted)

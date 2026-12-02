@@ -14,9 +14,9 @@ use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSApplicationActivationOptions, NSApplicationActivationPolicy, NSPasteboard, NSRunningApplication, NSWorkspace};
 use objc2_foundation::NSString;
 use std::ffi::c_void;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -100,6 +100,17 @@ fn frontmost() -> Option<u32> {
 pub fn spot() -> Spot {
     let process = frontmost().unwrap_or(0);
     Spot { window: process as isize, process, focus: 0 }
+}
+
+/// A PID alone is not a native text/caret identity. Keep B2 text in its preview
+/// until a verified, range-addressed macOS writer is available.
+pub struct LiveField;
+impl LiveField {
+    pub fn capture(_: Spot) -> Option<Self> { None }
+    pub fn drafts(&self) -> bool { false }
+    pub fn apply(&self, _: &str, _: &str, _: &dyn Fn() -> bool) -> crate::deliver::ConfirmedWrite {
+        crate::deliver::ConfirmedWrite::Refused
+    }
 }
 
 /// There is no verified per-field native writer on this platform yet. B2 keeps the full
@@ -614,42 +625,42 @@ pub fn reveal(window: &tauri::WebviewWindow) {
 
 /// The socket the running copy listens on, named after the single-instance name.
 static SOCKET: OnceLock<PathBuf> = OnceLock::new();
-static LISTENER: Mutex<Option<UnixListener>> = Mutex::new(None);
+mod singleton;
+static LISTENER: Mutex<Option<singleton::Owner>> = Mutex::new(None);
 
-/// Claims the single-instance name. False means another copy is already running.
-pub fn first_instance(name: &str) -> bool {
-    let socket = SOCKET.get_or_init(|| data().join(format!("{name}.sock")));
-    if UnixStream::connect(socket).is_ok() {
-        return false;
-    }
-    // Nobody answered, so any file there was left by a copy that did not close properly.
-    let _ = std::fs::create_dir_all(data());
-    let _ = std::fs::remove_file(socket);
-    if let (Ok(listener), Ok(mut kept)) = (UnixListener::bind(socket), LISTENER.lock()) {
-        *kept = Some(listener);
-    }
-    true
+pub fn first_instance(name: &str) -> std::io::Result<bool> {
+    let dir = data();
+    std::fs::create_dir_all(&dir)?;
+    let socket = SOCKET.get_or_init(|| dir.join(format!("{name}.sock")));
+    let Some(owner) = singleton::claim(socket)? else { return Ok(false) };
+    *LISTENER.lock().map_err(|_| std::io::Error::other("instance listener unavailable"))? = Some(owner);
+    Ok(true)
 }
 
 /// Sends a named signal to the copy that is already running. False when it could not be reached.
 pub fn signal(name: &str) -> bool {
     let Some(socket) = SOCKET.get() else { return false };
-    UnixStream::connect(socket).and_then(|mut running| running.write_all(name.as_bytes())).is_ok()
+    // A simultaneous launch can observe the owner lock just before bind(). Retry
+    // connection only, never a write whose delivery status is unknown.
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    loop {
+        match UnixStream::connect(socket) {
+            Ok(mut running) => return running.write_all(name.as_bytes()).is_ok(),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused)
+                && std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => return false,
+        }
+    }
 }
 
 /// Listens for the named signals for the life of the app, and calls `raised` with a signal's place in `names`.
 pub fn listen(names: Vec<String>, raised: impl Fn(usize) + Send + 'static) {
-    let Some(listener) = LISTENER.lock().ok().and_then(|mut kept| kept.take()) else { return };
+    let Some(owner) = LISTENER.lock().ok().and_then(|mut kept| kept.take()) else { return };
     std::thread::spawn(move || {
-        for arrived in listener.incoming() {
+        let owner = owner; // keep the file lock for the whole listener lifetime
+        for arrived in owner.listener.incoming() {
             let Ok(mut arrived) = arrived else { continue };
-            let _ = arrived.set_read_timeout(Some(Duration::from_secs(2)));
-            let mut asked = String::new();
-            // A second launch that only checks whether a copy is running sends nothing.
-            if arrived.read_to_string(&mut asked).is_err() {
-                continue;
-            }
-            if let Some(index) = names.iter().position(|name| name == asked.trim()) {
+            if let Ok(Some(index)) = singleton::signal_index(&mut arrived, &names) {
                 raised(index);
             }
         }
@@ -881,6 +892,10 @@ pub fn gpu_driver() -> bool {
 pub fn tar() -> PathBuf {
     PathBuf::from("/usr/bin/tar")
 }
+
+/// macOS has no Win32 kill-on-close jobs. The local worker owns and reaps the
+/// child on orderly exit; the inherited scratch lock prevents early reclamation.
+pub fn whisper_lifetime(_child: &std::process::Child) {}
 
 /// Programs started from here never open a window of their own on macOS.
 pub fn quiet(command: &mut Command) -> &mut Command {

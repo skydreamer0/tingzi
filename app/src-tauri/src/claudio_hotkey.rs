@@ -103,17 +103,16 @@ fn seen(pressed: u16, down: bool) -> bool {
 /// (Claudio checks its sign-in here); otherwise the key works as usual.
 fn arm(app: &AppHandle) {
     let prefs = Settings::load();
-    let ready = crate::sys::focused_field_editable()
+    let ready = prefs.engine() == Engine::Claude
+        && crate::sys::focused_field_editable()
         && !crate::busy(app)
         && crate::recognise::claude::problem(crate::recognise::claude::Action::Dictate, &prefs.claude_dictation).is_none();
     let armed = TRIGGER.lock().unwrap_or_else(|p| p.into_inner()).as_mut().map(|t| t.armed(ready));
-    let Some(Armed::Recording { erase_space }) = armed else { return };
+    let Some(Armed::Recording { .. }) = armed else { return };
     crate::note_trigger(app, "Claude 觸發鍵");
-    // The held Space already typed one space; Claudio takes it back before recording.
-    if erase_space {
-        crate::sys::press_backspaces(1);
-    }
-    if !crate::claude_live::start_with(app, &prefs, erase_space) {
+    // The original Space passed to the host before this delayed arm. We cannot prove
+    // ownership of that character after a focus/selection change, so leave it untouched.
+    if !crate::claude_live::start_round(app, &prefs) {
         ended();
     }
 }

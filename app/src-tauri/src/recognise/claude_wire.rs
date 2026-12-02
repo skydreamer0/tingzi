@@ -5,13 +5,12 @@
     reason = "No authorized production transport is registered."
 )]
 
-use super::session::{Event, Pcm16Le};
+use super::session::{Event, Pcm16Le, RecoveryReason, MAX_TEXT};
 use serde_json::Value;
 use std::time::Duration;
 
 // Independently bound wire data: escaped JSON can exceed the decoded text limit.
-const MAX_FRAME: usize = 128 * 1024;
-const MAX_TEXT: usize = 64 * 1024;
+pub(super) const MAX_FRAME: usize = 128 * 1024;
 
 /// Application frames, not RFC 6455 Ping/Close or an acknowledgement.
 pub(super) enum Control {
@@ -116,7 +115,9 @@ impl Transcript {
                 self.segments += 1;
                 Some(Event::Segment {
                     sequence: self.segments,
-                    text: std::mem::take(&mut self.provisional),
+                    // A short final tail must not pin the largest prior interim
+                    // allocation in every queued immutable segment.
+                    text: std::mem::take(&mut self.provisional).into_boxed_str().into_string(),
                 })
             }
             _ => None,
@@ -143,9 +144,7 @@ enum Phase {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum StopReason {
     Endpoint,
-    NoData,
-    Deadline,
-    PeerClosed,
+    Recovery(RecoveryReason),
 }
 
 /// Historical helper outcome only. Neither this reason nor a fallback tail
@@ -240,14 +239,14 @@ impl CloudRound {
         };
         let elapsed = now.saturating_sub(since);
         if !received_text && elapsed >= NO_DATA {
-            return Some(self.finish(StopReason::NoData));
+            return Some(self.finish(StopReason::Recovery(RecoveryReason::NoData)));
         }
-        (elapsed >= FINAL_DEADLINE).then(|| self.finish(StopReason::Deadline))
+        (elapsed >= FINAL_DEADLINE).then(|| self.finish(StopReason::Recovery(RecoveryReason::Deadline)))
     }
 
     pub(super) fn peer_closed(&mut self) -> Option<HistoricalStop> {
         let pending = matches!(self.phase, Phase::Streaming | Phase::Stopping { .. });
-        let stop = pending.then(|| self.finish(StopReason::PeerClosed));
+        let stop = pending.then(|| self.finish(StopReason::Recovery(RecoveryReason::PeerClosed)));
         self.phase = Phase::Closed;
         stop
     }
@@ -339,6 +338,22 @@ mod tests {
     }
 
     #[test]
+    fn a_short_committed_segment_does_not_retain_the_largest_interim_allocation() {
+        let mut transcript = Transcript::default();
+        for sequence in 1..=3 {
+            let long = "緒".repeat(2_800);
+            transcript.preview(Message::Interim(&long));
+            transcript.preview(Message::Interim("短"));
+            let Some(Event::Segment { sequence: seen, text }) = transcript.preview(Message::Endpoint) else {
+                panic!("expected a committed segment");
+            };
+            assert_eq!(seen, sequence);
+            assert_eq!(text, "短");
+            assert_eq!(text.capacity(), text.len());
+        }
+    }
+
+    #[test]
     fn updates_only_the_current_segment_and_never_manufactures_a_round_final() {
         let mut transcript = Transcript::default();
         assert!(matches!(
@@ -391,7 +406,7 @@ mod tests {
         assert!(round.audio(&pcm).is_none());
         assert!(round.end_after_flush(t(8_101)).is_none());
         assert!(round.deadline(t(9_599)).is_none());
-        assert_eq!(round.deadline(t(9_600)).unwrap().reason, StopReason::NoData);
+        assert_eq!(round.deadline(t(9_600)).unwrap().reason, StopReason::Recovery(RecoveryReason::NoData));
         assert!(round.deadline(t(9_601)).is_none());
         assert!(round.peer_closed().is_none());
         assert!(round.keep_alive(t(30_000)).is_none());
@@ -429,14 +444,14 @@ mod tests {
         assert!(round.received(&empty).0.is_none());
         assert!(round.deadline(Duration::from_millis(1_500)).is_none());
         let stop = round.deadline(Duration::from_secs(5)).unwrap();
-        assert_eq!(stop.reason, StopReason::Deadline);
+        assert_eq!(stop.reason, StopReason::Recovery(RecoveryReason::Deadline));
         assert_eq!(stop.unconfirmed_tail, "hold");
         assert!(round.peer_closed().is_none());
 
         let mut round = CloudRound::default();
         round.opened(Duration::ZERO);
         round.received(&text);
-        assert_eq!(round.peer_closed().unwrap().reason, StopReason::PeerClosed);
+        assert_eq!(round.peer_closed().unwrap().reason, StopReason::Recovery(RecoveryReason::PeerClosed));
         assert!(round.peer_closed().is_none());
 
         let mut round = CloudRound::default();
