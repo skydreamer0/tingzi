@@ -504,9 +504,21 @@ pub fn share_with_text_service(simplified: bool, appearance: u32) -> std::io::Re
     user.create_subkey(LOOK_KEY)?.0.set_value("Theme", &appearance)
 }
 
-pub fn starts_at_login() -> bool {
-    RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY).and_then(|run| run.get_value::<String, _>("Tingzi")).is_ok()
+pub fn shared_choices_match(simplified: bool, appearance: u32) -> bool {
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    user.open_subkey(ENGINE_KEY).and_then(|key| key.get_value::<u32, _>("SimplifiedOutput")).ok() == Some(u32::from(simplified))
+        && user.open_subkey(LOOK_KEY).and_then(|key| key.get_value::<u32, _>("Theme")).ok() == Some(appearance)
 }
+
+pub fn login_state() -> std::io::Result<bool> {
+    match RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY).and_then(|run| run.get_value::<String, _>("Tingzi")) {
+        Ok(value) => Ok(!value.is_empty()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn starts_at_login() -> bool { login_state().unwrap_or(false) }
 
 pub fn set_login_start(enabled: bool) -> std::io::Result<()> {
     let (run, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY)?;
