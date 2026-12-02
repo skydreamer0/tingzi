@@ -47,7 +47,7 @@ fn receive(prototype: &Request, dir: &Path) -> Request {
     let file = dir.join(WAV_REQUEST);
     let asked = std::fs::read_to_string(&file).ok();
     let _ = std::fs::remove_file(file);
-    Request::OpenWav(asked.as_deref().map(str::trim).filter(|path| !path.is_empty()).map(PathBuf::from))
+    Request::OpenWav(asked.filter(|path| !path.is_empty()).map(PathBuf::from))
 }
 
 /// What the command line asks for. None means the arguments are not understood.
@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn only_the_wav_receiver_consumes_the_forwarded_path() {
         let dir = std::env::temp_dir().join(format!("tingzi-wav-{}-{:?}", std::process::id(), std::thread::current().id()));
-        let request = Request::OpenWav(Some(dir.join("測試 錄音.wav")));
+        let request = Request::OpenWav(Some(dir.join("測試 錄音.wav ")));
         let signal = prepare_signal(&request, &dir).unwrap();
         let prototype = &SIGNALS.iter().find(|(s, _)| *s == signal).unwrap().1;
         assert_eq!(signal, "TingziOpenWav");
