@@ -28,7 +28,7 @@ Traditional Chinese voice and Zhuyin (Bopomofo) input for Windows.
 
 </div>
 
-![Three steps: click the Tingzi icon and speak, the text appears at the cursor, fix homophones with Zhuyin](docs/images/how-it-works.svg)
+![Three steps: press the recording shortcut and speak, the text appears at the cursor, fix homophones with Zhuyin](docs/images/how-it-works.svg)
 
 Put the cursor in Notepad, a browser or any text field, press the recording shortcut and speak. When you finish, the text is inserted at the cursor. Speech recognition often picks the wrong character among Chinese homophones. When it does, switch to Tingzi's built-in Zhuyin input method and retype that character in place. You don't need another tool or a separate input method.
 

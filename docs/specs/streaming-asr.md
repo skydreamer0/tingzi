@@ -27,7 +27,7 @@
 
 | 擴充點 | Provider 必須履行的契約 |
 | --- | --- |
-| 登錄與選項 | [`claude.rs`](../../app/src-tauri/src/recognise/claude.rs) 的 `registered(choices)` 只在 `ClaudeDictation::use_claude_login` 開啟時回傳 `VoiceStream`。維護者 2026-12-01 接受讀取 Claude Code 登入狀態的使用條件風險；這個開關預設關閉，是唯一的啟用途徑——存好的引擎選擇、Lab 的暫時 Provider 與本機測試站都不能充作登錄。`readiness()` 只做本機資格檢查；`Capabilities` 分開宣告支援的語言、自動辨識與詞彙數量／UTF-8 位元組上限。不接受的選項在錄音前報錯，不暗中改語言或送出詞彙。 |
+| 登錄與選項 | [`claude.rs`](../../app/src-tauri/src/recognise/claude.rs) 的 `registered()` 在正式候選一律回傳 `None`。設定頁顯示「未開放」，既有偏好也不能啟用 Claude。下述資格與選項檢查是保留給供應商的契約。`readiness()` 只做本機資格檢查；`Capabilities` 分開宣告支援的語言、自動辨識與詞彙數量／UTF-8 位元組上限。不接受的選項在錄音前報錯，不暗中改語言或送出詞彙。 |
 | 音訊與期限 | [`native_coordinator.rs`](../../app/src-tauri/src/recognise/native_coordinator.rs) 把 [CPAL 串流擁有者](../../app/src-tauri/src/audio/b2/native.rs) 接上 Coordinator；[`source.rs`](../../app/src-tauri/src/audio/b2/source.rs) 的原生佇列約 250 ms，[Gate](../../app/src-tauri/src/recognise/session.rs) 的 Ready 前 PCM 上限在 Claude 產品為 4 秒（128,000 bytes），通用 QA 預設為 1 秒。Provider 的 `start_round` 不等待連線，原生執行緒持續清空佇列；`Approved::open` 在單一背景名額完成 DNS、認證與握手，並把可移交的傳輸交給該輪。未 Ready 的 PCM 只進有上限的 Gate；超出上限時明確結束，不靜默截斷句首。Provider 必須讓 DNS／認證／握手與後續寫入遵守取消及同一絕對期限；取消或逾時不等待執行緒 join，未移交的連線一定釋放。若 Provider 違約卡住，名額保留並拒絕再開，不會累積執行緒；Rust 無法強制終止任意阻塞 I/O，實際 Provider 必須在登錄前證明這些期限。現有候選開始至 Ready 最多 4 秒（2026-12-01 真實握手實測 0.85–1.33 秒，2 秒沒有餘裕），停錄後等原生尾段最多 2 秒，停錄至同輪定稿最多 10 秒。握手階段的 socket 讀取等待其餘下的期限，完成提升後才改回 100 ms 的短讀取逾時（讓 I/O 執行緒常醒來檢查計時器與取消）；用短逾時等 101 回覆會讓跨網路的連線必定失敗，本機對端測不出來。空收音、溢位或裝置中斷不能當成正常結尾。 |
 | 事件與關閉 | [`Transport`](../../app/src-tauri/src/recognise/adapter.rs) 負責把服務事件轉成 `Ready`、`Interim`、由 1 起算的 `Segment`、整輪 `Final`、`Completed` 或 `Error`；使用經核對的服務工作階段與本機錄音編號配對，不拿任何到達的事件套用到當前輪次。`poll()` 的 `Pending` 表示暫無可讀資料，`Ready(None)` 表示沒有應用層事件；正常定稿前的斷線、EOF 或對端 Close 不能交付定稿；Claude 對可挽回的內容回報獨立的 `Recovered` 結果。尾段送完才可 `end_audio`。只有同輪 `Final` 加明確 `Completed` 能交付一次；空白定稿不交付，逾時、錯輪、EOF 或 WebSocket Close 均不能替代。正常關閉交握在交付後獨立完成，不能拖住結果或再交付。 |
 
@@ -35,7 +35,7 @@
 
 ## Claudio 固定版移植對照
 
-基準：[Claudio `e89fde0`](https://github.com/ayushkumar1808/claudio/tree/e89fde01647961ce5da0d08d5ac8a9618f8cc11b)、聽字 #99 `f172431`、Lab #101 `35b5a00`。下表包含固定版實際存在的雲端 Helper、本機 Helper、主要介面和打包。**已有等效**指聽字有同類實作，不代表逐一實機驗收，也不代表 Claude Provider 已接通。
+基準：[Claudio `e89fde0`](https://github.com/ayushkumar1808/claudio/tree/e89fde01647961ce5da0d08d5ac8a9618f8cc11b)、聽字 #99 `f172431`、Lab #101 `35b5a00`。下表對照 Claudio 與 Rust 保留實作，包含固定版實際存在的雲端 Helper、本機 Helper、主要介面和打包。**已有等效**指聽字有同類實作，不代表逐一實機驗收，也不代表 Claude Provider 已接通。
 
 | Claudio 固定版的行為與來源 | 聽字 Rust 實作與待補項目 |
 | --- | --- |
@@ -92,7 +92,7 @@ Claudio README 宣告 MIT 是程式碼授權，不是服務授權。[Claude Code
 | 讀取失敗或內容無法解析時顯示警告圖示，不連線。 | `AuthProblem::Unreadable`、`Malformed`，`needs_login()` 為假。 | 已移植 |
 | 連線階段的致命錯誤同樣顯示鑰匙圖示。 | `refused()` 只把握手的 401、403 轉成 `Rejected`；其他狀態維持傳輸失敗。 | 已移植（範圍收窄到登入被拒） |
 | 權杖放在連線的授權標頭，不寫入磁碟，不寫入日誌。 | `Bearer` 不能複製、列印或序列化，只有寫標頭的程式能取值，用完覆寫記憶體。 | 已移植 |
-| 登入資料取自另一個程式存在系統裡的登入。 | `auth::ClaudeCode`：先用環境變數 `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` 產生的訂閱權杖），沒有才讀 Claude Code 存在設定目錄的登入檔 `.credentials.json`——Windows 在 `%USERPROFILE%\.claude`，並跟隨 `CLAUDE_CONFIG_DIR`。只讀不寫、不刷新、不複製到別處；檔案超過 1 MiB、不是檔案或讀不到時回報問題，訊息不帶路徑。 | 已實作（macOS 只讀檔案，金鑰圈條目名稱待實機驗證）；是否使用由設定頁的開關決定 |
+| 登入資料取自另一個程式存在系統裡的登入。 | `auth::ClaudeCode`：先用環境變數 `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` 產生的訂閱權杖），沒有才讀 Claude Code 存在設定目錄的登入檔 `.credentials.json`——Windows 在 `%USERPROFILE%\.claude`，並跟隨 `CLAUDE_CONFIG_DIR`。只讀不寫、不刷新、不複製到別處；檔案超過 1 MiB、不是檔案或讀不到時回報問題，訊息不帶路徑。 | 歷史版本 `51efdbe` 依設定檢查登入。正式候選沒有登錄供應商，會在讀取登入前返回。 |
 
 表格只說明固定候選曾實作的行為，不能作為發行或使用第三方訂閱憑證的授權。授權進度獨立見 [#111](https://github.com/skydreamer0/tingzi/pull/111)；本批不修改這段認證程式。
 
@@ -122,7 +122,7 @@ Claudio README 宣告 MIT 是程式碼授權，不是服務授權。[Claude Code
 | Ready 前的音訊無上限暫存。 | Claude Ready 前最多 4 秒（128,000 bytes，普通 QA 預設 1 秒）、上行佇列最多 256 包（約 5 秒），滿了就結束這一輪。 | 自行改變：限制記憶體用量 |
 | 停錄計時從使用者放開按鍵起算。 | 從最後一包音訊送出、`CloseStream` 送出時起算，相差一次佇列清空的時間。 | 自行改變：確保尾包送完才開始計時 |
 
-連線與登入來源都已接上，但要使用者首次點 Claude 並確認使用 Claude Code 登入（預設關閉）才會發生；未開啟時 `registered()` 回傳 `None`，每一條入口都還是在開麥克風前停下。上表是本機兩端測試加上一次真實握手（2026-12-01：升級要求被接受、假權杖 401）；另有 Windows 固定非敏感音檔實測音訊上行、即時稿與同一輪定稿通過，見 [#98 驗收紀錄](https://github.com/skydreamer0/tingzi/issues/98#issuecomment-7317664679)；這不等同實體麥克風或產品跨 App 驗收。
+歷史版本 `51efdbe` 允許使用者點選 Claude 並確認使用 Claude Code 登入。正式候選的 Claude 選項停用，舊版授權也無法開啟。上表是本機兩端測試加上一次真實握手（2026-12-01：升級要求被接受、假權杖 401）；另有 Windows 固定非敏感音檔實測音訊上行、即時稿與同一輪定稿通過，見 [#98 驗收紀錄](https://github.com/skydreamer0/tingzi/issues/98#issuecomment-7317664679)；這不等同實體麥克風或產品跨 App 驗收。
 
 ## Codex 逐句辨識
 

@@ -94,7 +94,7 @@
         <text x="92" y="30" font-size="10.500" text-anchor="end">明天早上九點開會</text>
         <g transform="translate(98,9) scale(0.5)"><rect x="2" y="6" width="60" height="53" rx="13" fill="#303897"/><use href="#face"/></g>
         <text x="14" y="64" font-weight="700" font-size="14">完成</text>
-        <text x="14" y="84">文字已插入並複製</text><text x="14" y="102">幾秒後縮回鍵帽。</text>
+        <text x="14" y="84">文字已插入並複製</text><text x="14" y="102">約一秒後隱藏。</text>
       </g>
       <g transform="translate(756.0,0)">
         <rect width="140" height="112" rx="12" fill="#FFFFFF" stroke="#BEC4E4"/>
