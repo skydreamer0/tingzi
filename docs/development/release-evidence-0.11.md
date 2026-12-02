@@ -1,5 +1,32 @@
 # 0.11 候選：工件與驗收證據
 
+## B2 本輪交付
+
+兩個平台皆以 [`0288113`](https://github.com/skydreamer0/tingzi/commit/02881138919a674dd29ddc4f57c711d008181b3f) 建置，內版 0.11.0。安裝摘要已列出三個實際捷徑。待命時浮窗隱藏，手冊已說明可用錄音快捷鍵，亦可從系統匣或選單列叫回浮窗。候選中的 Claude 仍顯示「未開放」。
+
+| 平台 | 工件 | 內層檔案 SHA-256 |
+| --- | --- | --- |
+| Windows x64 | [Tingzi-Setup-0.11.0-x64.exe](https://github.com/skydreamer0/tingzi/actions/runs/46915951484/artifacts/15626290408) | `416fdb00271a62e466abdac806dd8a13c46aead416a253084d34c0e527131af3` |
+| macOS arm64／x86_64 | [Tingzi-0.11.0-macos.dmg](https://github.com/skydreamer0/tingzi/actions/runs/46915951408/artifacts/15627495657) | `620bf94b4bb4c2c9008a3979807b4a7ef4cffc0be7f98b2efe37c68c0af7b672` |
+
+兩份 Actions 工件均已下載，比對內層檔案的 SHA-256、隨附校驗檔及 checkout SHA。[Windows CI](https://github.com/skydreamer0/tingzi/actions/runs/46915951484) 通過全新安裝、同版重裝與移除，跨版 job 略過。[macOS CI](https://github.com/skydreamer0/tingzi/actions/runs/46915951408) 通過兩架構封裝、來源、掛載與複本簽章檢查。獨立審查核對歷史供應商開關、安裝摘要及浮窗說明，指出四處文件問題，修正後逐項複核。
+
+### 哪些工作已經完成
+
+| 項目 | 已取得的證據 | 尚缺條件 |
+| --- | --- | --- |
+| Claudio → Rust | 已對照固定版 Claudio 的雲端及本機 helper、收音、暫定與定稿、按鍵、欄位更新、桌面提示與封裝。修正後的表格區分歷史同意流程與現行入口。[逐項對照](../specs/streaming-asr.md#claudio-固定版移植對照) | 純中文詞彙提升、跨 App 輸入與兩平台原生操作仍需實測。 |
+| 真實服務 | Windows `51efdbe` 以 10.426 秒合成 PCM 測一輪。Ready 875 ms，從啟動至首字 2,120 ms，25 次即時更新，停錄後 547 ms 出同輪定稿，零重送。[原始紀錄](https://github.com/skydreamer0/tingzi/issues/98#issuecomment-7317664679) | 第三方程式沿用訂閱的服務接入方式仍缺。服務方限制第三方程式代用使用者的訂閱憑證。[認證規範](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) |
+| App 整合 | `91ef66f` 的選擇與同意會登錄供應商；其直接後繼 `5e6caa8` 關閉正式 App 的供應商註冊。現行入口在存取憑證與開麥前返回。[關閉入口的提交](https://github.com/skydreamer0/tingzi/commit/5e6caa85a50bc3837e018da5dcd944f15cf9a35c) | 取得適用授權後，由正式安裝包驗按鍵、實體收音、放開定稿、原欄位只插一次、取消、重連及裝置交還。 |
+| Windows 跨版 | 官方 0.10.0 在已有 Microsoft 注音的繁中隔離桌面也會失敗。兩個架構註冊回傳成功，新的 x64 程序查詢聽字自己的 profile 得到 `0x80004005`，COM 仍可開啟。[原始安裝紀錄](https://github.com/skydreamer0/tingzi/issues/6#issuecomment-7268631879) | 在兩個架構分別註冊後觀測跨程序可見性，用已有可還原 0.10.0 的桌面驗升級、資料保留及回退。 |
+| macOS 實機 | 既有 Mac mini 的 `239f0db` 紀錄涵蓋通用工件掛載與簽章檢查。當時僅有虛擬音源，Gatekeeper 拒絕 ad hoc 工件。 | 本輪沒有連線重測實體收音、快捷鍵與權限。正式發布另需 Developer ID 簽章及公證。 |
+
+### 與 v0.10.0 的比較
+
+同台 Windows x64、相同 MSVC 最佳化設定、公開字典及 v0.10.0 benchmark，每版暖機後交錯五輪，每輪 9,286 鍵。正式版 `916b298` 與候選 `239f0db` 的結果表一致，兩者每鍵中位數均為 0.014 ms，全程 CPU 時間中位數均為 593.75 ms。另交錯五輪量得程序峰值工作集中位數各為 40,427,520 與 40,493,056 bytes。此次比較僅涵蓋注音引擎。兩版缺少同條件的整個語音 App 延遲、CPU 與記憶體測量；不能用歷史單輪服務資料推算效能分位數。
+
+## 先前候選的固定快照
+
 本頁記錄 2026-12-02 的固定快照。**已交付候選，不是發行許可。** `0.11.0-rc.1` 是驗收名稱，App／安裝器內部版本是 `0.11.0`。[PR #111](https://github.com/skydreamer0/tingzi/pull/111) 的起始產品候選 head 是 `672d76735be09453f584ef622ff9bc91d54a2c34`，base 是 `12de83cbe074eb72609eadad0f02649aa7a0802a`。文件、測具的後續修訂不是既有工件的 build SHA。請以 `git log -1 --format=%H -- docs/development/release-evidence-0.11.md` 取得這份表的修訂，不將自指 SHA 寫進檔案。
 
 ## 工件身分
