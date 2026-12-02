@@ -1445,6 +1445,10 @@ fn main() {
     // The editor callback never starts a second floating window or forwards a file via general IPC.
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--claude-draft-editor")) {
+        if !recognise::claude::product_available() {
+            eprintln!("{}", recognise::claude::PRODUCT_UNAVAILABLE);
+            std::process::exit(2);
+        }
         std::process::exit(if native_draft::editor(args).is_ok() { 0 } else { 2 });
     }
     let arguments: Vec<String> = std::env::args().skip(1).collect();

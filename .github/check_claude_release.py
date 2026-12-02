@@ -4,10 +4,16 @@ import sys
 from pathlib import Path
 
 app = Path(sys.argv[1]).resolve(strict=True)
-for mode in ("login", "connect", "keys"):
+for entry in (
+    ("--claudio-check", "login"),
+    ("--claudio-check", "connect"),
+    ("--claudio-check", "keys"),
+    ("--claude-draft-editor",),
+):
+    mode = entry[-1]
     # Do not pass any token, real audio, target address, or fixture credentials.
     result = subprocess.run(
-        [str(app), "--claudio-check", mode],
+        [str(app), *entry],
         capture_output=True,
         timeout=8,
         check=False,
