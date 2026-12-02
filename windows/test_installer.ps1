@@ -1,25 +1,39 @@
 ﻿# Installs, upgrades over, and removes the single installer on a disposable Windows machine, such as the
 # GitHub runner. It really registers the input method, so do not run it on a computer you use.
-param([Parameter(Mandatory)][string]$Installer, [switch]$LockProgramFiles, [string]$PreviousInstaller, [string]$PreviousSha256, [string]$CandidateManifest)
+param([Parameter(Mandatory)][string]$Installer, [switch]$LockProgramFiles, [string]$PreviousInstaller, [string]$PreviousSha256, [string]$CandidateManifest, [switch]$DisposableRollbackHost)
 $ErrorActionPreference = 'Stop'
+if ($PreviousInstaller -and (!$DisposableRollbackHost -and $env:GITHUB_ACTIONS -ne 'true')) {
+    throw 'Rollback changes HKLM and the current account. Run only on an approved disposable desktop; explicitly pass -DisposableRollbackHost there.'
+}
+if ($PreviousInstaller -and (![Environment]::Is64BitProcess -or $PSVersionTable.PSEdition -ne 'Desktop')) {
+    throw 'Run the published 0.10.0 rollback check under x64 Windows PowerShell 5.1.'
+}
 $uninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{D8B8670C-C282-48DE-8673-AFC4631934BA}_is1'
 $serviceKey = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{B6ECF4B2-9955-4C24-9BA8-3F7641F0792B}\InprocServer32'
 $root = Join-Path ${env:ProgramW6432} 'Tingzi'
 $data = Join-Path $env:LOCALAPPDATA 'Tingzi'
-function Service32 {
+if ($PreviousInstaller) {
+    # TingziLearning uses FOLDERID_LocalAppData. A redirected process environment is not isolation.
+    $known = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if (!$known -or [IO.Path]::GetFullPath((Join-Path $known 'Tingzi')) -ne [IO.Path]::GetFullPath($data)) {
+        throw 'The shell and the installed learning CLI must use the same disposable Local AppData.'
+    }
+}
+function Service32([switch]$Exists) {
     $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry32)
     try {
         $key = $base.OpenSubKey($serviceKey.Substring('Registry::HKEY_LOCAL_MACHINE\'.Length))
-        if ($key) { try { $key.GetValue('') } finally { $key.Dispose() } }
+        if ($key) { try { if ($Exists) { return $true }; $key.GetValue('') } finally { $key.Dispose() } }
     } finally { $base.Dispose() }
 }
-if ((Service32) -or (@($root, $data, $uninstallKey, $serviceKey) | Where-Object { Test-Path -LiteralPath $_ })) {
+if ((Service32 -Exists) -or (@($root, $data, $uninstallKey, $serviceKey) | Where-Object { Test-Path -LiteralPath $_ })) {
     throw 'Use a fresh disposable Windows machine. A Tingzi installation, registration or user data already exists.'
 }
 $logs = Join-Path ([IO.Path]::GetDirectoryName((Resolve-Path $Installer))) 'installer-logs'
 New-Item -ItemType Directory -Force $logs | Out-Null
 
 function Report {
+    $ErrorActionPreference = 'Continue' # A missing key must not mask the original installer failure.
     # What the installer and the registry say, so a failure on a machine nobody can log in to can be traced.
     Get-ChildItem $logs -Filter *.log | ForEach-Object { Write-Host "----- $($_.Name)"; Get-Content $_.FullName -Tail 60 }
     foreach ($view in '/reg:64', '/reg:32') { Write-Host "----- HKLM CLSID $view"; reg query 'HKLM\SOFTWARE\Classes\CLSID\{B6ECF4B2-9955-4C24-9BA8-3F7641F0792B}' /s $view 2>&1 | Write-Host }
@@ -39,66 +53,140 @@ function Install($name) {
 
 function Uninstall($name) {
     $command = (Get-ItemProperty $uninstallKey).UninstallString.Trim('"')
-    Start-Process -FilePath $command -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + (Join-Path $logs "$name.log") + '"') -Wait
+    $process = Start-Process -FilePath $command -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + (Join-Path $logs "$name.log") + '"') -Wait -PassThru
+    if ($PreviousInstaller) { Check ($process.ExitCode -eq 0) "$name exits with 0 (got $($process.ExitCode))" }
 }
 
 function WaitForRemoval($name) {
-    for ($i = 0; $i -lt 120 -and ((Test-Path $uninstallKey) -or (Test-Path $serviceKey) -or (Service32)); $i++) { Start-Sleep -Seconds 1 }
-    Check (!(Test-Path $uninstallKey) -and !(Test-Path $serviceKey) -and !(Service32)) "$name leaves no active registration"
+    for ($i = 0; $i -lt 120 -and ((Test-Path $uninstallKey) -or (Test-Path $serviceKey) -or (Service32 -Exists)); $i++) { Start-Sleep -Seconds 1 }
+    Check (!(Test-Path $uninstallKey) -and !(Test-Path $serviceKey) -and !(Service32 -Exists)) "$name removes the apps entry and both InprocServer32 keys"
 }
 
 if ($PreviousInstaller) {
-    if ($PreviousSha256 -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash -LiteralPath $PreviousInstaller).Hash -ne $PreviousSha256) {
-        throw 'Previous installer checksum missing or does not match.'
+    $oldVersion = '0.10.0'
+    $officialHash = '6ec6d9eee8933d9a1e90a27cdbcba82529b81b3165c6d1e7e55d68230b6a427d'
+    if ($PreviousSha256 -ne $officialHash -or (Get-FileHash -LiteralPath $PreviousInstaller).Hash -ne $officialHash) {
+        throw 'Expected the immutable official 0.10.0 Setup SHA-256.'
     }
-    if ((Get-FileHash -LiteralPath $Installer).Hash -eq $PreviousSha256) {
-        throw 'The rollback baseline and candidate must be different packages.'
-    }
-
-    $binaries = 'TingziTextService32.dll','TingziTextService64.dll','TingziFloat/TingziFloat.exe'
+    $candidateHash = (Get-FileHash -LiteralPath $Installer).Hash
+    if ($candidateHash -eq $officialHash) { throw 'The candidate and the baseline are the same installer.' }
     if (!$CandidateManifest) { throw 'Pass the candidate ZIP manifest to verify the installed binaries.' }
-    $manifest = Get-Content -LiteralPath $CandidateManifest -Raw | ConvertFrom-Json
-    $expected = @($binaries | ForEach-Object {
-        $name = $_
-        $record = @($manifest.files | Where-Object path -ceq $name)
-        Check ($record.Count -eq 1 -and $record[0].sha256 -match '^[0-9a-f]{64}$') "candidate manifest entry: $name"
-        $record[0].sha256.ToUpperInvariant()
-    })
-
-    function InstalledBinaries {
-        $registered = (Get-ItemProperty $serviceKey).'(default)'
-        $active = Split-Path $registered
-        Check ($registered -eq (Join-Path $active 'TingziTextService64.dll') -and $active -like "$root\v*") 'the active installation uses the versioned product path'
-        Check ((Service32) -eq (Join-Path $active 'TingziTextService32.dll')) 'the 32-bit registry view points to the same versioned directory'
-        foreach ($file in $binaries) {
-            (Get-FileHash -LiteralPath (Join-Path $active $file)).Hash
+    $manifest = Get-Content -LiteralPath $CandidateManifest -Encoding UTF8 -Raw | ConvertFrom-Json
+    if ($manifest.version -notmatch '^\d+\.\d+\.\d+$' -or [version]$manifest.version -le [version]$oldVersion) {
+        throw 'Invalid or non-upgrade candidate manifest version.'
+    }
+    $binaries = 'TingziTextService32.dll','TingziTextService64.dll','TingziSetup32.exe','TingziSetup64.exe',
+                'TingziKeyboard.exe','TingziLearning.exe','TingziFloat/TingziFloat.exe'
+    $files = 'voice-settings.json','user-phrases.txt','preferences.sqlite3','voice-learned.txt','voice-learning.json',
+             'whisper/downloads/ggml-rollback-fixture.bin'
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $evidence = Join-Path $logs 'published-rollback.jsonl'
+    [IO.File]::WriteAllText($evidence, '', $utf8)
+    function Receipt($stage, $facts) {
+        $line = [ordered]@{stage=$stage; utc=[DateTime]::UtcNow.ToString('o'); facts=$facts} | ConvertTo-Json -Compress -Depth 5
+        [IO.File]::AppendAllText($evidence, $line + [Environment]::NewLine, $utf8)
+    }
+    function FileHashes($base, $paths) {
+        $snapshot = [ordered]@{}
+        foreach ($relative in $paths) {
+            $path = Join-Path $base $relative
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing fixture or installed file: $relative" }
+            $snapshot[$relative] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+        }
+        return $snapshot
+    }
+    function VerifyHashes($actual, $reference, $what) {
+        foreach ($relative in $reference.Keys) {
+            Check ($actual[$relative] -ceq $reference[$relative]) "$what matches SHA-256: $relative"
         }
     }
+    function InstalledBinaries($version) {
+        $active = Join-Path $root "v$version"
+        $x64 = (Get-ItemProperty -LiteralPath $serviceKey).'(default)'
+        $x86 = Service32
+        Check ((Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion -eq $version) "apps entry reports $version"
+        Check ($x64 -eq (Join-Path $active 'TingziTextService64.dll')) "64-bit registration points to v$version"
+        Check ($x86 -eq (Join-Path $active 'TingziTextService32.dll')) "32-bit registration points to v$version"
+        $hashes = FileHashes $active $binaries
+        Receipt 'installed-identity' @{version=$version; registry64=$x64; registry32=$x86; binaries=$hashes}
+        return $hashes
+    }
+    function SeedPersonalData {
+        New-Item -ItemType Directory -Force (Join-Path $data 'whisper/downloads') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $data 'voice-settings.json'), '{"Online":false,"Engine":"local","LocalModel":"ggml-rollback-fixture.bin"}', $utf8)
+        [IO.File]::WriteAllText((Join-Path $data 'user-phrases.txt'), "ㄘㄜˋ-ㄕˋ 測試 0`r`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $data 'voice-learned.txt'), "ㄩˇ-ㄧㄣ 語音 0`r`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $data 'voice-learning.json'), '{"at":123456,"refused":["ㄏㄨㄟˊ-ㄊㄨㄟˋ\t回退"]}', $utf8)
+        # A synthetic binary, not a functional speech model: this checks storage preservation only.
+        [IO.File]::WriteAllBytes((Join-Path $data 'whisper/downloads/ggml-rollback-fixture.bin'), [byte[]](0,71,71,77,76,127,128,255))
+        $learning = Join-Path $root "v$oldVersion\TingziLearning.exe"
+        $tsv = Join-Path $logs 'synthetic-import.tsv'
+        [IO.File]::WriteAllText($tsv, "rollback-test`tㄘㄜˋ-ㄕˋ`t測試`t2`r`n", $utf8)
+        & $learning on
+        Check ($LASTEXITCODE -eq 0) 'old learning CLI creates its own real SQLite schema'
+        & $learning import $tsv
+        Check ($LASTEXITCODE -eq 0) 'old learning CLI imports a known choice'
+    }
+    function VerifyLearnedRow($version, $label) {
+        $export = Join-Path $logs ("synthetic-" + $label + '-' + [guid]::NewGuid().ToString('N') + '.tsv')
+        & (Join-Path $root "v$version\TingziLearning.exe") export $export
+        Check ($LASTEXITCODE -eq 0) "$label can export SQLite choices using the installed CLI"
+        Check ([IO.File]::ReadAllLines($export, $utf8) -ccontains "rollback-test`tㄘㄜˋ-ㄕˋ`t測試`t2") "$label reads the known learning row with its original count"
+    }
+    function VerifyPersonalData($label) {
+        $saved = FileHashes $data $files
+        Receipt $label @{data=$saved}
+        VerifyHashes $saved $before "$label personal data"
+    }
+    $expected = [ordered]@{}
+    foreach ($name in $binaries) {
+        $record = @($manifest.files | Where-Object path -ceq $name)
+        Check ($record.Count -eq 1 -and $record[0].sha256 -match '^[0-9a-f]{64}$') "unique candidate manifest entry: $name"
+        $expected[$name] = $record[0].sha256.ToUpperInvariant()
+    }
 
-    Check ((Run 'previous-install' $PreviousInstaller) -eq 0) 'previous installer starts from a clean machine'
-    $previous = @(InstalledBinaries)
-    Check ($previous.Count -eq $binaries.Count) 'baseline contains all three program binaries'
-    New-Item -ItemType Directory -Force -Path $data | Out-Null
-    Set-Content -LiteralPath (Join-Path $data 'voice-settings.json') -Value '{"Online":false,"Engine":"local"}'
-    [IO.File]::WriteAllText((Join-Path $data 'user-phrases.txt'), ('su3-cl3 試詞 0' + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
-    $files = 'voice-settings.json','user-phrases.txt'
-    $settingsAndWords = { ($files | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $data $_)).Hash }) -join ',' }
-    $before = & $settingsAndWords
+    $stage = 'previous-install'
+    try {
+        Receipt 'inputs' @{previousSetup=$officialHash; candidateSetup=$candidateHash; candidateVersion=$manifest.version; manifest=(Get-FileHash -LiteralPath $CandidateManifest).Hash}
+        $code = Run $stage $PreviousInstaller
+        Check ($code -eq 0) "official 0.10.0 first installation (exit $code); upgrade and rollback have not run"
+        $previous = InstalledBinaries $oldVersion
+        $stage = 'seed-baseline'
+        SeedPersonalData
+        VerifyLearnedRow $oldVersion 'baseline'
+        $before = FileHashes $data $files
+        Receipt $stage @{data=$before}
 
-    Install 'previous-to-candidate'
-    $candidate = @(InstalledBinaries)
-    Check (($candidate -join ',') -eq ($expected -join ',')) 'installed program binaries match the candidate ZIP manifest'
-    Check (($candidate -join ',') -ne ($previous -join ',')) 'the candidate replaces the previous program files'
-    Check ($before -eq (& $settingsAndWords)) 'upgrade keeps settings and custom words unchanged'
+        $stage = 'previous-to-candidate'
+        Install $stage
+        $candidate = InstalledBinaries $manifest.version
+        VerifyHashes $candidate $expected 'installed candidate program'
+        Check (@($binaries | Where-Object { $candidate[$_] -ne $previous[$_] }).Count -gt 0) 'candidate binary set is not the baseline'
+        VerifyPersonalData 'after-upgrade'
+        VerifyLearnedRow $manifest.version 'upgrade'
 
-    Uninstall 'candidate-for-rollback'
-    WaitForRemoval 'candidate uninstall'
-    Check ((Run 'rollback-previous' $PreviousInstaller) -eq 0) 'the pinned previous installer can be restored'
-    $restored = @(InstalledBinaries)
-    Check (($restored -join ',') -eq ($previous -join ',')) 'rollback restores the three previous binaries byte for byte'
-    Check ($before -eq (& $settingsAndWords)) 'rollback keeps settings and custom words unchanged'
-    Uninstall 'rollback-cleanup'
-    WaitForRemoval 'rollback fixture cleanup'
+        $stage = 'candidate-for-rollback'
+        Uninstall $stage
+        WaitForRemoval $stage
+        Receipt 'candidate-removed' @{appsEntry=$false; inproc32=$false; inproc64=$false}
+        VerifyPersonalData 'after-uninstall-before-reinstall'
+
+        $stage = 'rollback-previous'
+        $code = Run $stage $PreviousInstaller
+        Check ($code -eq 0) "official 0.10.0 reinstall (exit $code)"
+        $restored = InstalledBinaries $oldVersion
+        VerifyHashes $restored $previous 'restored official program'
+        VerifyPersonalData 'after-rollback'
+        VerifyLearnedRow $oldVersion 'rollback'
+
+        $stage = 'rollback-cleanup'
+        Uninstall $stage
+        WaitForRemoval $stage
+        Receipt 'passed' @{lifecycle='old -> candidate -> keep-data uninstall -> old'}
+    } catch {
+        Receipt 'stopped' @{stage=$stage; reason=$_.Exception.Message; subsequentSteps='NOT RUN'}
+        throw
+    }
     Write-Host 'Published installer upgrade and rollback checks passed.'
     return
 }
