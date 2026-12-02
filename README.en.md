@@ -30,7 +30,7 @@ Traditional Chinese voice and Zhuyin (Bopomofo) input for Windows.
 
 ![Three steps: click the Tingzi icon and speak, the text appears at the cursor, fix homophones with Zhuyin](docs/images/how-it-works.svg)
 
-Put the cursor in Notepad, a browser or any text field, click the Tingzi icon at the edge of the screen and speak. When you finish, the text is inserted at the cursor. Speech recognition often picks the wrong character among Chinese homophones. When it does, switch to Tingzi's built-in Zhuyin input method and retype that character in place. You don't need another tool or a separate input method.
+Put the cursor in Notepad, a browser or any text field, press the recording shortcut and speak. When you finish, the text is inserted at the cursor. Speech recognition often picks the wrong character among Chinese homophones. When it does, switch to Tingzi's built-in Zhuyin input method and retype that character in place. You don't need another tool or a separate input method.
 
 The app itself, its settings and the detailed manuals are in Traditional Chinese. Labels quoted below are given in Chinese with an English gloss.
 
@@ -52,7 +52,7 @@ The app itself, its settings and the detailed manuals are in Traditional Chinese
 
 1. Download `Tingzi-Setup-<version>-x64.exe` from [Releases](https://github.com/skydreamer0/tingzi/releases/latest).
 2. Double-click it and follow the steps; choose Yes when Windows asks whether to allow changes.
-3. When it finishes, the voice window appears at the right of the screen and walks you through choosing a microphone and a recognition method. Press Windows+Space to switch to 聽字・注音與語音輸入法.
+3. On first launch, Tingzi guides you through choosing a microphone and a recognition method. It then waits in the system tray. Press Windows+Space to switch to 聽字・注音與語音輸入法.
 
 While setup runs, it shows when it is unpacking files, copying files and registering the input method, or adding Tingzi to your keyboards. Setup adds Tingzi to your keyboards (adding Chinese (Taiwan) if it is missing) and downloads the Microsoft Edge WebView2 Runtime if it is missing. You don't need .NET. Running a newer installer on a computer that has Tingzi upgrades it; to uninstall, open Windows Settings → Apps → Installed apps and choose Uninstall. Versions up to 0.7.7 came as a ZIP with `InstallTingzi.cmd`. See the [Windows manual](windows/README.md) for other details.
 
@@ -64,7 +64,7 @@ While setup runs, it shows when it is unpacking files, copying files and registe
 ## Quick start
 
 1. Click in the body of a Notepad document so the cursor is where you want the text.
-2. Click the Tingzi icon at the edge of the screen, or press **Ctrl+Alt+R**, and start speaking. Press it again to stop.
+2. Press **Ctrl+Alt+R** to start speaking and press it again to stop. You can also choose 開始／停止錄音 (Start/stop recording) from the system tray.
 3. The text is inserted at the cursor and also copied to the clipboard.
 4. If a homophone came out wrong, press **Windows+Space** and switch to 聽字・注音與語音輸入法 (Tingzi Zhuyin and Voice Input). Delete the wrong character, type its Zhuyin in place, press **↓** to choose a character, then press **Enter**.
 
@@ -81,7 +81,7 @@ If you'd rather hold a key while you talk and send on release, choose 按住說�
 
 ![The voice bar, the edit card shown after a field change, and its six states](docs/images/voice-bar.svg)
 
-- **An always-available bar**: normally just an icon at the screen edge, which you can drag to the left or right side. It expands while recording, recognizing and refining, and shows whether the current sentence is being recognized online or locally. The editor and bar fold back toward the edge where the icon sits.
+- **The recording overlay** stays hidden when idle and shows progress during recording and recognition. To open it while idle, choose 顯示／找回浮窗 (Show overlay) from the system tray.
 - **No pasting into the wrong field**: if you move to another field while recording, the text isn't pasted there. It stays in an editable card and is already on the clipboard.
 - **Spoken-language cleanup**: removes leading fillers such as 嗯 and 呃 and stuttered repeats, and adds Chinese punctuation, without rewriting the sentence.
 - **Custom words and replacement rules**: names and terms you add are spelled correctly first. For words that are always misheard, or English capitalization, add rules of the form "what was heard → what to write".
