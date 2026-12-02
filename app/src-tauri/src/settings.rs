@@ -228,6 +228,34 @@ impl Settings {
         None
     }
 
+    /// Use this strict path before changing any live shortcut. The more lenient
+    /// load() is only the runtime fallback, never permission to replace a file.
+    pub fn load_for_edit() -> io::Result<Self> {
+        Self::read_for_edit(&Self::file()).map(|(_, prefs)| prefs)
+    }
+
+    fn read_for_edit(file: &Path) -> io::Result<(serde_json::Value, Self)> {
+        use serde_json::Value;
+        let raw: Value = match std::fs::read(file) {
+            Ok(raw) => serde_json::from_slice(&raw)?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((Value::Object(Default::default()), Self::default())),
+            Err(err) => return Err(err),
+        };
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "unsupported or invalid stored choices");
+        // A newer engine/shortcut must not be silently saved as an older
+        // fallback just because this version can still display the settings.
+        let fields = raw.as_object().ok_or_else(invalid)?;
+        if let Some(engine) = fields.get("Engine").filter(|value| !value.is_null()) {
+            serde_json::from_value::<Engine>(engine.clone()).map_err(|_| invalid())?;
+        }
+        if let Some(keys) = fields.get("Hotkey").filter(|value| !value.is_null()) {
+            serde_json::from_value::<Hotkey>(keys.clone()).map_err(|_| invalid())?;
+        }
+        let prefs: Self = serde_json::from_value(raw.clone())?;
+        if prefs.problem().is_some() { return Err(invalid()); }
+        Ok((raw, prefs))
+    }
+
     /// The preference file and the OS have separate failure boundaries.
     pub fn store(&self) -> io::Result<()> {
         if !self.store_file()? {
@@ -245,18 +273,7 @@ impl Settings {
 
     fn store_file_at(&self, file: &Path) -> io::Result<bool> {
         use serde_json::Value;
-        let mut stored = match std::fs::read(file) {
-            Ok(raw) => {
-                let old: Value = serde_json::from_slice(&raw)?;
-                // Rendering defaults on read is useful, but must never authorize overwriting damaged data.
-                if !old.is_object() || serde_json::from_value::<Self>(old.clone())?.problem().is_some() {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid stored choices"));
-                }
-                old
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Value::Object(Default::default()),
-            Err(err) => return Err(err),
-        };
+        let (mut stored, _) = Self::read_for_edit(file)?;
         // Patch known fields into the file; never expose additional on-disk fields to the webview.
         fn update(old: &mut Value, value: Value) {
             match (old, value) {
@@ -301,8 +318,9 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(saved["Future"][1]["name"], "甲");
         assert_eq!(saved["Hotkey"]["FutureKey"], 5);
-        for broken in ["{", "[]", r#"{"KeepHistory":"yes"}"#] {
+        for broken in ["{", "[]", r#"{"KeepHistory":"yes"}"#, r#"{"Engine":"future-provider"}"#, r#"{"Hotkey":{"FutureChord":[1,2]}}"#] {
             std::fs::write(&file, broken).unwrap();
+            assert!(Settings::read_for_edit(&file).is_err());
             assert!(Settings::default().store_file_at(&file).is_err());
             assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
         }

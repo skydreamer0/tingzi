@@ -171,7 +171,9 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
             return Err(problem);
         }
     }
-    let before = Settings::load();
+    // Do not use a default picked by the lenient runtime loader for rollback.
+    // Reject unreadable and newer-format files before binding any shortcut.
+    let before = Settings::load_for_edit().map_err(|_| "原設定無法讀取或使用較新格式，未變更設定或快捷鍵。".to_string())?;
     if before.engine() != prefs.engine() {
         if matches!(*app.state::<crate::Session>().state.lock().unwrap(), "recording" | "working") {
             return Err("錄音或辨識中，請在完成後切換。".into());
@@ -210,7 +212,8 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
     let shared = crate::sys::share_with_text_service(prefs.simplified, prefs.appearance);
     let zhuyin_write = zhuyin.save();
     let observed = crate::sys::zhuyin_choices();
-    let startup_write = if crate::sys::login_state().ok() == Some(startup) { Ok(()) } else { set_login_start(startup) };
+    // An unrelated edit must not silently repair a login entry with a different target.
+    let startup_write = if starts_at_login() == startup { Ok(()) } else { set_login_start(startup) };
     let mut receipt = SaveReceipt { file_verified, unconfirmed: Vec::new(), zhuyin: observed, startup: crate::sys::login_state().ok() };
     receipt.verify("注音的繁簡與外觀", shared, crate::sys::shared_choices_match(prefs.simplified, prefs.appearance));
     if crate::sys::PLATFORM == "windows" {
