@@ -43,7 +43,7 @@
 | 雲端 Helper：解析當輪暫定文字、段落端點、轉寫錯誤及一般錯誤；忽略空暫定或無法辨識的事件（[Helper 接收事件](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/helper/claudio-voice.ts#L148-L194)）。 | **本輪補上 Rust 解碼**：[`claude_wire.rs`](../../app/src-tauri/src/recognise/claude_wire.rs) 對照固定版與 #95，區分暫定、段落端點及兩類服務錯誤，保留 UTF‑8 並限制訊息大小；端點只封存當前暫定前段，不會自行產生整輪完成。解碼不讀帳號、不連線、不登錄 Provider；先前單次真實服務已取得暫定與同輪定稿；錯誤分支、晚到事件及其他結束路徑沒有同等的真實服務證據。 |
 | Claudio：最後一段先放在暫定槽；段落完成才累入已定稿前段。Live Diff Renderer 直接改寫焦點欄位未變部分之外的尾字（[`dictate.swift` 文字呈現](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L662-L726)）。 | **已移植（待實機）**：[`live_diff.rs`](../../app/src-tauri/src/live_diff.rs) 逐行對應 `applyTranscript`／`renderLive`：已定稿段落不再退格，只改暫定尾段；以共同前綴計算退格數與要打的尾字，字元單位同 Swift `Character`（擴充字素叢集）。[`claude_live.rs`](../../app/src-tauri/src/claude_live.rs) 在錄音中每次預覽更新就對錄音開始的欄位送出退格與 Unicode 按鍵（`sys::press_backspaces`、`sys::type_text`，macOS 每 40 字一批），定稿時再以同一個 diff 改成最終文字，不經剪貼簿。差異見下方「即時出字的平台差異」。 |
 | Claudio：停錄送尾音與應用層結束命令，分別處理段落端點、無新資料、最後安全期限和連線關閉；超時或無端點關閉時升格暫定文字（[Helper finalize](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/helper/claudio-voice.ts#L195-L294)）。 | **已移植（待服務驗收）**：[`claude_transport.rs`](../../app/src-tauri/src/recognise/claude_transport.rs) 照原 Helper 停錄後等端點、1.5 s 無資料、5 s 安全期限或對端關閉，結束時把未升格的暫定尾稿升格成最後一段，再送整輪 `Final` 與 `Completed`。錄音中服務關閉時同樣升格、自動停錄並照常結束，不顯示錯誤；已即時輸入的字保留，最後以整輪文字做一次 diff。既有固定音檔僅證明一條成功定稿路徑，不涵蓋所有結束條件。 |
-| 固定版雲端語言與詞彙：英文預設、固定英文 Keyterms 及其上限／編碼規則。 | **已移植（待服務驗收）**：連線網址照原 Helper 帶入語言（未指定時用 `en`）、端點參數與 Keyterms（Claudio 的全域詞彙加上使用者詞彙，上限 50）。服務端是否接受繁中／混語、使用者詞彙是否生效仍未驗。 |
+| 固定版雲端語言與詞彙：英文預設、固定英文 Keyterms 及其上限／編碼規則。 | **已移植（待服務驗收）**：聽字首次在設定頁啟用時選繁中，亦可選英文。兩種語言參數都有成功握手；這不證明繁中或混語辨識品質。詞彙依 2.1.332 改送標頭；聽字沒有搬入作者的私人專案詞表，純中文詞彙在清洗後不會送出，服務採用詞彙的效果未驗。 |
 | Swift：觸發鍵（Space、右 Option、右 Command、Caps Lock、F13–F15）、Hold/Toggle、長按門檻 0.20 秒（0.05–0.60）與短按透傳、Space 觸發時先退格、沒打出字時補回空白、焦點資格判斷與瀏覽器放行（[`dictate.swift` 按鍵狀態機](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L338-L433)、[可輸入判斷](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/dictate.swift#L727-L789)）。 | **已移植（待實機）**：[`claudio_trigger.rs`](../../app/src-tauri/src/claudio_trigger.rs) 逐行對應 `handleHold`／`handleToggle`／`armRecording` 的狀態機；[`claudio_hotkey.rs`](../../app/src-tauri/src/claudio_hotkey.rs) 以 Windows 低階鍵盤掛鉤（`WH_KEYBOARD_LL`）或 macOS 事件攔截（`CGEventTap`）餵入按鍵並決定吞鍵。設定在「Claude 辨識偏好」：觸發鍵（預設沿用錄音快捷鍵）、口述方式、按住多久開始。`sys::focused_field_editable` 在 macOS 照搬四種 AX 角色、19 個瀏覽器與可設值排除清單；Windows 以 UI Automation 對應。只在引擎是 Claude 且選了觸發鍵時作用。 |
 | Swift：選單列狀態（🎙／●／🎙⚠️／🎙🔑，錯誤 2 秒後恢復）、錄音開始「Tink」與停止「Pop」提示音（`soundFeedback`，預設開）、選單第一行「Hold Space to dictate」、偏好視窗和本機日誌。 | **已移植（待實機）**：[`claudio_hotkey.rs`](../../app/src-tauri/src/claudio_hotkey.rs) 的 `mark` 在 macOS 選單列圖示旁顯示 ●、🎙⚠️、🎙🔑，錯誤 2 秒後回到原狀；🎙🔑 只用於登入過期或服務拒絕登入（`AuthProblem::needs_login`，即 401／403），其他錯誤與服務的非致命錯誤用 🎙⚠️。閒置時不加文字，由聽字自己的選單列圖示代表 🎙。Windows 系統匣沒有標題文字，狀態由既有的提示文字顯示。系統匣選單第一行顯示「按住 〈鍵〉 以 Claude 口述」或「按一下…」，隨設定更新。提示音為「Claude 辨識偏好」的「提示音」開關，macOS 播放同一組系統音效，Windows 用系統的「Speech On／Speech Off」。日誌刻意不寫逐字稿，見下方差異。 |
 | 固定版原始碼附的 wrapper 路由至 [Python／MLX 本機 Helper](https://github.com/ayushkumar1808/claudio/blob/e89fde01647961ce5da0d08d5ac8a9618f8cc11b/helper/claudio-voice-local.py)，採停止後辨識，首次模型下載可能耗時；這不是雲端流程；DMG 另編譯 TypeScript 雲端 Helper。 | **有產品替代但非逐項移植**：聽字原有本機語音引擎、模型管理與安裝路徑。未移植原 MLX Wrapper 或完全相同的模型、等待及錯誤語意；不得算作 Claude 雲端接入，也不為此新增 Python runtime。 |
@@ -74,7 +74,7 @@
 
 Claudio README 宣告 MIT 是程式碼授權，不是服務授權。[Claude Code 語音文件](https://code.claude.com/docs/en/voice-dictation) 描述的是原生客戶端；[作者提交的 cookbook 建議](https://github.com/anthropics/claude-cookbooks/issues/653) 尚不是受支援的接入契約。維護者 2026-12-01 決定接受讀取 Claude Code 登入狀態在使用條件上的風險，維持非官方標示並預設關閉。
 
-**真實服務驗收：只做握手。** 2026-12-01 用這台電腦的 Claude Code 登入開過真實連線（見 `--claudio-check connect`）：`zh-TW`、`en` 的升級要求都被接受，實測 0.85–1.33 秒，假權杖被回 HTTP 401。音訊還沒送過；下一步用固定非敏感音檔依序驗證音訊上行、暫定稿與同一輪定稿，然後補平台實機和跨 App 驗收。
+**真實服務證據分兩次。** 握手測試確認 `zh-TW`、`en` 都能升級，實測 0.85–1.33 秒，假權杖回 HTTP 401。另在 Windows 固定版 `51efdbe`，一段經授權的非敏感合成音檔確實送到服務，收到 25 次暫定更新，停錄後 547 ms 收到同輪定稿（1/1；[原始驗收](https://github.com/skydreamer0/tingzi/pull/111#issuecomment-7317665690)）。不是實體麥克風，也不是 macOS、跨 App 或本次整合版的服務驗收。單次結果不能代表準確率、延遲分布或所有斷線情境。
 
 ### 認證逐項對照
 
@@ -102,10 +102,10 @@ Claudio README 宣告 MIT 是程式碼授權，不是服務授權。[Claude Code
 | --- | --- | --- |
 | Swift 啟動 Node 子程序，stdin 送「長度＋型別＋內容」的音訊與控制訊息，stdout 回 JSON 事件。 | 開線執行緒完成握手後，由一條專用 I/O 執行緒代替子程序；有界通道代替 stdin／stdout，事件直接是 `session::Event`。 | 已移植（平台差異：同程序執行緒，不需 Node） |
 | `buildURL()`：`voice_stream` 網址與 8 個查詢參數（linear16、16000、1 聲道、端點 300 ms、語句結束 1000 ms、語言、`use_conversation_engine`、`deepgram-nova3`）。 | `voice_stream_url()`：七個參數、順序相同，不含辨識引擎。端點依 Claude Code 2.1.332 取 `wss://api.anthropic.com` 而非 `claude.ai`。 | 已移植（依 2.1.332 修正主機與參數） |
-| 語言固定 `en`。 | 送設定的語言。`VoiceStream` 只接受 `en` 與 `zh-TW`，未設定語言時在開麥克風前就拒絕，不會連線。 | 自行改變：多開放 `zh-TW`；服務是否接受未驗 |
+| 語言固定 `en`。 | 送設定的語言。`VoiceStream` 只接受 `en` 與 `zh-TW`，未設定語言時在開麥克風前就拒絕，不會連線。 | 自行改變：設定頁未選語言會先帶入繁中；握手已驗，語言辨識效果未驗 |
 | `keyterms` 重複參數，全部詞彙取前 50 個；前 14 個是 Claude Code 的通用詞，其餘是作者自己的專案詞。 | 依 2.1.332 改送一個 `x-config-keyterms` 標頭：逗號轉空白、移除非 `0x20`–`0x7E`、合併空白、trim、大小寫敏感去重，累計超過 1024 位元組就停止加入，清洗後為空則不送標頭。詞彙數量上限 50 由 `Capabilities` 宣告，聽字沒有內建詞表，全部來自使用者填的詞彙。 | 已移植；**純中文詞彙會被全部移除**，繁中詞彙能力仍需服務端證據 |
 | 標頭 `Authorization: Bearer`、`x-app: cli`、`User-Agent: claudio/1.3 (macOS)`。 | `Authorization`（敏感值）、`x-app: cli`、`anthropic-client-platform: claude_code_cli`、清洗後非空時的 `x-config-keyterms`（敏感值）；`User-Agent` 為 `tingzi/<版本> (<作業系統>)`。 | 已移植（補 2.1.332 的平台標頭） |
-| `ws` 套件連線，系統預設憑證。 | tungstenite＋rustls，Mozilla 根憑證（webpki-roots），不走系統代理。 | 已移植；真實 TLS 主機未連。**待補**：2.1.332 連線帶代理設定，走代理的網路目前連不上 |
+| `ws` 套件連線，系統預設憑證。 | tungstenite＋rustls，Mozilla 根憑證（webpki-roots），不走系統代理。 | 已移植；歷史固定版已成功直連及握手。**待補**：2.1.332 連線帶代理設定，走代理的網路目前連不上 |
 | 連上後先送一次 `KeepAlive`，之後每 8 秒一次，再通知 `ready`。 | 相同順序：I/O 執行緒送首個 `KeepAlive` 後才發出 `Ready`，計時由 `CloudRound` 決定。 | 已移植，本機測得第二次在 8 秒 |
 | 只在連線開啟且尚未結束時送裸 PCM 二進位幀。 | 相同；另檢查 PCM16LE 長度。 | 已移植 |
 | 停錄時延後一個事件迴圈才送 `CloseStream`，讓佇列中的音訊先送完。 | 音訊與停錄走同一條有序佇列，停錄前收到的音訊一定先送出。 | 已移植，本機驗證順序 |
