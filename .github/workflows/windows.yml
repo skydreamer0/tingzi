@@ -6,9 +6,9 @@ name: Windows
 on:
   push:
     branches: [main]
-    paths: ['app/**', 'windows/**', '.github/workflows/windows.yml', '.github/release_notes.py', '.github/release-notes.md', 'CHANGELOG.md']
+    paths: ['qa/**', 'app/**', 'windows/**', '.github/workflows/windows.yml', '.github/release_notes.py', '.github/release-notes.md', 'CHANGELOG.md']
   pull_request:
-    paths: ['app/**', 'windows/**', '.github/workflows/windows.yml', '.github/release_notes.py', '.github/release-notes.md', 'CHANGELOG.md']
+    paths: ['qa/**', 'app/**', 'windows/**', '.github/workflows/windows.yml', '.github/release_notes.py', '.github/release-notes.md', 'CHANGELOG.md']
   workflow_dispatch:
 
 permissions:
@@ -21,16 +21,27 @@ jobs:
       PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
+      - name: Test QA evidence and safety gates
+        run: python -m unittest discover -s qa
       - name: Test
         run: cargo test --locked --manifest-path app/src-tauri/Cargo.toml
       - name: Test isolated B2 loopback recording (no cloud or microphone)
-        run: cargo test --locked --all-targets --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml
+        run: python qa/tingzi.py audio
       - name: Test the Zhuyin engine and word choice
-        shell: cmd
-        run: windows\test_engine.cmd
+        run: python qa/tingzi.py ime
+      - name: Test x86 and x64 Tingzi key sinks without IME registration
+        run: python qa/tingzi.py tsf
       - name: Show the word-choice results on the run's summary
         if: always()
-        run: if (Test-Path .build/engine-test/benchmark.md) { Get-Content .build/engine-test/benchmark.md -Encoding utf8 | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8 }
+        run: if (Test-Path .build/qa/benchmark.md) { Get-Content .build/qa/benchmark.md -Encoding utf8 | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8 }
+      - name: Keep QA receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-safe-windows
+          path: .build/qa/*.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Build
         shell: cmd
         run: windows\build.cmd
@@ -71,12 +82,14 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: windows/test_installer_staging.ps1
       - name: Clean install, reinstall and remove the candidate
-        run: windows/test_installer.ps1 -Installer (Get-ChildItem .build/release/*-Setup-*-x64.exe).FullName
+        run: python qa/tingzi.py install
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: Tingzi-windows-candidate-logs
-          path: .build/release/installer-logs
+          path: |
+            .build/release/installer-logs
+            .build/qa/install.json
           if-no-files-found: ignore
           retention-days: 14
 
@@ -126,17 +139,13 @@ jobs:
           $old = New-Item -ItemType Directory -Force .build/rollback-baseline
           $previous = Join-Path $old.FullName 'Tingzi-Setup-0.10.0-x64.exe'
           Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/skydreamer0/tingzi/releases/download/v0.10.0/Tingzi-Setup-0.10.0-x64.exe' -OutFile $previous
-          $suite = @{
-            Installer = (Get-ChildItem .build/release/*-Setup-*-x64.exe).FullName
-            PreviousInstaller = $previous
-            PreviousSha256 = '6ec6d9eee8933d9a1e90a27cdbcba82529b81b3165c6d1e7e55d68230b6a427d'
-            CandidateManifest = (Get-ChildItem .build/release/*.manifest.json).FullName
-          }
-          windows/test_installer.ps1 @suite
+          python qa/tingzi.py rollback
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: Tingzi-windows-published-rollback-logs
-          path: .build/release/installer-logs
+          path: |
+            .build/release/installer-logs
+            .build/qa/rollback.json
           if-no-files-found: ignore
           retention-days: 14
