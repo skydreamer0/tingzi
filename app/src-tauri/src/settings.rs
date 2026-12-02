@@ -3,7 +3,8 @@
 use crate::deliver::Mode;
 use crate::hotkey::Hotkey;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::io;
 
 /// Where recordings are recognised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,18 +228,69 @@ impl Settings {
         None
     }
 
-    /// Writes the file in one step, and tells the Zhuyin text service the choices it shares.
-    pub fn store(&self) -> std::io::Result<()> {
-        let file = Self::file();
+    /// Use this strict path before changing any live shortcut. The more lenient
+    /// load() is only the runtime fallback, never permission to replace a file.
+    pub fn load_for_edit() -> io::Result<Self> {
+        Self::read_for_edit(&Self::file()).map(|(_, prefs)| prefs)
+    }
+
+    fn read_for_edit(file: &Path) -> io::Result<(serde_json::Value, Self)> {
+        use serde_json::Value;
+        let raw: Value = match std::fs::read(file) {
+            Ok(raw) => serde_json::from_slice(&raw)?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((Value::Object(Default::default()), Self::default())),
+            Err(err) => return Err(err),
+        };
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "unsupported or invalid stored choices");
+        // A newer engine/shortcut must not be silently saved as an older
+        // fallback just because this version can still display the settings.
+        let fields = raw.as_object().ok_or_else(invalid)?;
+        if let Some(engine) = fields.get("Engine").filter(|value| !value.is_null()) {
+            serde_json::from_value::<Engine>(engine.clone()).map_err(|_| invalid())?;
+        }
+        if let Some(keys) = fields.get("Hotkey").filter(|value| !value.is_null()) {
+            serde_json::from_value::<Hotkey>(keys.clone()).map_err(|_| invalid())?;
+        }
+        let prefs: Self = serde_json::from_value(raw.clone())?;
+        if prefs.problem().is_some() { return Err(invalid()); }
+        Ok((raw, prefs))
+    }
+
+    /// The preference file and the OS have separate failure boundaries.
+    pub fn store(&self) -> io::Result<()> {
+        if !self.store_file()? {
+            return Err(io::Error::other("settings readback failed"));
+        }
+        crate::sys::share_with_text_service(self.simplified, self.appearance)
+    }
+
+    /// Err means the replace did not happen; false means it happened but could not be verified.
+    pub fn store_file(&self) -> io::Result<bool> {
+        static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = WRITER.lock().map_err(|_| io::Error::other("settings writer unavailable"))?;
+        self.store_file_at(&Self::file())
+    }
+
+    fn store_file_at(&self, file: &Path) -> io::Result<bool> {
+        use serde_json::Value;
+        let (mut stored, _) = Self::read_for_edit(file)?;
+        // Patch known fields into the file; never expose additional on-disk fields to the webview.
+        fn update(old: &mut Value, value: Value) {
+            match (old, value) {
+                (Value::Object(old), Value::Object(next)) => {
+                    for (key, value) in next { update(old.entry(key).or_insert(Value::Null), value); }
+                }
+                (slot, value) => *slot = value,
+            }
+        }
+        update(&mut stored, serde_json::to_value(self.as_saved())?);
         if let Some(folder) = file.parent() {
             std::fs::create_dir_all(folder)?;
         }
         let draft = file.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::write(&draft, serde_json::to_string(&self.as_saved())?)?;
-        std::fs::rename(&draft, &file).inspect_err(|_| {
-            let _ = std::fs::remove_file(&draft);
-        })?;
-        crate::sys::share_with_text_service(self.simplified, self.appearance)
+        std::fs::write(&draft, serde_json::to_vec(&stored)?)?;
+        std::fs::rename(&draft, file).inspect_err(|_| { let _ = std::fs::remove_file(&draft); })?;
+        Ok(std::fs::read(file).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()).as_ref() == Some(&stored))
     }
 
     pub fn mode(&self) -> Mode {
@@ -255,6 +307,27 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_preserves_future_fields_and_refuses_damaged_settings() {
+        let dir = std::env::temp_dir().join(format!("tingzi-save-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("voice.json");
+        std::fs::write(&file, r#"{"Future":[1,{"name":"甲"}],"Hotkey":{"Modifiers":3,"Key":82,"FutureKey":5}}"#).unwrap();
+        assert!(Settings::default().store_file_at(&file).unwrap());
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["Future"][1]["name"], "甲");
+        assert_eq!(saved["Hotkey"]["FutureKey"], 5);
+        for broken in ["{", "[]", r#"{"KeepHistory":"yes"}"#, r#"{"Engine":"future-provider"}"#, r#"{"Hotkey":{"FutureChord":[1,2]}}"#] {
+            std::fs::write(&file, broken).unwrap();
+            assert!(Settings::read_for_edit(&file).is_err());
+            assert!(Settings::default().store_file_at(&file).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+        }
+        std::fs::remove_file(file).unwrap();
+        assert!(Settings::default().store_file_at(&dir).is_err());
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn noise_suppression_defaults_off_and_survives_saving() {

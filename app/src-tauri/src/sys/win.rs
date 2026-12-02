@@ -504,7 +504,29 @@ pub fn share_with_text_service(simplified: bool, appearance: u32) -> std::io::Re
     user.create_subkey(LOOK_KEY)?.0.set_value("Theme", &appearance)
 }
 
+pub fn shared_choices_match(simplified: bool, appearance: u32) -> bool {
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    user.open_subkey(ENGINE_KEY).and_then(|key| key.get_value::<u32, _>("SimplifiedOutput")).ok() == Some(u32::from(simplified))
+        && user.open_subkey(LOOK_KEY).and_then(|key| key.get_value::<u32, _>("Theme")).ok() == Some(appearance)
+}
+
+pub fn login_state() -> std::io::Result<bool> {
+    match RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY).and_then(|run| run.get_value::<String, _>("Tingzi")) {
+        Ok(value) => {
+            let exe = std::env::current_exe()?;
+            let value = value.trim();
+            let target = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(value);
+            if std::path::Path::new(target) == exe { Ok(true) } else {
+                Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "login entry target differs"))
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn starts_at_login() -> bool {
+    // Keep the upgrade behavior: an older application's entry still counts as present.
     RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY).and_then(|run| run.get_value::<String, _>("Tingzi")).is_ok()
 }
 

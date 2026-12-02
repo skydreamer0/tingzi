@@ -413,9 +413,26 @@ fn agent(program: &Path) -> String {
     )
 }
 
-pub fn starts_at_login() -> bool {
-    agent_file().is_file()
+// macOS has no separate Zhuyin text service.
+pub fn shared_choices_match(_simplified: bool, _appearance: u32) -> bool { true }
+
+pub fn login_state() -> std::io::Result<bool> {
+    match std::fs::metadata(agent_file()) {
+        Ok(meta) if meta.is_file() => {
+            let expected = agent(&std::env::current_exe()?);
+            if meta.len() == expected.len() as u64 && std::fs::read(agent_file())? == expected.as_bytes() {
+                Ok(true)
+            } else {
+                Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "login entry target differs"))
+            }
+        }
+        Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid login entry")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
+
+pub fn starts_at_login() -> bool { agent_file().is_file() }
 
 pub fn set_login_start(enabled: bool) -> std::io::Result<()> {
     let file = agent_file();

@@ -135,9 +135,24 @@ pub fn capture_shortcut(app: AppHandle, on: bool) {
     }
 }
 
-/// Applies and stores the choices; the page calls this after each change. On failure nothing is stored and the reason is returned for the page to show.
+/// A file-write failure is returned as an error. Once replaced, retain the saved
+/// shortcut and report any unverified file or OS step separately.
+#[derive(Serialize)]
+pub struct SaveReceipt {
+    file_verified: bool,
+    unconfirmed: Vec<&'static str>,
+    zhuyin: [Option<u32>; 4],
+    startup: Option<bool>,
+}
+
+impl SaveReceipt {
+    fn verify(&mut self, label: &'static str, write: std::io::Result<()>, matches: bool) {
+        if write.is_err() || !matches { self.unconfirmed.push(label); }
+    }
+}
+
 #[tauri::command]
-pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: bool) -> Result<(), String> {
+pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: bool) -> Result<SaveReceipt, String> {
     if let Some(problem) = prefs.problem() {
         return Err(problem.into());
     }
@@ -156,7 +171,9 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
             return Err(problem);
         }
     }
-    let before = Settings::load();
+    // Do not use a default picked by the lenient runtime loader for rollback.
+    // Reject unreadable and newer-format files before binding any shortcut.
+    let before = Settings::load_for_edit().map_err(|_| "原設定無法讀取或使用較新格式，未變更設定或快捷鍵。".to_string())?;
     if before.engine() != prefs.engine() {
         if matches!(*app.state::<crate::Session>().state.lock().unwrap(), "recording" | "working") {
             return Err("錄音或辨識中，請在完成後切換。".into());
@@ -184,21 +201,31 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
         keys.rebind(&app, &before);
         return Err(format!("{} 已被其他程式占用，暫時無法用語音改寫選取的文字。", crate::hotkey::REWRITE.label()));
     }
-    if prefs.store().is_err() {
-        keys.rebind(&app, &before);
-        crate::rewrite_follows(&app, &before);
-        return Err("無法儲存設定。".into());
+    let file_verified = match prefs.store_file() {
+        Ok(verified) => verified,
+        Err(_) => {
+            keys.rebind(&app, &before);
+            crate::rewrite_follows(&app, &before);
+            return Err("無法安全寫入設定，原檔未被取代。".into());
+        }
+    };
+    let shared = crate::sys::share_with_text_service(prefs.simplified, prefs.appearance);
+    let zhuyin_write = zhuyin.save();
+    let observed = crate::sys::zhuyin_choices();
+    // An unrelated edit must not silently repair a login entry with a different target.
+    let startup_write = if starts_at_login() == startup { Ok(()) } else { set_login_start(startup) };
+    let mut receipt = SaveReceipt { file_verified, unconfirmed: Vec::new(), zhuyin: observed, startup: crate::sys::login_state().ok() };
+    receipt.verify("注音的繁簡與外觀", shared, crate::sys::shared_choices_match(prefs.simplified, prefs.appearance));
+    if crate::sys::PLATFORM == "windows" {
+        let expected = [zhuyin.layout, u32::from(zhuyin.staged), zhuyin.candidate_size, zhuyin.line_size].map(Some);
+        receipt.verify("注音選項", zhuyin_write, observed == expected);
     }
-    // These follow the saved file; a failure here leaves the main choices in place.
-    let _ = zhuyin.save();
+    receipt.verify("登入時啟動", startup_write, receipt.startup == Some(startup));
     if !(prefs.learn_fixes && prefs.keep_history) {
         crate::sys::forget_dictations();
     }
-    if startup != starts_at_login() {
-        let _ = set_login_start(startup);
-    }
     let _ = app.emit("look", look(&prefs, keys.label()));
-    Ok(())
+    Ok(receipt)
 }
 
 /// Stores the key for the user's own transcription service in the system's store for secrets.
@@ -597,6 +624,16 @@ fn practice_editor() -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_file_does_not_mask_failed_or_unconfirmed_system_changes() {
+        let mut receipt = SaveReceipt { file_verified: true, unconfirmed: Vec::new(), zhuyin: [None; 4], startup: None };
+        receipt.verify("applied", Ok(()), true);
+        receipt.verify("write refused", Err(std::io::ErrorKind::PermissionDenied.into()), true);
+        receipt.verify("readback differs", Ok(()), false);
+        assert!(receipt.file_verified);
+        assert_eq!(receipt.unconfirmed, ["write refused", "readback differs"]);
+    }
 
     #[test]
     fn the_first_run_steps_are_only_for_a_new_computer() {
