@@ -448,7 +448,7 @@ begin
   Result := '版本：' + NewLine + Space + '{#AppVersion}（' + Action + '）' + NewLine + NewLine +
             '安裝位置：' + NewLine + Space + ExpandConstant('{app}') + '\v{#AppVersion}' + NewLine + NewLine +
             '會註冊的輸入法：' + NewLine + Space + '{#AppName}（中文（台灣），按 Win＋空白鍵切換）' + NewLine + NewLine +
-            '開始功能表：' + NewLine + Space + '{#AppName} 資料夾，內有「語音輸入」與「注音與工具」';
+            '開始功能表：' + NewLine + Space + '{#AppName} 資料夾，內有「{#AppName}」、「聽字設定」與「語音浮窗」';
   if not WebView2Installed then
     Result := Result + NewLine + NewLine + '注意：' + NewLine + Space + '沒有找到 WebView2 Runtime，按「安裝」時會詢問是否下載。';
 end;
