@@ -3,7 +3,7 @@
 //! The names match the earlier voice window, so the text service and the Start menu shortcuts
 //! work with either program.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Something asked of the running app from outside.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,16 +23,16 @@ pub enum Request {
     HalfWidth,
 }
 
-const SIGNALS: [(&str, fn() -> Request); 9] = [
-    ("TingziFloatReveal", || Request::Reveal),
-    ("TingziFloatShow020", || Request::Show),
-    ("TingziVoiceSettings", || Request::Settings),
-    ("TingziEditPreview", || Request::Edit),
-    ("TingziOpenWav", || Request::OpenWav(waiting_file())),
-    ("TingziChinese", || Request::Chinese),
-    ("TingziEnglish", || Request::English),
-    ("TingziFullWidth", || Request::FullWidth),
-    ("TingziHalfWidth", || Request::HalfWidth),
+const SIGNALS: [(&str, Request); 9] = [
+    ("TingziFloatReveal", Request::Reveal),
+    ("TingziFloatShow020", Request::Show),
+    ("TingziVoiceSettings", Request::Settings),
+    ("TingziEditPreview", Request::Edit),
+    ("TingziOpenWav", Request::OpenWav(None)),
+    ("TingziChinese", Request::Chinese),
+    ("TingziEnglish", Request::English),
+    ("TingziFullWidth", Request::FullWidth),
+    ("TingziHalfWidth", Request::HalfWidth),
 ];
 
 /// A development build started with TINGZI_RECORD_KEY uses its own names, so it can run beside the installed app.
@@ -41,14 +41,16 @@ fn name(base: &str) -> String {
     format!("{base}{suffix}")
 }
 
-fn request_file() -> PathBuf {
-    crate::paths::data().join("open-wav-request.txt")
-}
+const WAV_REQUEST: &str = "open-wav-request.txt";
 
-fn waiting_file() -> Option<PathBuf> {
-    let asked = std::fs::read_to_string(request_file()).ok();
-    let _ = std::fs::remove_file(request_file());
-    asked.map(|path| path.trim().to_string()).filter(|path| !path.is_empty()).map(PathBuf::from)
+fn receive(prototype: &Request, dir: &Path) -> Request {
+    if !matches!(prototype, Request::OpenWav(_)) {
+        return prototype.clone();
+    }
+    let file = dir.join(WAV_REQUEST);
+    let asked = std::fs::read_to_string(&file).ok();
+    let _ = std::fs::remove_file(file);
+    Request::OpenWav(asked.filter(|path| !path.is_empty()).map(PathBuf::from))
 }
 
 /// What the command line asks for. None means the arguments are not understood.
@@ -72,22 +74,23 @@ pub fn first() -> bool {
 
 /// Passes a request to the copy that is already running. False when it could not be reached.
 pub fn forward(request: &Request) -> bool {
+    prepare_signal(request, &crate::paths::data()).is_some_and(|signal| crate::sys::signal(&name(signal)))
+}
+
+fn prepare_signal(request: &Request, dir: &Path) -> Option<&'static str> {
     if let Request::OpenWav(file) = request {
-        let path = file.as_ref().map(|file| file.to_string_lossy().into_owned()).unwrap_or_default();
-        if std::fs::create_dir_all(crate::paths::data()).and_then(|()| std::fs::write(request_file(), path)).is_err() {
-            return false;
-        }
+        let path = file.as_ref().map(|file| file.to_string_lossy()).unwrap_or_default();
+        std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(WAV_REQUEST), path.as_bytes())).ok()?;
     }
-    let Some((signal, _)) = SIGNALS.iter().find(|(_, make)| std::mem::discriminant(&make()) == std::mem::discriminant(request)) else { return false };
-    crate::sys::signal(&name(signal))
+    SIGNALS.iter().find(|(_, prototype)| std::mem::discriminant(prototype) == std::mem::discriminant(request)).map(|(signal, _)| *signal)
 }
 
 /// Listens for requests for the life of the app and hands each one to `handle`.
 pub fn listen(handle: impl Fn(Request) + Send + 'static) {
     let names = SIGNALS.iter().map(|(signal, _)| name(signal)).collect();
     crate::sys::listen(names, move |index| {
-        if let Some((_, make)) = SIGNALS.get(index) {
-            handle(make());
+        if let Some((_, prototype)) = SIGNALS.get(index) {
+            handle(receive(prototype, &crate::paths::data()));
         }
     });
 }
@@ -98,6 +101,23 @@ mod tests {
 
     fn arguments(list: &[&str]) -> Vec<String> {
         list.iter().map(|item| item.to_string()).collect()
+    }
+
+    #[test]
+    fn only_the_wav_receiver_consumes_the_forwarded_path() {
+        let dir = std::env::temp_dir().join(format!("tingzi-wav-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let request = Request::OpenWav(Some(dir.join("測試 錄音.wav ")));
+        let signal = prepare_signal(&request, &dir).unwrap();
+        let prototype = &SIGNALS.iter().find(|(s, _)| *s == signal).unwrap().1;
+        assert_eq!(signal, "TingziOpenWav");
+        assert_eq!(prepare_signal(&Request::Reveal, &dir), Some("TingziFloatReveal"));
+        assert_eq!(prepare_signal(&Request::English, &dir), Some("TingziEnglish"));
+        assert_eq!(receive(&Request::English, &dir), Request::English);
+        assert_eq!(receive(prototype, &dir), request);
+        assert!(!dir.join(WAV_REQUEST).exists());
+        assert_eq!(prepare_signal(&Request::OpenWav(None), &dir), Some(signal));
+        assert_eq!(receive(prototype, &dir), Request::OpenWav(None));
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
