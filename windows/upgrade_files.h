@@ -9,6 +9,23 @@
 
 namespace tingzi_upgrade {
 namespace fs=std::filesystem;
+struct RegistryChange {
+    unsigned bits;
+    fs::path key, name, previous, replacement;
+};
+// Use UTF-8 with escaped field delimiters, not a script that can be imported accidentally.
+inline void recoveryField(std::ostream& out,const fs::path& field) {
+    out<<'\t';
+    for(char ch:field.u8string()) {
+        switch(ch) {
+        case '\\': out<<"\\\\"; break;
+        case '\t': out<<"\\t"; break;
+        case '\r': out<<"\\r"; break;
+        case '\n': out<<"\\n"; break;
+        default: out.put(ch); break;
+        }
+    }
+}
 inline bool sameBytes(const fs::path& a,const fs::path& b) {
     if(fs::file_size(a)!=fs::file_size(b))return false;
     std::ifstream left(a,std::ios::binary),right(b,std::ios::binary);
@@ -66,6 +83,28 @@ public:
         entries.push_back({live,next,backup,exists});
         return fs::copy_file(from,next); // never truncate live files, even on disk-full
     }
+    template<size_t N>
+    bool writeRecovery(const std::array<RegistryChange,N>& bindings) const {
+        std::ofstream out(work/"recovery.txt",std::ios::binary);
+        if(!out)return false;
+        out<<"Tingzi upgrade recovery v1 (UTF-8; fields separated by tabs; escapes: \\\\, \\t, \\r, \\n)\n"
+            <<"Inspect both HKLM views before repair. A partial rollback can leave both versions referenced.\n"
+            <<"REG_SZ: view (bits), HKLM key, value name (empty = default), previous value, replacement value\n"
+            <<"FILE: originally present, live path, staged replacement path, original backup path\n";
+        for(const auto& b:bindings) {
+            out<<"REG_SZ\t"<<b.bits;
+            recoveryField(out,b.key);recoveryField(out,b.name);recoveryField(out,b.previous);recoveryField(out,b.replacement);
+            out<<'\n';
+        }
+        for(const auto& e:entries) {
+            out<<"FILE\t"<<(e.existed?"yes":"no");
+            recoveryField(out,e.live);recoveryField(out,e.next);recoveryField(out,e.old);
+            out<<'\n';
+        }
+        out.close();
+        return !out.fail();
+    }
+    const fs::path& recoveryDirectory() const { return work; }
     bool apply() {
         for(auto& e:entries) {
             if(e.existed) {
@@ -91,7 +130,27 @@ public:
     void cleanup() {
         if(!owns)return;
         for(const auto& e:entries) {discard(e.next); discard(e.old);}
-        discard(work);owns=false;
+        discard(work/"recovery.txt");discard(work);owns=false;
     }
 };
+// One policy for the real registry writer and the isolated failure-injection test.
+template<size_t N,class WriteBinding>
+int installStaged(FileBatch& files,const std::array<RegistryChange,N>& bindings,WriteBinding write) {
+    if(!files.writeRecovery(bindings))return files.rollback()?10:11;
+    if(!files.apply())return files.rollback()?6:11;
+    for(size_t i=0;i<N;++i) {
+        if(write(i,bindings[i].replacement))continue;
+        bool restored=true;
+        while(i>0) {
+            --i;
+            if(!write(i,bindings[i].previous))restored=false;
+        }
+        // A binding may still point to the new cohort. Keep both that cohort and its
+        // originals, rather than removing the live files or erasing repair evidence.
+        if(!restored)return 11;
+        return files.rollback()?8:11;
+    }
+    files.cleanup();
+    return 0;
+}
 }

@@ -10,10 +10,11 @@ namespace {
 struct Binding {
     HKEY key=nullptr;
     const wchar_t* name=nullptr;
-    std::wstring old;
+    std::wstring old, path;
+    unsigned bits=0;
     ~Binding(){if(key)RegCloseKey(key);}
-    bool read(REGSAM view,const std::wstring& path,const wchar_t* valueName){
-        name=valueName;
+    bool read(REGSAM view,const std::wstring& keyPath,const wchar_t* valueName){
+        name=valueName;path=keyPath;bits=view==KEY_WOW64_64KEY?64:32;
         if(RegOpenKeyExW(HKEY_LOCAL_MACHINE,path.c_str(),0,view|KEY_QUERY_VALUE|KEY_SET_VALUE,&key))return false;
         wchar_t value[32768];DWORD n=sizeof(value);
         if(RegGetValueW(key,nullptr,name,RRF_RT_REG_SZ,nullptr,value,&n))return false;
@@ -25,6 +26,9 @@ struct Binding {
         if(!read(view,path,nullptr))return false;
         for(auto dir:{L"v0.6.0",L"v0.6.1",L"v0.6.2",L"v0.6.3",L"v0.6.4",L"v0.6.5",L"v0.6.6",L"v0.7.0",L"v0.7.1",L"v0.7.2",L"v0.7.3",L"v0.7.4",L"v0.7.5",L"v0.7.6",L"v0.7.7",L"v0.8.0",L"v0.9.0",L"v0.10.0"})if(!_wcsicmp(old.c_str(),(original.parent_path()/dir/original.filename()).c_str()))return true;
         return !_wcsicmp(old.c_str(),original.c_str()) || !_wcsicmp(old.c_str(),next.c_str());
+    }
+    tingzi_upgrade::RegistryChange change(const fs::path& next) const {
+        return {bits,path,name?name:L"",old,next};
     }
     bool set(const fs::path& value){
         return RegSetValueExW(key,name,0,REG_SZ,(const BYTE*)value.c_str(),(DWORD)((value.native().size()+1)*sizeof(wchar_t)))==ERROR_SUCCESS;
@@ -70,19 +74,18 @@ int run(){
             auto from=fs::is_regular_file(previous/name)?previous/name:source/name;
             if(fs::is_regular_file(from) && !files.stage(from,dest/name))status=6;
         }
-        Binding* keys[]={&x64,&x86,&icon64,&icon32,&name64,&name32};
-        fs::path values[]={dest/a,dest/b,dest/a,dest/a,fs::path(profileName),fs::path(profileName)};
-        fs::path previousValues[]={x64.old,x86.old,icon64.old,icon32.old,name64.old,name32.old};
-        if(!status && !files.apply())status=6;
-        if(!status)for(int i=0;i<6;++i)if(!keys[i]->set(values[i])){
-            status=8;
-            while(i>0){--i;if(!keys[i]->set(previousValues[i]))status=11;}
-            break;
-        }
-    } catch(const fs::filesystem_error&) { status=10; }
-    if(status)return files.rollback()?status:11;
-    files.cleanup();
-    return 0;
+        if(!status) {
+            Binding* keys[]={&x64,&x86,&icon64,&icon32,&name64,&name32};
+            const std::array changes={x64.change(dest/a),x86.change(dest/b),
+                icon64.change(dest/a),icon32.change(dest/a),name64.change(profileName),name32.change(profileName)};
+            status=tingzi_upgrade::installStaged(files,changes,[&](size_t i,const fs::path& value){
+                return keys[i]->set(value);
+            });
+        } else if(!files.rollback())status=11;
+    } catch(const fs::filesystem_error&) { status=files.rollback()?10:11; }
+    if(status==11)wprintf(L"Tingzi upgrade recovery folder under the target version: %ls\n",
+        files.recoveryDirectory().filename().c_str());
+    return status;
 }
 }
 int wmain(int argc,wchar_t** argv){

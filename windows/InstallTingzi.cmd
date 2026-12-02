@@ -31,7 +31,11 @@ for %%f in (Tingzi.cin phrases.txt McBopomofo-LICENSE.txt ACKNOWLEDGEMENTS.md) d
 "%TARGET%\TingziSetup32.exe" install || goto failed
 rem Each install loads its DLL and verifies its TSF profile. A new status process can still see
 rem the pre-install profile list. The upgrade below checks the persisted bindings in both views.
-"%~dp0TingziVersion.exe" upgrade || goto failed
+"%~dp0TingziVersion.exe" upgrade || (
+  rem Incomplete rollback has its own recovery folder; do not remove these bindings.
+  if errorlevel 11 if not errorlevel 12 exit /b 11
+  goto failed
+)
 call :voiceShortcuts || exit /b
 call :keyboards
 echo Tingzi Zhuyin and voice input installed. Use Win+Space to select it.
