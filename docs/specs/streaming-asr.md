@@ -1,5 +1,7 @@
 # 邊講邊出字
 
+> 0.11.0 正式候選未開放 Claude 語音接入；下文保留 B2 設計及歷史驗證。所有 Claude 登入、連線及鍵鉤診斷在產品候選中均拒絕，不可用舊指令或舊偏好開啟。
+
 | 路線 | 目前的程式路徑與狀態 |
 | --- | --- |
 | Codex | 沿既有切句流程逐段辨識 WAV，可依設定逐句打字。下方「Codex 逐句辨識」描述此路線。 |
@@ -10,7 +12,7 @@
 
 ```text
 全域快捷鍵 / 浮窗按鈕 / 系統匣
-  → main::record_key / toggle → claude_live::start → claude::prepare
+  → main::record_key / toggle → claude_live::start_round → claude::prepare
       無可用 Provider：顯示原因，未取得輸入目標、未開麥克風或連線
       通過資格檢查：保留當前應用程式錄音編號與原欄位
         → 專用執行緒 Admitted::run → Coordinator::begin_native / tick
