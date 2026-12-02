@@ -10,9 +10,20 @@ on:
   pull_request:
     paths: ['app/**', 'windows/**', '.github/workflows/windows.yml', '.github/release_notes.py', '.github/release-notes.md', 'CHANGELOG.md']
   workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Optional full candidate commit SHA; must match the selected branch or tag
+        type: string
+        required: false
 
 permissions:
   contents: read
+
+env:
+  # GitHub's PR merge ref is not the candidate commit. Build the exact PR head;
+  # workflow_dispatch builds the selected ref's event commit, not a moving ref.
+  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  EXPECTED_CANDIDATE_SHA: ${{ inputs.candidate_sha || '' }}
 
 jobs:
   build:
@@ -21,6 +32,17 @@ jobs:
       PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify and record the candidate checkout
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:SOURCE_SHA) { throw 'Unexpected checkout commit.' }
+          if ($env:EXPECTED_CANDIDATE_SHA -and $actual -cne $env:EXPECTED_CANDIDATE_SHA) { throw 'Selected ref does not match candidate_sha.' }
+          New-Item -ItemType Directory -Force .build | Out-Null
+          Set-Content .build/checkout-sha.txt -Value $actual -Encoding ascii
+          ('Actual checkout: `' + $actual + '`') | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
       - name: Test
         run: cargo test --locked --manifest-path app/src-tauri/Cargo.toml
       - name: Test isolated B2 loopback recording (no cloud or microphone)
@@ -43,6 +65,8 @@ jobs:
           if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
       - name: Build the installer
         run: python windows/build_installer.py .build/release/Tingzi-windows-x64.zip .build/release
+      - name: Bind the installer artifact to the build checkout
+        run: Copy-Item .build/checkout-sha.txt .build/release/checkout-sha.txt
       - name: Write the release notes a tag would get
         run: |
           $installer = Get-ChildItem .build/release/Tingzi-Setup-*-x64.exe
@@ -65,10 +89,18 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: Tingzi-windows
           path: .build/release
+      - name: Verify the downloaded installer checkout
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          $built = (Get-Content .build/release/checkout-sha.txt -Raw).Trim()
+          if ($actual -cne $env:SOURCE_SHA -or $built -cne $actual) { throw 'Installer provenance does not match this test checkout.' }
       - name: Probe extraction and CMD staging from PowerShell 7
         if: github.event_name == 'workflow_dispatch'
         run: windows/test_installer_staging.ps1
@@ -89,10 +121,18 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: Tingzi-windows
           path: .build/release
+      - name: Verify the downloaded installer checkout
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          $built = (Get-Content .build/release/checkout-sha.txt -Raw).Trim()
+          if ($actual -cne $env:SOURCE_SHA -or $built -cne $actual) { throw 'Installer provenance does not match this test checkout.' }
       - name: Probe extraction and CMD staging from Windows PowerShell 5.1
         shell: powershell
         run: windows/test_installer_staging.ps1

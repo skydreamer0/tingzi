@@ -8,15 +8,40 @@ on:
   pull_request:
     paths: ['app/**', 'macos/**', '.github/workflows/macos.yml']
   workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Optional full candidate commit SHA; must match the selected branch or tag
+        type: string
+        required: false
 
 permissions:
   contents: read
+
+env:
+  # GitHub's PR merge ref is not the candidate commit. Build the exact PR head;
+  # workflow_dispatch builds the selected ref's event commit, not a moving ref.
+  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  EXPECTED_CANDIDATE_SHA: ${{ inputs.candidate_sha || '' }}
 
 jobs:
   build:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify and record the candidate checkout
+        shell: bash
+        run: |
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$SOURCE_SHA"
+          if [ -n "$EXPECTED_CANDIDATE_SHA" ]; then
+            test "$actual" = "$EXPECTED_CANDIDATE_SHA"
+          fi
+          mkdir -p .build
+          printf '%s\n' "$actual" > .build/checkout-sha.txt
+          printf 'Actual checkout: `%s`\n' "$actual" >> "$GITHUB_STEP_SUMMARY"
       - name: Test
         run: cargo test --locked --manifest-path app/src-tauri/Cargo.toml
       - name: Test isolated B2 loopback recording (no cloud or microphone)
@@ -33,4 +58,5 @@ jobs:
           path: |
             .build/macos/*.dmg
             .build/macos/*.dmg.sha256
+            .build/checkout-sha.txt
           if-no-files-found: error
