@@ -37,9 +37,9 @@ pub fn load() -> Vec<Item> {
     std::fs::read_to_string(file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
-/// Puts `item` at the front. Saying the same thing twice in a row keeps one entry.
+/// Deduplicate consecutive identical entries only within the same privacy domain.
 fn push(list: &mut Vec<Item>, item: Item) {
-    if list.first().is_some_and(|latest| latest.text == item.text) {
+    if list.first().is_some_and(|latest| latest.text == item.text && latest.history_only == item.history_only) {
         list.remove(0);
     }
     list.insert(0, item);
@@ -154,6 +154,20 @@ mod tests {
         let mut list = vec![item("早安", 1)];
         push(&mut list, Item { at: 2, text: "早安".into(), before: None, inserted: false, history_only: false });
         assert_eq!(list, vec![Item { at: 2, text: "早安".into(), before: None, inserted: false, history_only: false }]);
+    }
+
+    #[test]
+    fn repeated_text_cannot_change_the_other_engines_learning_provenance() {
+        let mut list = vec![item("同句", 1)];
+        push(&mut list, Item { history_only: true, ..item("同句", 2) });
+        push(&mut list, Item { history_only: true, ..item("同句", 3) });
+        assert_eq!(list.len(), 2);
+        assert!(list[0].history_only);
+        assert_eq!(list[0].at, 3);
+        assert_eq!(list[1], item("同句", 1));
+        push(&mut list, item("同句", 4));
+        assert_eq!(list.len(), 3);
+        assert!(!list[0].history_only && list[1].history_only);
     }
 
     #[test]
