@@ -6,7 +6,7 @@
 
 macOS 版只有語音輸入：螢幕邊緣的聽字圖示、錄音、辨識、把文字貼回原本的程式，以及設定頁。注音輸入法是 Windows 的文字服務，macOS 版沒有；打注音請用 macOS 內建的注音輸入法。
 
-**目前狀態：** 還沒有在 Mac 上實際執行驗收。編譯、測試與打包由 GitHub Actions 的 macOS 工作流程執行。自 0.10.0 起，[Releases](https://github.com/skydreamer0/tingzi/releases/latest) 會附上磁碟映像檔 `Tingzi-<版本>-macos.dmg`；0.9.0（含）以前沒有提供磁碟映像檔，可自行建置。
+**目前狀態：** 磁碟映像檔可在 Mac 上掛載、複製並驗證簽章。這和真人使用麥克風、切換程式後能否安全貼入是不同的驗收；請勿把打包成功當作日用已驗。自 0.10.0 起，[Releases](https://github.com/skydreamer0/tingzi/releases/latest) 會附上磁碟映像檔 `Tingzi-<版本>-macos.dmg`；0.9.0（含）以前沒有提供磁碟映像檔，可自行建置。
 
 ## 安裝
 
@@ -37,6 +37,18 @@ bash macos/build.sh
 ```
 
 需要用 rustup 安裝的 Rust，腳本會加入 Apple 晶片與 Intel 兩種目標。完成後會有 `.build/macos/Tingzi.app`，以及同一個資料夾裡的磁碟映像檔 `Tingzi-<版本>-macos.dmg` 和它的 `.sha256`。程式同時支援兩種 Mac，但只做了本機簽章，沒有 Developer ID；拿到別台 Mac 上第一次開啟時，照上面「第一次開啟被擋下時」的步驟允許。`bash macos/check_dmg.sh .build/macos/Tingzi-<版本>-macos.dmg` 會檢查磁碟映像檔的內容、雜湊與簽章。
+
+候選驗收時，在乾淨的工作副本先設定預期的 **完整 commit SHA**（PR 請用 head，不用合併預覽的 SHA），再執行上述建置及檢查兩個腳本：
+
+```bash
+export TINGZI_EXPECTED_SHA="<要驗收的 40 碼 Git commit>"
+bash macos/build.sh
+bash macos/check_dmg.sh .build/macos/Tingzi-0.11.0-macos.dmg
+```
+
+建置會把實際 checkout 的 SHA 和工作目錄狀態寫入簽章保護的 Info.plist；指定預期值時，來源不符或有未提交的變更就停止。工作目錄狀態不計入 Git 忽略的檔案。輸出請放在預設的 `.build` 或儲存庫以外。檢查腳本只讀掛載 DMG，再複製到暫存資料夾；它核對 DMG 的雜湊、雙架構、App 版號、簽章與來源，不會安裝到「應用程式」，也不會開麥克風或變更權限。較早的 DMG 沒有來源欄位，不能當作這一版的來源驗收。
+
+發行驗收請分列：① 指定 SHA 的 CI ② 本機掛載及複製 ③ 實體麥克風及輔助使用權限 ④ 在測試用文字編輯器內錄音、預覽、取消、貼回與切換程式不誤貼 ⑤ Developer ID 與 Apple 公證。沒執行的欄位記「未驗」，不能用另一欄的結果替代。
 
 只想跑測試或開發版：
 

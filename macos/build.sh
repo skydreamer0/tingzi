@@ -5,6 +5,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
+# Never stamp a PR merge ref or a caller's claim in place of the real checkout.
+SOURCE_SHA="$(git rev-parse --verify HEAD)"
+source_state() {
+  local changes
+  changes="$(git status --porcelain --untracked-files=normal)" || return 1
+  if [[ -n "$changes" ]]; then echo modified; else echo clean; fi
+}
+SOURCE_STATE="$(source_state)"
+check_pin() {
+  if [[ -n "${TINGZI_EXPECTED_SHA:-}" && ( "$TINGZI_EXPECTED_SHA" != "$SOURCE_SHA" || "$SOURCE_STATE" != clean ) ]]; then
+    echo "Cannot build pinned source: expected=$TINGZI_EXPECTED_SHA actual=$SOURCE_SHA state=$SOURCE_STATE" >&2
+    exit 1
+  fi
+}
+check_pin
 OUT="${1:-$ROOT/.build/macos}"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
@@ -50,6 +65,15 @@ add CFBundleIconFile Tingzi
 add CFBundlePackageType APPL
 add CFBundleShortVersionString "$VERSION"
 add CFBundleVersion "$VERSION"
+# Check again after Cargo and before sealing the app. Generated output should
+# live in .build (ignored) or outside the checkout when building a pinned RC.
+[[ "$(git rev-parse --verify HEAD)" == "$SOURCE_SHA" ]] || { echo 'Checkout changed during build' >&2; exit 1; }
+FINAL_STATE="$(source_state)"
+[[ "$FINAL_STATE" == clean ]] || SOURCE_STATE=modified
+check_pin
+add TingziSourceCommit "$SOURCE_SHA"
+add TingziSourceState "$SOURCE_STATE"
+echo "Build source: commit=$SOURCE_SHA state=$SOURCE_STATE version=$VERSION"
 add CFBundleDevelopmentRegion zh_TW
 add LSMinimumSystemVersion 11.0
 plutil -insert NSHighResolutionCapable -bool true "$PLIST"
