@@ -2,7 +2,8 @@
 # GitHub runner. It really registers the input method, so do not run it on a computer you use.
 param([Parameter(Mandatory)][string]$Installer, [switch]$LockProgramFiles, [string]$PreviousInstaller, [string]$PreviousSha256, [string]$CandidateManifest, [switch]$DisposableRollbackHost)
 $ErrorActionPreference = 'Stop'
-if ($PreviousInstaller -and (!$DisposableRollbackHost -and $env:GITHUB_ACTIONS -ne 'true')) {
+$hostedRunner = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
+if ($PreviousInstaller -and !$DisposableRollbackHost -and !$hostedRunner) {
     throw 'Rollback changes HKLM and the current account. Run only on an approved disposable desktop; explicitly pass -DisposableRollbackHost there.'
 }
 if ($PreviousInstaller -and (![Environment]::Is64BitProcess -or $PSVersionTable.PSEdition -ne 'Desktop')) {
