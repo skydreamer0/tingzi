@@ -1499,6 +1499,9 @@ fn main() {
             update::update_install
         ])
         .on_window_event(|window, event| {
+            if let (WindowEvent::Destroyed, "settings") = (event, window.label()) {
+                window.state::<panel::MicTest>().stop();
+            }
             // A minimised window is parked far off screen; that is not a place the user chose.
             if let (WindowEvent::Moved(to), "capsule") = (event, window.label()) {
                 if window.is_minimized().unwrap_or(false) || layout::parked(*to) {

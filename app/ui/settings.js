@@ -697,33 +697,37 @@ byId('hotkey-off').addEventListener('click', () => {
 
 // Microphone test
 const micTest = byId('mic-test');
-let testing = false;
-function showTest(on) {
-  testing = on;
-  micTest.textContent = on ? '停止' : '測試';
-  if (!on) byId('mic-level').style.width = '0';
+let micRound = null;
+let micAction = Promise.resolve();
+function showTest(round) {
+  micRound = round;
+  micTest.textContent = round === null ? '測試' : '停止';
+  byId('mic-level').style.width = '0';
+}
+function changeTest(action) {
+  micAction = micAction.then(action).catch(reason => say(String(reason)));
+  return micAction;
 }
 async function stopTest() {
-  if (!testing) return;
-  showTest(false);
+  if (micRound === null) return;
   await invoke('test_microphone', { name: null, on: false });
+  showTest(null);
 }
-micTest.addEventListener('click', async () => {
-  if (testing) return stopTest();
+micTest.addEventListener('click', () => changeTest(async () => {
+  if (micRound !== null) return stopTest();
   const name = byId('microphone').value || null;
   if (name && name === missingMicrophone) return say('這支麥克風目前未連接。');
-  try {
-    await invoke('test_microphone', { name, on: true });
-    showTest(true);
-    say('');
-  } catch (reason) {
-    say(String(reason));
-  }
+  showTest(await invoke('test_microphone', { name, on: true }));
+  say('');
+}));
+byId('microphone').addEventListener('change', () => changeTest(stopTest));
+// Square root keeps quiet speech visible on the meter. Ignore events queued by previous tests.
+listen('mic-level', ({ payload: [round, peak] }) => {
+  if (micRound === round) byId('mic-level').style.width = Math.round(Math.sqrt(peak) * 100) + '%';
 });
-byId('microphone').addEventListener('change', stopTest);
-// Square root keeps quiet speech visible on the meter.
-listen('mic-level', event => { if (testing) byId('mic-level').style.width = Math.round(Math.sqrt(event.payload) * 100) + '%'; });
-listen('mic-test-ended', () => showTest(false));
+listen('mic-test-ended', ({ payload: round }) => {
+  if (micRound === round) showTest(null);
+});
 listen('look', event => {
   if (panel) panel.look = event.payload;
   applyLook(event.payload);
