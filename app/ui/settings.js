@@ -198,22 +198,27 @@ const engineNotes = {
 const engineButtons = [...document.querySelectorAll('.engine-grid [data-engine]')];
 let voiceBusy = null;
 let choosingEngine = false;
-// null is the Rust provider's explicit ready signal. A missing field is not proof of readiness.
-const claudeProblem = () => panel.claude_problem === null
-  ? null
-  : panel.claude_problem || '讀不到 Claude 辨識的狀態，請關閉設定頁再重新開啟。';
+// A missing product gate never means Claude can be chosen. Only a registered
+// product provider may report null as readiness.
+const claudeAvailable = () => panel?.claude_product_available === true;
+const claudeProblem = () => !claudeAvailable()
+  ? panel?.claude_problem || '此版本未開放 Claude 語音辨識。請選其他辨識方式。'
+  : panel.claude_problem === null
+    ? null
+    : panel.claude_problem || '讀不到 Claude 辨識的狀態，請關閉設定頁再重新開啟。';
 function renderEngineChoice() {
   if (!panel) return;
   const active = savedEngine();
   const busy = voiceBusy ?? panel.engine_busy;
   const problem = claudeProblem();
   for (const button of engineButtons) {
-    button.setAttribute('aria-pressed', String(button.dataset.engine === active));
-    button.disabled = Boolean(busy || choosingEngine);
+    const unavailable = button.dataset.engine === 'claude' && !claudeAvailable();
+    button.setAttribute('aria-pressed', String(button.dataset.engine === active && !unavailable));
+    button.disabled = Boolean(busy || choosingEngine || unavailable);
   }
   const optedIn = Boolean(panel.prefs.ClaudeDictation?.use_claude_login);
-  const blocker = !optedIn ? 'Claude 辨識需授權後才會傳送錄音。' : problem;
-  byId('claude-badge').textContent = !optedIn ? '授權並啟用' : problem ? '尚未就緒' : '可選用';
+  const blocker = claudeAvailable() && !optedIn ? 'Claude 辨識需授權後才會傳送錄音。' : problem;
+  byId('claude-badge').textContent = !claudeAvailable() ? '未開放' : !optedIn ? '授權並啟用' : problem ? '尚未就緒' : '可選用';
   byId('claude-reason').textContent = blocker ? 'Claude：' + blocker : '';
   byId('claude-reason').hidden = !blocker;
   byId('claude-history-row').hidden = savedEngine() !== 'claude' && !panel.prefs.KeepClaudeHistory;
@@ -229,7 +234,7 @@ function showShortcutNote() {
   const trigger = claude?.trigger_key;
   const label = trigger && [...byId('claude-trigger').options].find(option => option.value === trigger)?.textContent;
   const note = byId('hotkey-note');
-  note.textContent = panel && savedEngine() === 'claude' && label
+  note.textContent = claudeAvailable() && savedEngine() === 'claude' && label
     ? `在文字欄位也可用 ${label}（${claude.trigger_mode === 'toggle' ? '按一下開始／停止' : '按住說話'}）；其他地方使用這組錄音快捷鍵。`
     : '按「變更」後，直接按下想用的組合。';
 }
@@ -254,6 +259,7 @@ function confirmClaude() {
   });
 }
 async function prepareClaudeChoice() {
+  if (!claudeAvailable()) return false;
   const login = byId('claude-login');
   const language = byId('claude-language');
   if (!panel.prefs.ClaudeDictation?.use_claude_login) {
@@ -299,7 +305,7 @@ function showEngine() {
   byId('engine-note').textContent = engineNotes[engine]();
   // Draft choices can expose setup for Local/API; cloud panels require the saved engine.
   const active = panel ? savedEngine() : null;
-  byId('claude-preferences-row').hidden = active !== 'claude';
+  byId('claude-preferences-row').hidden = active !== 'claude' || !claudeAvailable();
   byId('codex-streaming-row').hidden = active !== 'codex';
   const streaming = byId('streaming-asr');
   streaming.disabled = active !== 'codex';

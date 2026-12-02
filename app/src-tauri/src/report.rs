@@ -190,11 +190,11 @@ fn choices(prefs: &Settings) -> Vec<String> {
     let mut lines = vec![format!("辨識方式：{}", engine_name(prefs.engine()))];
     match prefs.engine() {
         Engine::Claude => {
-            // Says which gate stopped it, in words that carry no account or path: the unofficial
-            // integration is off until the user turns it on, and a missing or stale sign-in is its
-            // own case.
+            // Say which gate stopped it without including an account or path.
             let state = match crate::recognise::problem(Engine::Claude, prefs) {
                 None => "可用".to_string(),
+                Some(reason) if reason == crate::recognise::claude::PRODUCT_UNAVAILABLE =>
+                    "此版本未開放".to_string(),
                 Some(reason) if reason == crate::recognise::claude::NEEDS_OPT_IN =>
                     "未開啟非官方整合".to_string(),
                 Some(reason) => reason,
@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(lines[0], "辨識方式：Claude");
         // A fresh install never consented, and that is what the report says, in the settings page's
         // own words rather than as something to type in a terminal.
-        assert_eq!(lines[1], "Claude 辨識：未開啟非官方整合");
+        assert_eq!(lines[1], "Claude 辨識：此版本未開放");
         assert!(lines
             .iter()
             .all(|line| !line.contains("claude auth") && !line.contains("--claudio")));

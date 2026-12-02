@@ -390,7 +390,7 @@ mod tests {
         let prefs = Settings { engine: Some(Engine::Claude), ..Settings::default() };
         assert_eq!(
             crate::recognise::problem(prefs.engine(), &prefs).as_deref(),
-            Some(crate::recognise::claude::NEEDS_OPT_IN)
+            Some(crate::recognise::claude::PRODUCT_UNAVAILABLE)
         );
     }
     #[test]

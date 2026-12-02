@@ -81,6 +81,7 @@ fn accent_pair(red: u32, green: u32, blue: u32) -> (String, String) {
 #[derive(Serialize)]
 pub struct Panel {
     engine_busy: bool,
+    claude_product_available: bool,
     claude_problem: Option<String>,
     prefs: Settings,
     zhuyin: Zhuyin,
@@ -108,6 +109,7 @@ pub fn load_settings(app: AppHandle) -> Panel {
     let prefs = Settings::load();
     let keys = app.state::<crate::Keys>();
     Panel {
+        claude_product_available: crate::recognise::claude::product_available(),
         claude_problem: crate::recognise::problem(crate::settings::Engine::Claude, &prefs),
         engine_busy: matches!(*app.state::<crate::Session>().state.lock().unwrap(), "recording" | "working"),
         zhuyin: Zhuyin::load(),
@@ -150,6 +152,9 @@ fn check_engine_change(app: &AppHandle, engine: crate::settings::Engine, prefs: 
 /// Store B2 dictation preferences without touching the active engine, microphone, keys, or TSF.
 #[tauri::command]
 pub fn save_claude_dictation(app: AppHandle, choices: crate::settings::ClaudeDictation) -> Result<crate::settings::ClaudeDictation, String> {
+    if choices.use_claude_login && !crate::recognise::claude::product_available() {
+        return Err(crate::recognise::claude::PRODUCT_UNAVAILABLE.into());
+    }
     let saved = Settings::store_claude_dictation(choices)?;
     crate::claudio_hotkey::configure(&app);
     Ok(saved)

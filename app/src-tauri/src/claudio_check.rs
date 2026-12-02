@@ -1,23 +1,10 @@
-//! Real-machine checks that the app cannot make by itself: `--claudio-check typing [label]` types a
-//! fixed run of dictation updates into the field that has the focus and reads the field back after
-//! each one; `--claudio-check keys [key] [mode] [seconds]` watches the physical trigger key and
-//! reports what the trigger would do, backspacing and restoring the held Space as a recording that
-//! typed nothing would; `--claudio-check login` reports which Claude Code sign-in this computer would
-//! offer without connecting anywhere. None of those three records or connects.
-//! `--claudio-check connect [language]` is the exception and says so in its own output: it opens one
-//! real voice-stream connection and closes it again, carrying no audio and no vocabulary, so the one
-//! thing it proves is that the service answers this login on the wire.
-//!
-//! Every check uses the same code the app uses (`live_diff`, `claudio_trigger`, `sys`, `auth`,
-//! `claude_transport`). Results go to the console when it is redirected, and to a text file in the
-//! app's data folder whose path is printed at the end.
+//! Local, fixed-text field diagnostics. A public executable never reads Claude Code sign-in,
+//! contacts the voice service or installs an optional Claudio keyboard hook from here.
 
-use crate::claudio_trigger::{Action, Armed, Key, Mode, Trigger, DEFAULT_DELAY_MS};
 use crate::deliver::{Desk, Desktop, Spot};
 use crate::live_diff::{self, Keys, Shown, Typist};
 use std::io::Write;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 struct Report {
     lines: Vec<String>,
@@ -46,43 +33,15 @@ impl Report {
 pub fn run(arguments: &[String]) -> i32 {
     match arguments.first().map(String::as_str) {
         Some("typing") => typing(arguments.get(1).map(String::as_str).unwrap_or(""), arguments.get(2).map(String::as_str)),
-        Some("keys") => keys(&arguments[1..]),
-        Some("login") => login(),
-        Some("connect") => connect(arguments.get(1).map(String::as_str).unwrap_or("")),
+        Some("keys" | "login" | "connect") => {
+            println!("{}", crate::recognise::claude::PRODUCT_UNAVAILABLE);
+            2
+        }
         _ => {
-            println!("用法：--claudio-check typing [說明] [只打進這個程式，例如 notepad.exe] | --claudio-check keys [space|right_option|right_command|caps_lock|f13|f14|f15] [hold|toggle] [秒數] | --claudio-check login | --claudio-check connect [en|zh-TW]");
+            println!("用法：--claudio-check typing [說明] [只打進這個程式，例如 notepad.exe]");
             2
         }
     }
-}
-
-/// One real handshake, so a person can tell whether Claude accepts this computer's sign-in before
-/// trying a recording. Prints no token, no account and no folder, and it does not record.
-fn connect(language: &str) -> i32 {
-    let mut report = Report { lines: Vec::new() };
-    report.say(format!("聽字 {} Claude 連線檢查", env!("CARGO_PKG_VERSION")));
-    let show = if language.trim().is_empty() { "zh-TW（預設）" } else { language.trim() };
-    report.say(format!("語言：{show}（沒有錄音，沒有送出音訊與專業詞彙）"));
-    let outcome = crate::recognise::claude::handshake(language);
-    let ok = outcome.first().is_some_and(|line| line.starts_with("握手成功"));
-    for line in outcome {
-        report.say(line);
-    }
-    report.say("聽字在每次錄音前重新讀取一次登入，不會寫入、更新或刪除它，也不會把它存到別處。");
-    report.save("claudio-check-connect.txt");
-    i32::from(!ok)
-}
-
-/// Reads the Claude Code sign-in this computer would use and says what came of it: which source
-/// answered and how long the sign-in is good for. It names no token, no account and no folder, and
-/// it neither records nor connects, so it can run wherever the app is installed.
-fn login() -> i32 {
-    let mut report = Report { lines: Vec::new() };
-    report.say(format!("聽字 {} Claude 登入檢查", env!("CARGO_PKG_VERSION")));
-    report.say(crate::recognise::auth::checked(SystemTime::now()));
-    report.say("聽字在每次錄音前重新讀取一次，不會寫入、更新或刪除這個登入，也不會把它存到別處。");
-    report.save("claudio-check-login.txt");
-    0
 }
 
 /// The keyboard of the field the check started in, as the app's live typing drives it.
@@ -194,91 +153,14 @@ fn typing(label: &str, only: Option<&str>) -> i32 {
     i32::from(failed != 0)
 }
 
-fn key_named(name: &str) -> Option<Key> {
-    Key::ALL.into_iter().find(|key| serde_json::to_value(key).ok().and_then(|v| v.as_str().map(str::to_owned)).as_deref() == Some(name))
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn keys(arguments: &[String]) -> i32 {
-    let key = arguments.first().map_or(Some(Key::Space), |name| key_named(name));
-    let mode = match arguments.get(1).map(String::as_str) {
-        None | Some("hold") => Some(Mode::Hold),
-        Some("toggle") => Some(Mode::Toggle),
-        Some(_) => None,
-    };
-    let seconds: u64 = arguments.get(2).and_then(|s| s.parse().ok()).unwrap_or(60);
-    let (Some(key), Some(mode)) = (key, mode) else { return run(&[]) };
-    let report = Arc::new(Mutex::new(Report { lines: Vec::new() }));
-    let say = {
-        let report = report.clone();
-        move |line: String| report.lock().unwrap_or_else(|p| p.into_inner()).say(line)
-    };
-    say(format!("聽字 {} Claudio 觸發鍵實機檢查：{key:?}，{mode:?}，{seconds} 秒", env!("CARGO_PKG_VERSION")));
-    say("短按、長按、在文字欄位內外按觸發鍵；每個按鍵事件與觸發鍵的決定都會列出。".into());
-    let trigger = Arc::new(Mutex::new(Trigger::new(key, mode)));
-    let code = if crate::sys::PLATFORM == "macos" { key.mac_code() } else { key.windows_code() };
-    let started = Instant::now();
-    let at = move || format!("{:>6.2}s", started.elapsed().as_secs_f32());
-    // Arming and finishing run off the hook's thread, as the app posts them to its main thread.
-    let arm = {
-        let (trigger, say) = (trigger.clone(), say.clone());
-        move || {
-            let editable = crate::sys::focused_field_editable();
-            let armed = trigger.lock().unwrap_or_else(|p| p.into_inner()).armed(editable);
-            match armed {
-                Armed::Recording { erase_space } => {
-                    say(format!("{} 開始錄音（文字欄位：是{}）", at(), if erase_space { "，退掉按住空白鍵打出的空格" } else { "" }));
-                    if erase_space {
-                        crate::sys::press_backspaces(1);
-                    }
-                    erase_space
-                }
-                Armed::Passthrough => {
-                    say(format!("{} 不錄音，按鍵照常（文字欄位：{}）", at(), if editable { "是" } else { "否" }));
-                    false
-                }
-            }
+    #[test]
+    fn compiled_cli_refuses_credential_network_and_key_hook_commands() {
+        for name in ["login", "connect", "keys"] {
+            assert_eq!(run(&[name.into(), "en".into()]), 2);
         }
-    };
-    let erased = Arc::new(Mutex::new(false));
-    let seen = {
-        let (trigger, say, erased) = (trigger.clone(), say.clone(), erased.clone());
-        move |pressed: u16, down: bool| -> bool {
-            if pressed != code {
-                return false;
-            }
-            let (swallow, action) = trigger.lock().unwrap_or_else(|p| p.into_inner()).key(down);
-            say(format!("{} {}{}", at(), if down { "按下" } else { "放開" }, if swallow { "（攔下）" } else { "（送出）" }));
-            let (trigger, say, erased, arm) = (trigger.clone(), say.clone(), erased.clone(), arm.clone());
-            std::thread::spawn(move || match action {
-                Some(Action::StartTimer(timer)) => {
-                    std::thread::sleep(Duration::from_millis(u64::from(DEFAULT_DELAY_MS)));
-                    let due = trigger.lock().unwrap_or_else(|p| p.into_inner()).delay_passed(timer);
-                    if due {
-                        *erased.lock().unwrap() = arm();
-                    }
-                }
-                Some(Action::Arm) => *erased.lock().unwrap() = arm(),
-                Some(Action::Finish) => {
-                    // Nothing was dictated, so the held Space is given back as Claudio does.
-                    if std::mem::take(&mut *erased.lock().unwrap()) {
-                        crate::sys::type_text(" ");
-                    }
-                    trigger.lock().unwrap_or_else(|p| p.into_inner()).ended();
-                    say(format!("{} 結束錄音", at()));
-                }
-                None => {}
-            });
-            swallow
-        }
-    };
-    if !crate::sys::watch_keys(seen) {
-        say("無法安裝鍵盤掛鉤（macOS 請在「輔助使用」允許聽字）".into());
-        report.lock().unwrap_or_else(|p| p.into_inner()).save("claudio-check-keys.txt");
-        return 1;
     }
-    say(format!("鍵盤掛鉤已安裝：{}", crate::sys::keys_watched()));
-    std::thread::sleep(Duration::from_secs(seconds));
-    say(format!("{} 檢查結束", at()));
-    report.lock().unwrap_or_else(|p| p.into_inner()).save("claudio-check-keys.txt");
-    0
 }

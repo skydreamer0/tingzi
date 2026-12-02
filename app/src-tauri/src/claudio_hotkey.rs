@@ -25,6 +25,12 @@ fn code(key: Key) -> u16 {
 
 /// Reads the saved choices and applies them. Call at start and whenever they may have changed.
 pub(crate) fn configure(app: &AppHandle) {
+    // Do not start the global hook, permission prompt or a retry thread for an
+    // unavailable provider, even when old settings named Claude and a trigger.
+    if !crate::recognise::claude::product_available() {
+        *TRIGGER.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        return;
+    }
     let _ = APP.set(app.clone());
     let prefs = Settings::load();
     if let Some(item) = HINT.get() {
@@ -153,6 +159,9 @@ pub(crate) fn mark(app: &AppHandle, mark: Mark) {
 
 /// As `mark`, but an error mark returns to `back` instead of idle.
 pub(crate) fn mark_then(app: &AppHandle, mark: Mark, back: Mark) {
+    if !crate::recognise::claude::product_available() {
+        return;
+    }
     let title = match mark {
         Mark::Idle => None,
         Mark::Recording => Some("●"),
@@ -197,6 +206,9 @@ pub(crate) fn hint_item(app: &tauri::App) -> tauri::Result<tauri::menu::MenuItem
 }
 
 fn hint(prefs: &Settings) -> String {
+    if !crate::recognise::claude::product_available() {
+        return "Claude 觸發鍵：此版本未開放".into();
+    }
     let choice = &prefs.claude_dictation;
     let Some(key) = choice.trigger_key else { return "Claude 觸發鍵：使用錄音快捷鍵".into() };
     let mac = crate::sys::PLATFORM == "macos";
