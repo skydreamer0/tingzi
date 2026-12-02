@@ -22,6 +22,7 @@ env:
   # workflow_dispatch builds the selected ref's event commit, not a moving ref.
   SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
   EXPECTED_CANDIDATE_SHA: ${{ inputs.candidate_sha || '' }}
+  TINGZI_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   build:
