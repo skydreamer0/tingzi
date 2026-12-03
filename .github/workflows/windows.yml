@@ -68,6 +68,9 @@ jobs:
         shell: cmd
         run: windows\build.cmd
       - name: Verify disabled Claude entry points in the built app
+        # PERSONAL BRANCH ONLY — this branch registers the Claude provider on purpose, so the
+        # upstream guard cannot pass. Do not merge this line to main. See docs/specs/claude-voice-access.md.
+        if: false
         run: python .github/check_claude_release.py .build/package/TingziFloat/TingziFloat.exe
       - name: Package the release ZIP
         run: python windows/package_release.py .build/package .build/release/Tingzi-windows-x64.zip --cargo-metadata .build/cargo-metadata.json

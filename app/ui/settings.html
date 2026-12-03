@@ -83,7 +83,7 @@
               <button type="button" data-engine="local" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 4h18v13H3z M8 21h8m-4-4v4"/></svg>本機 Whisper</button>
               <button type="button" data-engine="api" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-14-2 18"/></svg>自選服務</button>
               <button type="button" data-engine="codex" aria-pressed="false"><span class="engine-logo engine-logo-codex" aria-hidden="true"></span>Codex</button>
-              <button type="button" data-engine="claude" disabled aria-pressed="false" aria-describedby="claude-reason"><span class="engine-logo engine-logo-claude" aria-hidden="true"></span><span>Claude</span><span id="claude-badge" class="engine-badge">確認中</span></button>
+              <button type="button" data-engine="claude" aria-pressed="false" aria-describedby="claude-reason"><span class="engine-logo engine-logo-claude" aria-hidden="true"></span><span>Claude</span><span id="claude-badge" class="engine-badge">確認中</span></button>
             </div><select id="engine" hidden><option value="local"></option><option value="api"></option><option value="codex"></option><option value="claude"></option></select>
             <div class="what"><p id="engine-current" role="status"></p><p id="engine-note"></p><p id="claude-reason" role="status">正在確認 Claude 是否可用。</p></div></div>
           <div class="row sub" id="claude-preferences-row" hidden>

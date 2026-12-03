@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(lines[0], "辨識方式：Claude");
         // A fresh install never consented, and that is what the report says, in the settings page's
         // own words rather than as something to type in a terminal.
-        assert_eq!(lines[1], "Claude 辨識：此版本未開放");
+        assert_eq!(lines[1], "Claude 辨識：未開啟非官方整合");
         assert!(lines
             .iter()
             .all(|line| !line.contains("claude auth") && !line.contains("--claudio")));

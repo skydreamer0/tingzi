@@ -1,15 +1,14 @@
-//! Admission fails closed while there is no supported Claude voice provider. Saved choices,
-//! consent and the local Lab cannot register an implementation in the production app.
+//! Release-only admission for independent Claude dictation. A Lab fixture, a local QA listener or
+//! a saved engine choice can never register a provider: only the reviewed port below can, and only
+//! while the user's own consent (`ClaudeDictation::use_claude_login`) is on.
 use super::{
     adapter::{Adapter, Transport},
-    auth::AuthProblem,
-    claude_transport,
+    auth::{self, AuthProblem},
+    claude_transport::{self, Dial, DialError},
     coordinator::Provider,
     opening::{OpenSignal, OpenSlot, Opening},
     session::Failure,
 };
-#[cfg(test)]
-use super::{auth, claude_transport::{Dial, DialError}};
 use crate::settings::ClaudeDictation;
 use std::{
     num::NonZeroU64,
@@ -20,6 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// What a build with no registered provider says. `main` keeps this branch so a disabled build
+/// still explains itself; on this branch `product_available()` is always true, so it only shows up
+/// in the entry points that a build without the provider reaches.
 pub(crate) const PRODUCT_UNAVAILABLE: &str =
     "此版本未開放 Claude 語音辨識，不會讀取 Claude Code 的登入或傳送錄音。請選其他辨識方式。";
 pub(crate) const WAV_UNSUPPORTED: &str = "Claude 目前沒有音檔辨識入口。";
@@ -82,23 +84,36 @@ trait Approved: Sync {
 pub(crate) const NEEDS_OPT_IN: &str =
     "Claude 語音輸入是非官方整合，預設關閉。請先在「Claude 設定」開啟「使用 Claude Code 的登入」。";
 
-/// Registration is a product code decision, not a flag the user, environment or CLI can set.
-/// A supported provider must be explicitly registered before any sign-in checks can occur.
-fn registered() -> Option<&'static dyn Approved> {
-    None
+/// How long a handshake check keeps an accepted connection before closing it, long enough to notice
+/// a service that hangs up right after the upgrade.
+const HANDSHAKE_HOLD: Duration = Duration::from_millis(600);
+
+/// The provider this build will run: the port below, and only while the user's own consent is on.
+/// A saved engine choice, a Lab fixture or a local QA listener is not that consent.
+fn registered(choices: &ClaudeDictation) -> Option<&'static dyn Approved> {
+    choices.use_claude_login.then_some(&VOICE_STREAM)
 }
 
+/// This personal branch registers the unofficial provider, so the entry points that ask (`panel`,
+/// the tray hint, the draft editor, `--claudio-check`) stay live instead of short-circuiting.
+/// Upstream keeps this false until a provider that is allowed in a distributed build exists.
 pub(crate) fn product_available() -> bool {
-    registered().is_some()
+    true
 }
 
-/// Keep the historical adapter for local verification without putting a production
-/// credential source in this registration module.
-#[cfg(test)]
+/// Claudio's cloud helper (`helper/claudio-voice.ts` at `e89fde0`) as a provider: the sign-in
+/// comes from `auth` once per round, the connection and its timers from `claude_transport`.
+///
+/// The sign-in source is a field so a test can run a round that has no sign-in on purpose. The
+/// installed app runs on Claude Code's login, and no unit test reading it could prove anything
+/// about the rules while putting the machine's own credentials on a wire.
 #[derive(Clone, Copy)]
 struct VoiceStream {
     sign_in: &'static dyn auth::Source,
 }
+static VOICE_STREAM: VoiceStream = VoiceStream {
+    sign_in: &auth::CLAUDE_CODE,
+};
 
 /// The service's answer to the last upgrade when it refused the sign-in, shown in place of the
 /// generic connection error (Claudio: the key icon). Taken once by the round that reports it.
@@ -108,7 +123,6 @@ fn take_refusal() -> Option<AuthProblem> {
     REFUSED.lock().ok()?.take()
 }
 
-#[cfg(test)]
 fn user_agent() -> String {
     // Claudio sends `claudio/1.3 (macOS)`; the port names itself and the platform it runs on.
     format!(
@@ -118,7 +132,6 @@ fn user_agent() -> String {
     )
 }
 
-#[cfg(test)]
 impl Approved for VoiceStream {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -168,6 +181,63 @@ impl Approved for VoiceStream {
     }
 }
 
+/// The handshake alone, for `--claudio-check connect`: read this computer's sign-in the way a round
+/// does, open the voice stream, wait briefly to see whether the service keeps it, and close. Nothing
+/// is recorded and no audio or vocabulary is sent, so the one question it answers is whether the
+/// service accepts this login on the wire. Like the login check it reads the sign-in without waiting
+/// for the settings switch, because a person typing the command has already asked for this.
+pub(crate) fn handshake(language: &str) -> Vec<String> {
+    let service = &VOICE_STREAM;
+    let bearer = match auth::round_from(service.sign_in) {
+        Ok(bearer) => bearer,
+        Err(problem) => return vec![format!("沒有可用的登入：{}", problem.message())],
+    };
+    let language = if language.is_empty() { "zh-TW" } else { language };
+    if !service.capabilities().languages.contains(&language) {
+        return vec![format!("這個語言代碼不在支援清單中：{language}")];
+    }
+    let Some(url) = claude_transport::voice_stream_url(claude_transport::VOICE_STREAM_URL, language)
+    else {
+        return vec!["無法組成語音串流網址。".to_owned()];
+    };
+    let agent = user_agent();
+    let dial = Dial {
+        url: &url,
+        bearer: bearer.expose(),
+        user_agent: &agent,
+        keyterms: &[],
+    };
+    // A cold DNS lookup plus TLS and the upgrade together take longer than one round's connect
+    // watchdog, and this check waits for a person, so it gets its own longer budget.
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(10);
+    let mut stream = match claude_transport::dial(NonZeroU64::MIN, &dial, deadline, &|| false) {
+        Ok(stream) => stream,
+        Err(DialError::Refused(status)) => {
+            return vec![format!("握手被拒（HTTP {status}）：服務不認這份登入或這個要求。")]
+        }
+        Err(DialError::Tls) => return vec!["加密連線失敗：可能是憑證問題或攔截流量的代理。".to_owned()],
+        Err(DialError::Network) => return vec!["連不到主機：網路問題、逾時，或代理未設定。".to_owned()],
+        Err(DialError::Address) => return vec!["語音串流網址不合法。".to_owned()],
+        Err(DialError::Protocol) => return vec!["握手的要求被協定層擋下。".to_owned()],
+        Err(DialError::Cancelled) => return vec!["檢查已取消。".to_owned()],
+    };
+    let took = started.elapsed().as_millis();
+    let observation = stream.observe_handshake(HANDSHAKE_HOLD);
+    drop(stream);
+    let mut lines = vec![format!("握手成功（{took} ms）：{language} 的升級要求被接受。")];
+    lines.push(match observation {
+        claude_transport::Observation::PeerEnded =>
+            "觀察期間已收到連線結束通知；請先檢查網路，再重新測試。".to_owned(),
+        claude_transport::Observation::WorkerFailed =>
+            "握手後通訊發生錯誤；請檢查網路，再重新測試。".to_owned(),
+        claude_transport::Observation::NoTerminalObserved =>
+            "觀察期間未收到連線結束通知；無法證明連線仍正常或對端已確認關閉。".to_owned(),
+    });
+    lines.push("這項檢查沒有錄音，也沒有送出音訊與專業詞彙。".to_owned());
+    lines
+}
+
 struct Accepted {
     service: &'static dyn Approved,
     options: ClaudeDictation,
@@ -180,10 +250,7 @@ fn select(action: Action, choices: &ClaudeDictation) -> Result<Accepted, &'stati
         Action::Rewrite => return Err(REWRITE_UNSUPPORTED),
     }
     // Consent before the sign-in: a round that was never allowed should say so, not blame the login.
-    let service = registered().ok_or(PRODUCT_UNAVAILABLE)?;
-    if !choices.use_claude_login {
-        return Err(NEEDS_OPT_IN);
-    }
+    let service = registered(choices).ok_or(NEEDS_OPT_IN)?;
     let options = choices.clone().checked()?;
     service.capabilities().accept(&options)?;
     service.readiness()?;
@@ -359,18 +426,20 @@ mod tests {
     }
 
     #[test]
-    fn saved_preferences_and_consent_do_not_register_a_product_provider() {
-        assert!(!product_available());
+    fn a_saved_choice_without_consent_cannot_start_a_round() {
+        let choices = ClaudeDictation {
+            language: "zh-TW".into(),
+            keyterms: vec!["台大醫院".into()],
+            ..Default::default()
+        };
+        assert_eq!(problem(Action::Dictate, &choices), Some(NEEDS_OPT_IN));
+        assert_eq!(prepare(&choices).err(), Some(NEEDS_OPT_IN));
+        // Actions this build does not offer stay refused for what they are, consent or not.
         for consent in [false, true] {
             let choices = ClaudeDictation {
-                language: "zh-TW".into(),
-                keyterms: vec!["台大醫院".into()],
-                trigger_key: Some(crate::claudio_trigger::Key::Space),
                 use_claude_login: consent,
-                ..Default::default()
+                ..choices.clone()
             };
-            assert_eq!(problem(Action::Dictate, &choices), Some(PRODUCT_UNAVAILABLE));
-            assert_eq!(prepare(&choices).err(), Some(PRODUCT_UNAVAILABLE));
             assert_eq!(problem(Action::Wav, &choices), Some(WAV_UNSUPPORTED));
             assert_eq!(problem(Action::Rewrite, &choices), Some(REWRITE_UNSUPPORTED));
         }
@@ -421,8 +490,9 @@ mod tests {
     }
 
     #[test]
-    fn the_historical_adapter_preserves_its_supported_limits() {
-        let support = VoiceStream { sign_in: &SIGNED_OUT }.capabilities();
+    fn the_registered_provider_advertises_the_claude_code_limits() {
+        // Vocabulary count is the provider's own, with no built-in words taking part of it.
+        let support = VOICE_STREAM.capabilities();
         assert_eq!(support.max_keyterms, claude_transport::MAX_KEYTERMS);
         assert_eq!(support.languages, &["en", "zh-TW"]);
     }
