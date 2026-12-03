@@ -59,10 +59,17 @@ inline constexpr int wordConfirmations=2;
 class Learning {
     sqlite3* db=nullptr;
     std::filesystem::path dbPath;
-    static void bind(sqlite3_stmt* s,int i,const Text& t){
-        sqlite3_bind_text16(s,i,t.data(),(int)(t.size()*sizeof(wchar_t)),SQLITE_TRANSIENT);
+    static bool bind(sqlite3_stmt* s,int i,const Text& t){
+        return sqlite3_bind_text16(s,i,t.data(),(int)(t.size()*sizeof(wchar_t)),SQLITE_TRANSIENT)==SQLITE_OK;
     }
     bool exec(const char* sql) const {return db && sqlite3_exec(db,sql,nullptr,nullptr,nullptr)==SQLITE_OK;}
+    // Use a BLOB context so old text-only corrections never match the same key.
+    // Old versions already clear the whole picked table when the user clears learning.
+    static bool bindSymbolContext(sqlite3_stmt* s){
+        static constexpr char context[]="tingzi/symbols";
+        return sqlite3_bind_blob(s,1,context,sizeof(context)-1,SQLITE_STATIC)==SQLITE_OK;
+    }
+    static constexpr int recentSymbolLimit=27;
 public:
     explicit Learning(const Text& dir=localLearningDir(),bool create=false){
         if(dir.empty())return;
@@ -201,19 +208,32 @@ public:
     }
     bool saveSymbol(const Text& mark){
         if(mark.empty() || !exec("BEGIN IMMEDIATE"))return false;
-        bool ok=enabled() && exec("CREATE TABLE IF NOT EXISTS recent_symbols(mark TEXT NOT NULL UNIQUE)");
         sqlite3_stmt* s=nullptr;
-        if(ok)ok=sqlite3_prepare_v2(db,"INSERT OR REPLACE INTO recent_symbols(mark) VALUES(?)",-1,&s,nullptr)==SQLITE_OK;
-        if(ok){bind(s,1,mark);ok=sqlite3_step(s)==SQLITE_DONE;}
+        bool ok=enabled() && sqlite3_prepare_v2(db,
+            "INSERT OR REPLACE INTO picked(context,reading,at) "
+            "SELECT ?1,?2,COALESCE(MAX(at),0)+1 FROM picked WHERE context=?1",-1,&s,nullptr)==SQLITE_OK;
+        if(ok)ok=bindSymbolContext(s) && bind(s,2,mark) && sqlite3_step(s)==SQLITE_DONE;
         sqlite3_finalize(s);
-        if(ok && exec("DELETE FROM recent_symbols WHERE rowid IN (SELECT rowid FROM recent_symbols ORDER BY rowid DESC LIMIT -1 OFFSET 27)") && exec("COMMIT"))return true;
+        s=nullptr;
+        if(ok)ok=sqlite3_prepare_v2(db,
+            "DELETE FROM picked WHERE context=?1 AND reading IN ("
+            "SELECT reading FROM picked WHERE context=?1 ORDER BY at DESC,reading LIMIT -1 OFFSET ?2)",-1,&s,nullptr)==SQLITE_OK;
+        if(ok)ok=bindSymbolContext(s) && sqlite3_bind_int(s,2,recentSymbolLimit)==SQLITE_OK && sqlite3_step(s)==SQLITE_DONE;
+        sqlite3_finalize(s);
+        if(ok && exec("COMMIT"))return true;
         exec("ROLLBACK");return false;
     }
     std::vector<Text> recentSymbols() const {
         std::vector<Text> marks;
         sqlite3_stmt* s=nullptr;
-        if(db && sqlite3_prepare_v2(db,"SELECT mark FROM recent_symbols WHERE (SELECT enabled FROM settings)=1 ORDER BY rowid DESC",-1,&s,nullptr)==SQLITE_OK){
-            while(sqlite3_step(s)==SQLITE_ROW)marks.emplace_back(static_cast<const wchar_t*>(sqlite3_column_text16(s,0)));
+        // Do not read or migrate the draft recent_symbols table: it may contain data left by an older Clear.
+        if(db && sqlite3_prepare_v2(db,
+            "SELECT reading FROM picked WHERE context=?1 AND (SELECT enabled FROM settings)=1 "
+            "ORDER BY at DESC,reading LIMIT ?2",-1,&s,nullptr)==SQLITE_OK &&
+            bindSymbolContext(s) && sqlite3_bind_int(s,2,recentSymbolLimit)==SQLITE_OK){
+            while(sqlite3_step(s)==SQLITE_ROW){
+                if(const auto* mark=static_cast<const wchar_t*>(sqlite3_column_text16(s,0)))marks.emplace_back(mark);
+            }
         }
         sqlite3_finalize(s);return marks;
     }
@@ -272,7 +292,8 @@ public:
         }
         if(!exec("BEGIN IMMEDIATE"))return false;
         bool ok=true;
-        // Older databases may not have all lazily-created learning tables.
+        // Older databases may not have all lazily-created tables, including the draft symbol table.
+        // Only an explicit Clear may erase the draft records.
         for(const char* table:{"choices","picked","words","sentences","recent_symbols","fixes","dictations"}){
             sqlite3_stmt* query=nullptr;
             int rc=sqlite3_prepare_v2(db,"SELECT type FROM main.sqlite_master WHERE name=?1 COLLATE NOCASE AND type IN ('table','view')",-1,&query,nullptr);
