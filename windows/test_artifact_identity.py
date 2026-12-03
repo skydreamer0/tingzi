@@ -64,6 +64,9 @@ class IdentityTests(unittest.TestCase):
             extracted = base / 'extracted'
             extracted.mkdir()
             self.assertEqual(unpack(archive, extracted), '0.11.0')
+            self.assertEqual(archive.with_suffix('.manifest.json').read_bytes(),
+                             (extracted / 'release-manifest.json').read_bytes(),
+                             'The downloaded sidecar and installed manifest must have identical bytes')
             manifest = json.loads((extracted / 'release-manifest.json').read_text(encoding='utf-8'))
             self.assertEqual(manifest['source_sha'], SHA)
             self.assertEqual(manifest['release_channel'], 'candidate')
