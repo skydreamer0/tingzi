@@ -7,6 +7,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Root = [IO.Path]::GetFullPath($Root)
+if ($Root.Length -gt [IO.Path]::GetPathRoot($Root).Length) { $Root = $Root.TrimEnd('\','/') }
 if ((Get-Item -LiteralPath $Root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Artifact root is a reparse point.' }
 $manifest = Get-Content -LiteralPath (Join-Path $Root 'release-manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($manifest.schema_version -ne 2 -or $manifest.source_sha -cnotmatch '^[a-f0-9]{40}$' -or

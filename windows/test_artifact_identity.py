@@ -87,13 +87,15 @@ class IdentityTests(unittest.TestCase):
                 path.write_bytes(data)
             manifest_path = root / 'release-manifest.json'
             manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
-            def run():
+            def run(root_argument=str(root)):
                 return subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-                                       '-File', str(Path(__file__).with_name('VerifyTingzi.ps1')), '-Root', str(root), '-FilesOnly'],
+                                       '-File', str(Path(__file__).with_name('VerifyTingzi.ps1')), '-Root', root_argument, '-FilesOnly'],
                                       capture_output=True, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             good = run()
             self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
             self.assertTrue(json.loads(good.stdout)['integrity'])
+            trailing = run(str(root) + '\\')
+            self.assertEqual(trailing.returncode, 0, trailing.stdout + trailing.stderr)
             dll = root / 'TingziTextService32.dll'
             dll.write_bytes(executable(0x14c, 'b' * 40))
             mixed = run()
