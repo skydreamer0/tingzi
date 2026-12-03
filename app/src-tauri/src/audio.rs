@@ -17,6 +17,7 @@ pub(crate) mod b2;
 #[path = "audio/b2/native.rs"]
 pub(crate) mod b2_native;
 mod denoise;
+mod meter_lease;
 mod pcm;
 mod segments;
 use pcm::{filter_radius, mono_frames, resample_span, s16le, TARGET_RATE};
@@ -140,8 +141,22 @@ impl Recorder {
     /// Starts recording from the microphone with this name, or the Windows default when None,
     /// and fails when that microphone cannot be used: the microphone test checks this one only.
     /// `level` receives the peak of each buffer, from 0 to 1.
-    pub fn start(microphone: Option<String>, level: impl Fn(f32) + Send + 'static) -> Result<Self, String> {
-        Self::start_capture(move || open(microphone.as_deref(), level).map(|opened| (opened, None)), false, None, || {})
+    pub fn start(
+        microphone: Option<String>,
+        current: impl FnOnce() -> bool + Send + 'static,
+        level: impl Fn(f32) + Send + 'static,
+    ) -> Result<Self, String> {
+        // Stop/close requests drop the Recorder without joining its device worker. A rapid
+        // restart must wait for the native stream itself, not just the old Recorder handle.
+        static DEVICE: meter_lease::Device = meter_lease::Device::new();
+        Self::start_capture(move || {
+            let lease = DEVICE.acquire(Duration::from_secs(1))
+                .ok_or("上一輪麥克風測試仍在釋放裝置，請稍後再試。")?;
+            if !current() { return Err(INTERRUPTED.into()); }
+            let Opened { stream, samples, info, failed } = open(microphone.as_deref(), level)?;
+            // Tuple fields are dropped in order: the CPAL stream closes before the lease.
+            Ok((Opened { stream: (stream, lease), samples, info, failed }, None))
+        }, false, None, || {})
     }
 
     /// Starts a dictation. When the chosen microphone is unplugged or cannot be opened, the Windows
