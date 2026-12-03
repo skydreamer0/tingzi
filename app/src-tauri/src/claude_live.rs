@@ -7,7 +7,7 @@ use crate::{
     settings::{Engine, Settings},
     Session,
 };
-use std::{collections::VecDeque, num::NonZeroU64, sync::{Arc, Mutex, mpsc}, sync::atomic::{AtomicBool, Ordering::SeqCst}, time::Duration};
+use std::{collections::VecDeque, num::NonZeroU64, sync::{Arc, Mutex, mpsc}, sync::atomic::{AtomicBool, Ordering::SeqCst}, time::{Duration, Instant}};
 use tauri::{AppHandle, Manager};
 
 /// Shown when a live-typed recording ends without its text being finished in the field.
@@ -50,14 +50,16 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
     let anchor = (here.mode() == deliver::Mode::Insert).then(|| crate::sys::LiveField::capture(target)).flatten();
     let sound = prefs.claude_dictation.sound;
     crate::claudio_hotkey::mark(app, crate::claudio_hotkey::Mark::Recording);
+    // The preview belongs to this round from the press, which is what the recogniser's own
+    // contract asks the recording owner to do. Without it the pill has nowhere to show the first
+    // interim until the page happens to grow it.
+    crate::change_streaming_preview(app, |preview| {
+        preview.begin(id.get());
+        true
+    });
     // Retained audio from an earlier engine is neither reused nor sent to Claude.
-    crate::show(
-        app,
-        "recording",
-        "準備中…",
-        "",
-        false,
-    );
+    // "錄音中" is what makes the page count the seconds, so the wait for the handshake is visible.
+    crate::show(app, "recording", "錄音中，等 Claude 連線", "", false);
     let app = app.clone();
     let microphone = here.microphone_name.clone();
     let (mut sender, receiver) = mailbox();
@@ -66,6 +68,8 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
         admitted.run(id, target, microphone.as_deref(), |update| sender.send(update));
     });
     std::thread::spawn(move || {
+        let opened = Instant::now();
+        let mut finalizing: Option<Instant> = None;
         let current = || app.state::<Session>().run.load(SeqCst) == id.get();
         let valid = || current() && !control.cancelled() && Desktop::new(target).confirmed_target_current();
         let mut field = Field { anchor, typed: String::new(), unknown: false };
@@ -75,6 +79,7 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
             if terminal(&update) { slot.lock().unwrap_or_else(|p| p.into_inner()).take(); }
             match update {
                 Update::Ready => {
+                    crate::report::note(format!("Claude 可以說話：連線 {}", opened.elapsed().as_millis()));
                     let ready_control = control.clone();
                     post_live(&app, id, &control, move |app| {
                         if ready_control.recording() {
@@ -86,6 +91,7 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
                     });
                 }
                 Update::Finalizing => {
+                    finalizing = Some(Instant::now());
                     // Claudio plays "Pop" when the key is released.
                     if sound {
                         crate::sys::play_cue(false);
@@ -93,6 +99,14 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
                     post_live(&app, id, &control, |app| {
                         crate::show(app, "working", "Claude 定稿中・再點一下取消", "", false);
                     })
+                }
+                Update::Level(peak) => {
+                    let recording = control.recording();
+                    post_live(&app, id, &control, move |app| {
+                        if recording {
+                            crate::publish_level(app, id.get(), peak);
+                        }
+                    });
                 }
                 Update::Preview(value) => {
                     if control.cancelled() { return; }
@@ -113,6 +127,9 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
                     }
                 }
                 Update::Done(result) => {
+                    if let Some(at) = finalizing {
+                        crate::report::note(format!("Claude 定稿抵達：{} ms", at.elapsed().as_millis()));
+                    }
                     if control.cancelled() {
                         return post_terminal(&app, id, &control, Terminal::Cancelled, &field.typed, None);
                     }

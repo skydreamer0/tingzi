@@ -81,6 +81,15 @@ impl<T, C: Capture, R: ProviderRound> Coordinator<T, C, R> {
         &self.ui
     }
 
+    /// Loudest microphone frame since the last read, for the recording pill. Reads zero once the
+    /// captured tail went to the provider, which is when the pill changes state anyway.
+    pub(crate) fn take_level(&mut self) -> f32 {
+        self.live
+            .as_mut()
+            .and_then(|active| active.drain.as_mut())
+            .map_or(0.0, Drain::take_level)
+    }
+
     /// Confirm eligibility before capture or dial. Start capture before the handshake
     /// returns Ready, then pump the native ring on this worker throughout connection setup.
     /// Both native and canonical pre-roll caps fail closed instead of clipping an onset.

@@ -232,6 +232,16 @@ mod tests {
         assert_eq!(seen, vec![1, 2, 3]);
     }
 
+    #[test]
+    fn drained_audio_reports_one_loudest_frame_for_the_recording_pill() {
+        let (capture, mut drain) = round(&[0, 16_384, -8_192]);
+        capture.stop();
+        assert_eq!(drain.step::<()>(|_| Ok(())), Ok(Step::Consumed(3)));
+        // 16_384 full-scale i16 is 0.5, the same range the other engines report to the pill.
+        assert!((drain.take_level() - 0.5).abs() < 0.001);
+        assert_eq!(drain.take_level(), 0.0);
+    }
+
     /// Opt-in, no microphone: one minute of stereo signed native samples across
     /// the same normalization / ring / resampler / packet path used by CPAL.
     #[test]

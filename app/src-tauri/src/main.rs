@@ -254,6 +254,14 @@ fn change_streaming_preview(app: &AppHandle, change: impl FnOnce(&mut streaming_
     }
 }
 
+/// The pill's bars follow the microphone. Only the round that is still current may move them,
+/// so a late value from a recording the user left cannot overwrite the next one.
+pub(crate) fn publish_level(app: &AppHandle, run: u64, peak: f32) {
+    if app.state::<Session>().run.load(Ordering::SeqCst) == run {
+        let _ = app.emit("level", peak);
+    }
+}
+
 /// A recording whose sentences go where the user was typing as soon as each is recognised.
 struct Live {
     target: Spot,

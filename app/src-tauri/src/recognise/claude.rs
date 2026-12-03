@@ -559,6 +559,8 @@ pub(crate) enum Update<T> {
     /// A non-fatal service problem (Claudio's warning icon). Recording continues.
     Notice(claude_transport::ServiceNotice),
     Finalizing,
+    /// How loud the microphone was, 0.0..1.0, for the pill's bars. Not a recognition event.
+    Level(f32),
     Preview(crate::streaming_preview::Preview),
     Done(Option<(T, super::presentation::ConfirmedText)>),
     Recovered(super::session::RecoveredDraft),
@@ -573,6 +575,9 @@ pub(crate) enum Update<T> {
 pub(super) const CONNECT_SECONDS: u8 = 4;
 const CONNECT_LIMIT: Duration = Duration::from_secs(CONNECT_SECONDS as u64);
 const FINALIZATION_LIMIT: Duration = Duration::from_secs(10);
+/// The pill's bars are redrawn by the page every frame, so the worker only has to report often
+/// enough that a spoken syllable is never missed. The other engines report one value per buffer.
+const METER_WINDOW: Duration = Duration::from_millis(40);
 
 impl Admitted {
     /// Owns CPAL and the selected provider off the UI thread for this exact generation.
@@ -625,6 +630,7 @@ impl Admitted {
         let mut stop_by = None;
         let mut version = owner.controls().preview.version();
         let mut notices = 0;
+        let mut metered = Instant::now();
         let mut speak_cue = SpeakCue::default();
         let mut ready_checked = false;
         loop {
@@ -680,6 +686,12 @@ impl Admitted {
                     return;
                 }
                 Ok((step, None)) => {
+                    // The page drives the recording bars from these, exactly as it does for the
+                    // other engines. Silence reports zero so the bars settle instead of sticking.
+                    if self.ctl.recording() && metered.elapsed() >= METER_WINDOW {
+                        metered = Instant::now();
+                        emit(Update::Level(owner.take_level().min(1.0)));
+                    }
                     let ui = owner.controls();
                     let cue = speak_cue.tick(&step, self.ctl.connecting() && ui.status == Status::Recording);
                     // An early release cannot cue the user to speak, but its pending handshake
