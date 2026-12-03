@@ -43,7 +43,7 @@ use instance::Request;
 use layout::Layout;
 use serde::Serialize;
 use settings::{Engine, Settings};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -499,15 +499,40 @@ fn post_voice_round(app: &AppHandle, run: u64, update: impl FnOnce(&AppHandle) +
     });
 }
 
-/// Meter updates cross the same main-thread generation fence as terminal results.
-fn publish_level(app: &AppHandle, run: u64, peak: f32) {
-    post_voice_round(app, run, move |app| {
-        if app.state::<Session>().capturing.load(Ordering::SeqCst) {
-            #[derive(Clone, Serialize)]
-            struct Level { recording_id: u64, peak: f32 }
-            let _ = app.emit("level", Level { recording_id: run, peak });
+#[derive(Default)]
+struct PendingPeak(AtomicU32);
+
+impl PendingPeak {
+    fn record(&self, peak: f32) -> bool {
+        // Nonnegative float bits sort by loudness. Reserve zero for an empty slot so
+        // a genuine silence sample can still wake the UI.
+        let peak = if peak.is_finite() && peak > 0.0 { peak.min(1.0) } else { 0.0 };
+        let sample = peak.to_bits() + 1;
+        self.0.fetch_max(sample, Ordering::Relaxed) == 0
+    }
+
+    fn take(&self) -> f32 {
+        f32::from_bits(self.0.swap(0, Ordering::Relaxed).saturating_sub(1))
+    }
+}
+
+/// A stalled UI keeps at most one pending meter callback per recording.
+fn recording_meter(app: &AppHandle, run: u64) -> impl Fn(f32) + Send + 'static {
+    let app = app.clone();
+    let pending = Arc::new(PendingPeak::default());
+    move |peak| {
+        if pending.record(peak) {
+            let slot = Arc::clone(&pending);
+            post_voice_round(&app, run, move |app| {
+                let peak = slot.take();
+                if app.state::<Session>().capturing.load(Ordering::SeqCst) {
+                    #[derive(Clone, Serialize)]
+                    struct Level { recording_id: u64, peak: f32 }
+                    let _ = app.emit("level", Level { recording_id: run, peak });
+                }
+            });
         }
-    });
+    }
 }
 
 /// A batch recogniser can also leave the working phase without starting a new round.
@@ -1052,11 +1077,9 @@ fn toggle_with(app: &AppHandle, from_alt_tap: bool) {
     } else {
         None
     };
-    let meter = app.clone();
+    let meter = recording_meter(app, run);
     let disconnect = app.clone();
-    let started = audio::Recorder::start_with_segments(prefs.microphone_name.clone(), prefs.noise_suppression, move |peak| {
-        publish_level(&meter, run, peak);
-    }, segments, move || {
+    let started = audio::Recorder::start_with_segments(prefs.microphone_name.clone(), prefs.noise_suppression, meter, segments, move || {
         let handle = disconnect.clone();
         let _ = disconnect.run_on_main_thread(move || {
             let session = handle.state::<Session>();
@@ -1894,6 +1917,16 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_busy_meter_keeps_one_wakeup_and_preserves_the_loudest_buffer() {
+        let pending = super::PendingPeak::default();
+        assert!(pending.record(0.0));
+        for sample in [0.2, 1.0, 0.3, 0.0] { assert!(!pending.record(sample)); }
+        assert_eq!(pending.take(), 1.0);
+        assert!(pending.record(0.0));
+        assert_eq!(pending.take(), 0.0);
+    }
+
     use super::*;
 
     #[test]

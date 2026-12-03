@@ -70,8 +70,15 @@ const CARD_MS = motion('fast', 140), PILL_MS = motion('base', 200);
 let heard = 0, shown = 0, frame = 0, tapTimer = 0, levelAt = 0;
 
 // Fast attack, slower release, so the bars fall back instead of flickering.
+function releaseStaleLevel() {
+  if (heard > 0 && performance.now() - levelAt > 150) {
+    heard = 0;
+    level.style.transform = 'scaleX(0.000)';
+  }
+}
+
 function follow() {
-  if (performance.now() - levelAt > 150) heard = 0;
+  releaseStaleLevel();
   shown = Math.max(heard, shown * 0.85);
   key.style.setProperty('--level', shown.toFixed(3));
   frame = requestAnimationFrame(follow);
@@ -104,6 +111,8 @@ function elapsed() {
 }
 
 function render() {
+  // The timer also runs when reduced motion disables animation frames.
+  releaseStaleLevel();
   const { state, message, text } = voice;
   capsule.dataset.state = state;
   // With a result, the text is the main line and what happened to it sits above in small type.

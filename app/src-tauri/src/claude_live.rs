@@ -64,6 +64,7 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
     );
     let app = app.clone();
     let microphone = here.microphone_name.clone();
+    let meter = crate::recording_meter(&app, id.get());
     let (mut sender, receiver) = mailbox();
     let audio_ended = sender.sealed.clone();
     std::thread::spawn(move || {
@@ -87,7 +88,7 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
                         }
                     });
                 }
-                Update::Level(peak) => crate::publish_level(&app, id.get(), peak),
+                Update::Level(peak) => meter(peak),
                 Update::Ready => {
                     let ready_control = control.clone();
                     post_live(&app, id, &control, move |app| {

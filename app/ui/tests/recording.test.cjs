@@ -70,6 +70,7 @@ test('real levels rise and fall, and stopped or superseded rounds cannot move th
   assert.equal(p.bars(), '0.500');
   p.advance(200);
   assert.equal(p.bars(), '0.425');
+  assert.equal(p.meter(), 'scaleX(0.000)');
   p.level({ recording_id: 1, peak: 0 });
   assert.equal(p.meter(), 'scaleX(0.000)');
   p.send({ state: 'idle', recording_id: 2, capturing: false });
