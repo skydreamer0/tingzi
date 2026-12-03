@@ -191,7 +191,9 @@ function collect(engineFromPage) {
 // Recognition engine
 const engineNotes = {
   claude: () => claudeProblem() ? '' : '錄音會透過這台電腦上 Claude Code 的登入送到 Claude 辨識；這是非官方整合。',
-  local: () => local.ready ? '在這台電腦辨識，錄音不會離開電腦。' : '這台電腦還沒有模型，請在下面下載一個；下載後錄音不會離開電腦。',
+  local: () => local.ready ? '在這台電腦辨識，錄音不會離開電腦。'
+    : local.files.length ? '已有模型，但本機辨識尚未就緒。請確認下方所選模型，或改選其他辨識方式。'
+      : '在下方下載模型即可在本機辨識，錄音不會離開電腦。',
   api: () => '錄音會傳到你填的服務，費用依該服務計算；網址是 localhost 時錄音留在這台電腦。',
   codex: () => '錄音會經第三方的 codex-asr 傳到 ChatGPT，需要這台電腦上有效的 Codex 登入。',
 };
@@ -220,26 +222,37 @@ function renderEngineChoice() {
   const blocker = claudeAvailable() && !optedIn ? 'Claude 辨識需授權後才會傳送錄音。' : problem;
   byId('claude-badge').textContent = !claudeAvailable() ? '未開放' : !optedIn ? '授權並啟用' : problem ? '尚未就緒' : '可選用';
   byId('claude-reason').textContent = blocker ? 'Claude：' + blocker : '';
-  // Keep the reason available on the Claude choice without showing a second
-  // engine's settings under Codex, Whisper or a custom service.
-  byId('claude-reason').hidden = !blocker || active !== 'claude';
+  // A disabled button cannot be focused for its tooltip. Keep the reason and
+  // next step readable without opening a second engine's preferences.
+  byId('claude-reason').hidden = !blocker;
   engineButtons.find(button => button.dataset.engine === 'claude').title = blocker || '';
   byId('claude-history-row').hidden = savedEngine() !== 'claude' && !panel.prefs.KeepClaudeHistory;
   byId('claude-revoke-row').hidden = !panel.prefs.ClaudeDictation?.use_claude_login;
   byId('engine-current').textContent = active === 'claude' && problem
     ? '已儲存：Claude（尚未可用，請手動選擇其他辨識方式）'
-    : '使用中：' + engineNames[active] + (busy ? '（錄音或辨識中，暫停切換）' : '');
+    : active === 'local' && local?.ready === false ? '已儲存：本機 Whisper（尚未就緒）'
+      : '使用中：' + engineNames[active] + (busy ? '（錄音或辨識中，暫停切換）' : '');
   byId('voice-current').textContent = byId('engine-current').textContent;
   showShortcutNote();
 }
+// Describe the saved common shortcut, not an unsaved key capture or Claude's optional key.
+function commonGesture() {
+  const prefs = panel.prefs;
+  const { Modifiers, Key } = prefs.Hotkey ?? { Modifiers: prefs.Modifiers, Key: prefs.RecordKey };
+  if (!Key) return '錄音快捷鍵已停用。';
+  if (!panel.shortcut_bound) return '錄音快捷鍵未能註冊，請按「變更」換一組。';
+  const keys = hotkeyLabel(Modifiers, Key);
+  return prefs.HoldToTalk
+    ? `按住 ${keys} 說話，放開送出；快按一下則持續錄音，再按一次停止。`
+    : `按 ${keys} 開始，再按一次停止。`;
+}
 function showShortcutNote() {
-  const claude = panel?.prefs.ClaudeDictation;
+  const claude = panel.prefs.ClaudeDictation;
   const trigger = claude?.trigger_key;
   const label = trigger && [...byId('claude-trigger').options].find(option => option.value === trigger)?.textContent;
-  const note = byId('hotkey-note');
-  note.textContent = claudeAvailable() && savedEngine() === 'claude' && label
-    ? `在文字欄位也可用 ${label}（${claude.trigger_mode === 'toggle' ? '按一下開始／停止' : '按住說話'}）；其他地方使用這組錄音快捷鍵。`
-    : '按「變更」後，直接按下想用的組合。';
+  const extra = claudeAvailable() && !claudeProblem() && savedEngine() === 'claude' && label
+    ? `文字欄位另可用 ${label}（${claude.trigger_mode === 'toggle' ? '按一下開始／停止' : '按住說話'}）。` : '';
+  byId('hotkey-note').textContent = commonGesture() + extra;
 }
 byId('voice-engine-link').addEventListener('click', () => {
   byId('engine-card').scrollIntoView({ block: 'start' });
@@ -305,16 +318,18 @@ for (const button of engineButtons) {
 function showEngine() {
   renderEngineChoice();
   const engine = byId('engine').value;
-  byId('engine-note').textContent = engineNotes[engine]();
+  byId('engine-note').textContent = [engineWaiting, engineNotes[engine]()].filter(Boolean).join(' ');
   // Draft choices can expose setup for Local/API; cloud panels require the saved engine.
   const active = panel ? savedEngine() : null;
-  byId('claude-preferences-row').hidden = active !== 'claude' || !claudeAvailable();
-  byId('codex-streaming-row').hidden = active !== 'codex';
+  byId('claude-preferences-row').hidden = engine !== 'claude' || active !== 'claude' || !claudeAvailable();
+  const showCodex = engine === 'codex' && active === 'codex';
+  byId('codex-streaming-row').hidden = !showCodex;
   const streaming = byId('streaming-asr');
-  streaming.disabled = active !== 'codex';
+  streaming.disabled = !showCodex;
   byId('streaming-asr-note').textContent = streaming.disabled
     ? '實驗功能。使用 Codex 線上辨識時可開啟。'
     : '實驗功能。每次停頓後，剛說完的句子會直接打進錄音開始時游標所在的欄位。開著 AI 潤稿，或「辨識完成後」不是「自動插入並複製文字」時，句子先顯示在浮窗，停錄後才處理全文。錄音片段會經 Codex 傳到 ChatGPT 辨識。';
+  byId('fetch-row').hidden = engine !== 'local' || !local.busy;
   byId('local-model-row').hidden = engine !== 'local';
   byId('gpu-row').hidden = engine !== 'local' || !(local.gpu_ready || local.gpu_offer);
   byId('update-row').hidden = engine !== 'local' || !local.updates.length;
@@ -330,6 +345,12 @@ function showKey() {
   byId('api-key-clear').disabled = !panel.api_key_set;
 }
 byId('engine').addEventListener('change', showEngine);
+// The first-run dialog borrows this same card outside .pages. Own its changes
+// here, once, on either surface. Claude preferences have their own scoped write.
+byId('engine-card').addEventListener('change', event => {
+  event.stopPropagation();
+  store(event.target);
+});
 
 // AI refinement's own key, kept apart from the recognition service's key; like that one, it is never shown back.
 function showRefineKey() {
@@ -393,7 +414,6 @@ function showLocal() {
     row.append(what, get);
     byId('api-url-row').before(row);
   }
-  byId('fetch-row').hidden = !local.busy;
 }
 async function readLocal() {
   local = await invoke('local_state');
@@ -435,7 +455,7 @@ const fetchSteps = { verify: '核對檔案…', unpack: '解開檔案…', trial
 listen('local-fetch', async ({ payload }) => {
   const { id, stage, title, done, total, note } = payload;
   if (stage === 'download' || fetchSteps[stage]) {
-    byId('fetch-row').hidden = false;
+    byId('fetch-row').hidden = byId('engine').value !== 'local';
     byId('fetch-title').textContent = title;
     byId('fetch-level').style.width = (total ? Math.round(done / total * 100) : 0) + '%';
     if (!byId('fetch-cancel').disabled) byId('fetch-note').textContent = fetchSteps[stage] || `下載中 ${megabytes(done)} / ${megabytes(total)} MB`;
@@ -479,7 +499,8 @@ let storing = Promise.resolve();
 function store(control) {
   const selected = byId('engine').value;
   storing = storing.then(async () => {
-    const engineChange = engineIds.includes(control.id);
+    const engineChange = engineIds.includes(control.id) ||
+      (selected === 'local' && ['local-model', 'gpu'].includes(control.id));
     const wanted = collect(engineChange || !engineWaiting);
     if (engineChange) {
       if (!Object.hasOwn(engineNotes, selected)) return;
@@ -498,13 +519,14 @@ function store(control) {
         return;
       }
       const receipt = await invoke('save_settings', wanted);
+      if (control.id === 'hotkey' && accepted.get('hotkey') !== submittedValue) panel.shortcut_bound = true;
       panel.prefs = wanted.prefs;
-      renderEngineChoice();
       if (!['startup', 'key-layout', 'segment', 'candidate-size', 'line-size'].includes(control.id)) {
         accepted.set(control.id, submittedValue);
       }
       byId('startup').indeterminate = receipt.startup == null;
       if (engineChange) engineWaiting = '';
+      showEngine();
       // Restore only OS-backed fields that have a known readback. Don't clobber
       // a newer change the user has made while this save was in flight.
       const actual = [
@@ -539,7 +561,9 @@ function store(control) {
         say(String(reason));
       } else if (engineChange) {
         // The fields to complete only show while this engine is chosen, so the page keeps it.
-        engineWaiting = `${String(reason).replace(/。$/, '')}。補齊之前仍使用「${engineNames[savedEngine()]}」。`;
+        engineWaiting = `${String(reason).replace(/。$/, '')}。` +
+          (selected === savedEngine() ? '仍保留原設定。' : `仍保留「${engineNames[savedEngine()]}」。`);
+        showEngine();
         say(engineWaiting);
       } else {
         if (valueOf(control) === submittedValue) {
@@ -626,7 +650,9 @@ refineTest.addEventListener('click', async () => {
 // Claudio's hold delay applies to holding only, and reads in seconds as on its slider.
 function showClaudeDelay() {
   const delay = byId('claude-delay');
-  delay.disabled = byId('claude-mode').value !== 'hold';
+  const mode = byId('claude-mode');
+  mode.disabled = !byId('claude-trigger').value;
+  delay.disabled = mode.disabled || mode.value !== 'hold';
   byId('claude-delay-value').textContent = `${(Number(delay.value) / 1000).toFixed(2)} 秒`;
 }
 byId('claude-delay').addEventListener('input', showClaudeDelay);
@@ -1235,7 +1261,10 @@ function giveBack() {
   for (const { card, marker } of borrowed.splice(0)) marker.replaceWith(card);
 }
 
-const shortcutName = () => panel.look.shortcut || '錄音快捷鍵';
+function practiceGesture() {
+  const tray = onMac() ? '選單列' : '系統匣';
+  return `${commonGesture()}也可從${tray}的聽字選單選「開始／停止錄音」。`;
+}
 const welcomeSteps = [
   {
     title: '選擇麥克風',
@@ -1244,25 +1273,21 @@ const welcomeSteps = [
   },
   {
     title: '選擇辨識方式',
-    intro: () => '「本機 Whisper」在這台電腦辨識，錄音不會離開電腦，不需要帳號；第一次要下載模型，不確定就選 Whisper small。'
-      + '「Codex 線上辨識」把錄音經第三方元件送到 ChatGPT，需要這台電腦上有 Codex 登入。'
-      + '「自選線上服務」把錄音送到你填的服務，需要該服務的金鑰。',
+    intro: () => '選一種辨識方式，看看錄音會送到哪裡、還需要哪些設定。各引擎共用同一個錄音快捷鍵。',
     show: () => borrow(byId('engine-card')),
   },
   {
     title: '練習一句',
     intro: () => onMac() ? '在文字編輯裡說一句話，看看文字怎麼插入。' : '在記事本裡說一句話，再用注音改一個字。',
     show: () => {
-      byId('welcome-shortcut').textContent = shortcutName();
+      byId('welcome-shortcut').textContent = practiceGesture();
       byId('welcome-keyboard').hidden = onMac() || !panel.has_keyboard;
       byId('welcome-practice').hidden = false;
     },
   },
   {
     title: '可以開始用了',
-    intro: () => `在任何程式裡按 ${shortcutName()} 開始錄音，再按一次停止，文字會插入游標所在的地方。`
-      + (onMac() ? '選單列的聽字圖示也可以開始錄音和打開設定。' : '螢幕右側邊緣的聽字圖示也可以點一下錄音；系統匣圖示的選單可以找回浮窗和打開設定。')
-      + '之後想重來，可以在設定的「關於」頁按「首次設定」。',
+    intro: () => practiceGesture() + '要重新練習，請到「關於」頁按「首次設定」。',
     show: () => {},
   },
 ];
