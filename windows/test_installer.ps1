@@ -72,6 +72,13 @@ function CandidateIdentity($name, $version) {
                (Get-FileHash -LiteralPath $CandidateManifest).Hash) "$name installed manifest matches the downloaded build artifact"
     }
     Write-Host "$name host observation: $($identity.runtimeAlignment); see $report"
+    foreach ($bits in 32,64) {
+        $systemDir = if ($bits -eq 32) { 'SysWOW64' } else { 'System32' }
+        $shell = Join-Path $env:SystemRoot "$systemDir\WindowsPowerShell\v1.0\powershell.exe"
+        $hostReport = Join-Path $logs "$name-host-$bits.json"
+        & $shell -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'test_new_tsf_host.ps1') -Bits $bits -Root $active -Report $hostReport
+        Check ($LASTEXITCODE -eq 0) "$name new $bits-bit COM host loads the candidate text service"
+    }
 }
 
 function Uninstall($name) {
