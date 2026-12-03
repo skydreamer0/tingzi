@@ -43,7 +43,7 @@
               <button id="hotkey-change" type="button" class="button" aria-label="變更錄音快捷鍵">變更</button>
               <button id="hotkey-off" type="button" class="button" aria-label="停用錄音快捷鍵">停用</button></div></div>
           <div class="row">
-            <div class="what"><label for="hold">錄音方式</label><p>適用於上方的錄音快捷鍵。選「按住說話」時，快按一下仍是再按一次才停止。</p></div>
+            <div class="what"><label for="hold">錄音方式</label><p>各辨識引擎共用上方的錄音快捷鍵。</p></div>
             <select id="hold" class="wide"><option value="0">按一下開始，再按一下停止</option><option value="1">按住說話，放開送出</option></select></div>
         </div>
         <div class="card mic-controls" id="mic-card">
@@ -160,7 +160,7 @@
         <h2>AI 潤稿</h2>
         <div class="card">
           <div class="row">
-            <div class="what"><label for="refine">AI 潤稿</label><p>把辨識出的文字和自訂詞送到你選的服務，不傳錄音；使用 localhost 時，文字留在本機。先展開下方設定填入服務並測試，再開啟。</p></div>
+            <div class="what"><label for="refine">AI 潤稿</label><p>開啟後，把辨識出的文字送到你選的潤稿服務，不傳錄音。可在下方設定服務；使用 localhost 時，文字留在本機。</p></div>
             <input id="refine" type="checkbox" role="switch" class="switch"></div>
           <details class="advanced" id="refine-settings">
             <summary>服務、語言與改寫設定</summary>
@@ -183,7 +183,7 @@
               <div class="what"><label for="rewrite-selection">用語音改寫選取的文字</label><p data-mac="在任何程式裡選取一段文字，按 Control+Option+E 說出要怎麼改（例如「改得客氣一點」「整理成條列」「翻成英文」），再按一次 Control+Option+E，選取的文字就換成改寫後的結果。選取的文字和你說的話會送到上面的潤稿服務；失敗時原文和剪貼簿都不變。">在任何程式裡選取一段文字，按 Ctrl+Alt+E 說出要怎麼改（例如「改得客氣一點」「整理成條列」「翻成英文」），再按一次 Ctrl+Alt+E，選取的文字就換成改寫後的結果。選取的文字和你說的話會送到上面的潤稿服務；失敗時原文和剪貼簿都不變。</p></div>
               <input id="rewrite-selection" type="checkbox" role="switch" class="switch"></div>
             <div class="row sub">
-              <div class="what"><span class="name">測試潤稿</span><p>用一句固定的範例試試上面填的服務，不會儲存設定。</p><p id="refine-result" role="status" aria-live="polite"></p></div>
+              <div class="what"><span class="name">測試潤稿</span><p>即使未開啟潤稿，按「測試」也會把範例、補充說明、自訂詞和取代規則的目標詞送到上方服務。不傳錄音，不儲存設定。</p><p id="refine-result" role="status" aria-live="polite"></p></div>
               <button id="refine-test" type="button" class="button" aria-label="測試潤稿服務">測試</button></div>
           </details>
         </div>
