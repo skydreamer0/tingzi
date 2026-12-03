@@ -268,9 +268,9 @@ B2 的行為——讀本機 `.credentials.json`，自己組 WebSocket 打上去�
 
 ## 七、這個分支偏離了第六節（`local/claude-voice-enabled-20261203`）
 
-第六節的結論對**分發出去的正式版**仍然成立。這一節只記錄本機自用分支做了什麼、代價是什麼、以及不讓它外洩的限制。基底是 `601c09c`。
+第六節的結論對**分發出去的正式版**仍然成立。這一節只記錄本機自用分支做了什麼、代價是什麼、以及不讓它外洩的限制。基底是 `64fedda`（12-04 從 `601c09c` 往前疊了一層 TSF 待命提示與啟動身分驗證；兩者的 Claude 閘門狀態相同）。
 
-### 7.1 改了六處
+### 7.1 改了什麼
 
 | 檔案 | 改動 |
 | --- | --- |
@@ -280,6 +280,8 @@ B2 的行為——讀本機 `.credentials.json`，自己組 WebSocket 打上去�
 | `report.rs` | 診斷報告測試斷言「此版本未開放」→「未開啟非官方整合」 |
 | `app/ui/settings.html` | 拿掉 Claude 引擎按鈕寫死的 `disabled` |
 | `.github/workflows/windows.yml`／`macos.yml` | `check_claude_release.py` 那一步標成 `if: false`，附「PERSONAL BRANCH ONLY，勿合併」註解；腳本本體不動 |
+| `claude_live.rs` | 定稿時若從頭到尾沒定位到欄位、也確實沒寫進任何字，改走和其他引擎一樣的複製＋貼上（`confirmed.deliver(Insert, …)`）。原本是這樣一律停在預覽、浮窗因此不會自動收起來；曾經拒絕或超時的欄位仍然不重送。另外補一行 `Claude 送出：插入 …，{訊息}` 日誌——Claude 輪次原本在日誌裡只有開始／停止錄音 |
+| 版號 | `Cargo.toml`、`Cargo.lock`、`tauri.conf.json`、`windows/package_release.py` 寫成 `0.11.0-claude`，讓啟動日誌與設定頁看得出跑的是自用版。`parts()` 不認得預發布字串，因此檢查更新永遠不會再提示正式版（連降回 `v0.10.0` 的機率一起消掉）；`windows/upgrade.cpp` 仍指 `v0.11.0`，因為這條分支是蓋檔案而非跑安裝程式 |
 
 **沒動的部分**：`panel.rs`、`claudio_hotkey.rs`、`main.rs`、`settings.js` 全以 `product_available()`／`claude_product_available` 為準，閘門一開就自動恢復；`PRODUCT_UNAVAILABLE` 常數與 `report.rs` 那個 match 分支留著（本分支已不會抵達），是為了讓這條分支之後還能和 main 對接。同意開關 `use_claude_login` 維持預設關閉。
 
@@ -301,7 +303,7 @@ claude-personal.cmd
 
 ### 7.4 尚未驗證
 
-`cargo test` 與建置由本機代替 CI（這個分支不該依賴 Actions 的 Claude 斷言）；**實體麥克風、快捷鍵、正式 App 送字、跨 App、macOS、zh-TW 辨識品質、斷線分支**都沒验過。`601c09c` 之後 `claude_live.rs`、`recognise.rs`、`main.rs` 有改動（即時稿收尾、標點合併、浮窗模式），Claude 輪次與這些新路的整合屬於本分支要重新驗收的範圍，12-01 在 #98 候選上取得的握手與定稿證據不能沿用。
+`cargo test`（399 項）與建置由本機代替 CI（這個分支不該依賴 Actions 的 Claude 斷言）。12-04 第一次實機試說：辨識有出貨、文字正確，但**跨程式插入沒發生**（就是上面那條 fallback 要處理的），所以真實麥克風的一輪成功插入、快捷鍵、zh-TW 辨識品質、斷線分支與 macOS 都還沒驗。`64fedda` 帶進來的 TSF 待命提示需要新的 DLL 才會動，只蓋 `TingziFloat.exe` 時那條提示保持不出現（`Local\TingziProfileV1-*` 事件找不到即回 `false`），不影響錄音、貼入與注音。
 
 ---
 
