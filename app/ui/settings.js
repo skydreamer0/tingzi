@@ -78,6 +78,9 @@ function fill() {
   }
   microphone.value = prefs.MicrophoneName || '';
   byId('noise-suppression').checked = Boolean(prefs.NoiseSuppression);
+  byId('right-alt-tap').checked = Boolean(prefs.RightAltTap);
+  byId('next-voice-script').checked = Boolean(prefs.NextVoiceScript);
+  presetEditor.show(prefs.RefinePresets ?? [], prefs.RefinePreset);
   byId('engine').value = prefs.Engine || (prefs.Online ? 'codex' : 'local');
   byId('streaming-asr').checked = Boolean(prefs.StreamingAsr);
   byId('claude-language').value = prefs.ClaudeDictation?.language ?? '';
@@ -171,6 +174,10 @@ function collect(engineFromPage) {
       RefineUrl: byId('refine-url').value.trim(),
       RefineModel: byId('refine-model').value.trim(),
       RefineNote: byId('refine-note').value.trim(),
+      RefinePresets: panel.prefs.RefinePresets ?? [],
+      RefinePreset: panel.prefs.RefinePreset ?? null,
+      RightAltTap: byId('right-alt-tap').checked,
+      NextVoiceScript: byId('next-voice-script').checked,
       RefineLanguage: byId('refine-language').value,
       RewriteSelection: byId('rewrite-selection').checked,
       HoldToTalk: byId('hold').value === '1',
@@ -496,6 +503,23 @@ let engineWaiting = '';
 // Changes are stored one after another, in the order they were made.
 let storing = Promise.resolve();
 
+const presetEditor = window.tingziProfiles.mountPromptPresets(byId('refine-presets'), {
+  save(presets, choice) {
+    const save = storing.then(async () => {
+      const wanted = collect(!engineWaiting);
+      wanted.prefs.RefinePresets = presets;
+      wanted.prefs.RefinePreset = choice;
+      const receipt = await invoke('save_settings', wanted);
+      panel.prefs = wanted.prefs;
+      if (!receipt.file_verified) throw '模式已送出，但未能核對設定檔；請重開設定確認。';
+      if (receipt.unconfirmed.length) say('潤稿模式已儲存；其他設定未確認：' + receipt.unconfirmed.join('、') + '。');
+      return true;
+    });
+    storing = save.catch(() => {});
+    return save;
+  },
+});
+
 function store(control) {
   const selected = byId('engine').value;
   storing = storing.then(async () => {
@@ -633,11 +657,12 @@ refineTest.addEventListener('click', async () => {
   refineResult.textContent = '測試中…';
   await storing;
   try {
+    const preset = panel.prefs.RefinePresets?.find(item => item.Id === panel.prefs.RefinePreset);
     refineResult.textContent = await invoke('refine_test', {
       url: byId('refine-url').value.trim(),
       model: byId('refine-model').value.trim(),
-      note: byId('refine-note').value.trim(),
-      language: byId('refine-language').value,
+      note: preset?.Note ?? byId('refine-note').value.trim(),
+      language: preset?.Language ?? byId('refine-language').value,
     });
   } catch (reason) {
     refineResult.classList.add('failed');
@@ -703,6 +728,7 @@ byId('claude-revoke').addEventListener('click', async () => {
 
 document.querySelector('.pages').addEventListener('change', event => {
   // Local learning is switched by its own tool, and the refinement key is stored by its own command.
+  if (event.target.closest('#refine-presets')) return;
   if (event.target.id !== 'learning' && event.target.id !== 'refine-key') store(event.target);
 });
 byId('close').addEventListener('click', () => invoke('close_settings'));
@@ -880,6 +906,11 @@ for (const which of ['keyboard', 'language', 'home', 'issues', 'folder']) {
 const dialog = byId('words'), list = byId('words-list'), newWord = byId('new-word'), readings = byId('readings');
 const expansion = byId('expansion'), wordsStatus = byId('words-status');
 let templates = false, entries = [], selected = -1, lookup = 0;
+let wordCategories = [];
+const categoryEditor = window.tingziProfiles.mountWordCategories(byId('voice-word-categories'), {
+  invoke, onSaved: data => { wordCategories = data.Categories; },
+});
+dialog.addEventListener('close', () => categoryEditor.hide());
 
 function refill() {
   const labels = entries.map(entry => {
@@ -906,6 +937,8 @@ async function openWords(forTemplates) {
   readings.replaceChildren();
   entries = loaded;
   refill();
+  if (templates) categoryEditor.hide();
+  else categoryEditor.show(entries);
   dialog.showModal();
   newWord.focus();
 }
@@ -940,6 +973,7 @@ async function persist(next) {
   entries = next;
   selected = -1;
   refill();
+  if (!templates) categoryEditor.show(entries);
   return true;
 }
 
@@ -1096,6 +1130,9 @@ function ruleSummary(rule) {
   if (rule.DropFinalStop) parts.push('去掉句尾句號');
   if (rule.RefineLanguage !== null && rule.RefineLanguage !== undefined) parts.push(languageNames[rule.RefineLanguage] ?? languageNames['']);
   if (rule.RefineNote) parts.push(`語氣：${rule.RefineNote}`);
+  if (rule.RefinePreset) parts.push('指定潤稿模式');
+  if (Array.isArray(rule.VoiceWordCategories)) parts.push('指定語音熱詞');
+  if (rule.EnglishLock && !onMac()) parts.push('注音英文鎖定');
   return parts.length ? parts.join('・') : '全部跟隨主要設定';
 }
 
@@ -1103,7 +1140,35 @@ function ruleSummary(rule) {
 const choiceOf = value => value === null || value === undefined ? '' : String(Number(value));
 const flagFrom = id => byId(id).value === '' ? null : byId(id).value === '1';
 
+function showRuleProfiles(rule) {
+  const chosenPreset = rule.RefinePreset ?? '';
+  const presets = panel.prefs.RefinePresets ?? [];
+  const select = byId('rule-preset');
+  select.replaceChildren(option('', '跟隨主要設定'), ...presets.map(item => option(item.Id, item.Name)));
+  if (chosenPreset && !presets.some(item => item.Id === chosenPreset)) select.append(option(chosenPreset, '原模式已移除'));
+  select.value = chosenPreset;
+  const picked = rule.VoiceWordCategories ?? [];
+  const options = byId('rule-word-options');
+  options.replaceChildren();
+  const categorised = new Set(wordCategories.map(item => item.Id));
+  const choices = [
+    ...wordCategories.map(item => [item.Id, item.Name + (item.Enabled ? '' : '（已停用）')]),
+    ...picked.filter(id => !categorised.has(id)).map(id => [id, '原分類已移除或無法讀取']),
+  ];
+  for (const [id, name] of choices) {
+    const label = document.createElement('label');
+    const input = Object.assign(document.createElement('input'), { type: 'checkbox', value: id, checked: picked.includes(id) });
+    label.append(input, document.createTextNode(' ' + name));
+    options.append(label);
+  }
+  byId('rule-words-mode').value = Array.isArray(rule.VoiceWordCategories) ? 'pick' : '';
+  byId('rule-word-categories').hidden = !byId('rule-words-mode').value;
+  byId('rule-english-lock').checked = Boolean(rule.EnglishLock);
+}
+byId('rule-words-mode').addEventListener('change', event => { byId('rule-word-categories').hidden = !event.target.value; });
+
 function showRule(rule) {
+  showRuleProfiles(rule);
   ruleProgram.value = rule.Program;
   byId('rule-tidy').value = choiceOf(rule.Tidy);
   byId('rule-refine').value = choiceOf(rule.Refine);
@@ -1123,8 +1188,10 @@ function refillRules() {
 }
 
 async function keepRules(next) {
-  if (!await invoke('app_rules_save', { rules: next })) {
-    rulesStatus.textContent = '無法儲存。';
+  try {
+    await invoke('app_rules_save', { rules: next });
+  } catch (reason) {
+    rulesStatus.textContent = String(reason);
     return false;
   }
   appRules = next;
@@ -1136,8 +1203,18 @@ async function keepRules(next) {
 byId('manage-app-rules').addEventListener('click', async () => {
   rulePick = -1;
   rulesStatus.textContent = '';
+  try {
+    appRules = await invoke('app_rules_load');
+  } catch (reason) {
+    return say(String(reason));
+  }
+  try {
+    wordCategories = (await invoke('word_categories_load')).Categories;
+  } catch {
+    wordCategories = [];
+    rulesStatus.textContent = '無法讀取語音熱詞分類；不會自動清掉既有選擇。';
+  }
   showRule({ Program: '', Tidy: null, Refine: null, Simplified: null, DeliveryMode: null, DropFinalStop: false, RefineLanguage: null, RefineNote: '' });
-  appRules = await invoke('app_rules_load');
   refillRules();
   rulesDialog.showModal();
   ruleProgram.focus();
@@ -1159,6 +1236,10 @@ byId('add-app-rule').addEventListener('click', async () => {
     // '' follows the main setting; 'same' keeps the language spoken, which the file stores as ''.
     RefineLanguage: languageFrom(byId('rule-language').value),
     RefineNote: byId('rule-note').value.trim(),
+    RefinePreset: byId('rule-preset').value || null,
+    VoiceWordCategories: byId('rule-words-mode').value
+      ? Array.from(byId('rule-word-options').querySelectorAll('input:checked'), input => input.value) : null,
+    EnglishLock: byId('rule-english-lock').checked,
   };
   // A program has one rule; adding it again updates that rule.
   const existed = appRules.some(have => sameProgram(have.Program, program));

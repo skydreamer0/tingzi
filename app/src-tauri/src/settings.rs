@@ -161,6 +161,8 @@ pub struct Settings {
     /// The recording shortcut, which may be any keys `Hotkey` allows; None in files from before it could.
     #[serde(deserialize_with = "lenient_hotkey")]
     pub hotkey: Option<Hotkey>,
+    pub right_alt_tap: bool,
+    pub next_voice_script: bool,
     /// Preview text size in points: 18, 20 or 24.
     pub text_size: u32,
     pub float_captions: bool,
@@ -203,6 +205,8 @@ pub struct Settings {
     /// the rule, so it is never saved with the main settings.
     #[serde(skip)]
     pub refine_app_note: String,
+    pub(crate) refine_presets: Vec<crate::refine::PromptPreset>,
+    pub refine_preset: Option<String>,
     /// Whether Ctrl+Alt+E rewrites the selected text as the user says, with the refinement service. Off unless turned on,
     /// since the selected text is sent.
     pub rewrite_selection: bool,
@@ -224,6 +228,8 @@ impl Default for Settings {
             modifiers: 3,
             record_key: u32::from(b'R'),
             hotkey: None,
+            right_alt_tap: false,
+            next_voice_script: false,
             text_size: 20,
             float_captions: false,
             microphone_id: None,
@@ -247,6 +253,8 @@ impl Default for Settings {
             refine_note: String::new(),
             refine_language: String::new(),
             refine_app_note: String::new(),
+            refine_presets: Vec::new(),
+            refine_preset: None,
             rewrite_selection: false,
             check_updates: true,
         }
@@ -298,13 +306,47 @@ impl Settings {
     pub fn load() -> Self {
         crate::paths::storage::text(&Self::file(), crate::paths::storage::SETTINGS)
             .ok()
-            .and_then(|text| serde_json::from_str::<Self>(&text).ok())
-            .filter(|saved| saved.problem().is_none())
+            .and_then(|text| Self::runtime_choices(&text))
             .unwrap_or_default()
+    }
+
+    fn runtime_choices(text: &str) -> Option<Self> {
+        let mut raw: serde_json::Value = serde_json::from_str(text).ok()?;
+        let fields = raw.as_object_mut()?;
+        // A malformed optional new field cannot reset legacy choices (notably
+        // history off). The editor still rejects an unreadable original.
+        for name in ["RightAltTap", "NextVoiceScript"] {
+            if fields.get(name).is_some_and(|value| !value.is_boolean()) { fields.remove(name); }
+        }
+        if fields.get("RefinePreset").is_some_and(|value| !value.is_null()
+            && !value.as_str().is_some_and(crate::words::valid_profile_id)) {
+            fields.remove("RefinePreset");
+        }
+        if fields.get("RefinePresets").is_some_and(|value| {
+            serde_json::from_value::<Vec<crate::refine::PromptPreset>>(value.clone()).ok()
+                .is_none_or(|presets| crate::refine::validate_presets(&presets).is_err())
+        }) {
+            fields.remove("RefinePresets");
+            fields.remove("RefinePreset");
+        }
+        let mut prefs: Self = serde_json::from_value(raw).ok()?;
+        if prefs.next_voice_script && prefs.hotkey() == crate::hotkey::NEXT_SCRIPT {
+            prefs.next_voice_script = false;
+        }
+        prefs.problem().is_none().then_some(prefs)
     }
 
     /// Why these choices cannot be used, in words for the settings page; None when they are fine.
     pub fn problem(&self) -> Option<String> {
+        if self.next_voice_script && self.hotkey() == crate::hotkey::NEXT_SCRIPT {
+            return Some("Ctrl+Shift+F12 已指定給語音繁簡快切；請更換錄音鍵。".into());
+        }
+        if let Err(problem) = crate::refine::validate_presets(&self.refine_presets) {
+            return Some(problem);
+        }
+        if self.refine_preset.as_deref().is_some_and(|id| !crate::words::valid_profile_id(id)) {
+            return Some("潤稿模式識別碼無效。".into());
+        }
         if let Some(problem) = self.hotkey().problem() {
             return Some(problem);
         }
@@ -427,6 +469,10 @@ impl Settings {
             // An unrelated operation (e.g. deleting a model) may hold an older settings snapshot.
             form.keep_history = before.keep_history;
             form.keep_claude_history = before.keep_claude_history;
+            form.right_alt_tap = before.right_alt_tap;
+            form.next_voice_script = before.next_voice_script;
+            form.refine_presets = before.refine_presets.clone();
+            form.refine_preset = before.refine_preset.clone();
         }
         if before.claude_history_enabled() != form.claude_history_enabled() {
             crate::history::invalidate_claude();
@@ -595,6 +641,29 @@ mod tests {
         assert_eq!(serde_json::from_value::<Settings>(raw.clone()).unwrap().claude_dictation, saved);
         raw.as_object_mut().unwrap().remove("ClaudeDictation");
         assert_eq!(raw, old);
+    }
+
+    #[test]
+    fn damaged_new_choices_do_not_reenable_legacy_history_or_overwrite_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("voice-settings.json");
+        let bytes = r#"{"KeepHistory":false,"RefinePreset":{},"RightAltTap":"unexpected","RefinePresets":[{"Id":"shared","Name":"one","Note":"","Language":""},{"Id":"shared","Name":"two","Note":"","Language":""}]}"#;
+        std::fs::write(&file, bytes).unwrap();
+        let effective = Settings::runtime_choices(bytes).unwrap();
+        assert!(!effective.keep_history && !effective.right_alt_tap);
+        assert!(effective.refine_preset.is_none() && effective.refine_presets.is_empty());
+        assert!(Settings::read_for_edit(&file).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn earlier_preferences_keep_optional_shortcuts_off() {
+        let prefs: Settings = serde_json::from_str(r#"{"RecordKey":82,"Modifiers":3}"#).unwrap();
+        assert!(!prefs.right_alt_tap && !prefs.next_voice_script);
+        assert!(prefs.refine_presets.is_empty() && prefs.refine_preset.is_none());
+        let reserved = Settings { hotkey: Some(crate::hotkey::NEXT_SCRIPT), ..prefs };
+        assert_eq!(reserved.problem(), None);
+        assert!(Settings { next_voice_script: true, ..reserved }.problem().is_some());
     }
 
     #[test]

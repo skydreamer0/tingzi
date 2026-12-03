@@ -499,6 +499,17 @@ extern "C" fn key_tap(_proxy: *mut c_void, kind: u32, event: *mut c_void, _info:
     }
 }
 
+/// The new shortcut is a Windows right Alt, not a macOS Option binding.
+pub fn set_right_alt_tap(enabled: bool, _: impl Fn() + Send + Sync + 'static) -> bool { !enabled }
+pub fn right_alt_target_ready() -> bool { false }
+pub fn watch_foreground() -> bool { false }
+pub fn foreground_generation() -> u64 { 0 }
+
+pub fn set_english_lock_programs(programs: &[String]) -> std::io::Result<()> {
+    if programs.is_empty() { Ok(()) }
+    else { Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "English lock requires Windows TSF")) }
+}
+
 /// A number that changes whenever any program writes to the pasteboard.
 pub fn clipboard_serial() -> u64 {
     autoreleasepool(|_| {

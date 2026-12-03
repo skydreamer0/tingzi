@@ -42,7 +42,7 @@ use layout::Layout;
 use serde::Serialize;
 use settings::{Engine, Settings};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -74,7 +74,7 @@ struct Session {
     message: Mutex<String>,
     preview: Mutex<String>,
     /// A recording kept after online recognition failed, so this computer can recognise it instead.
-    kept: Mutex<Option<Vec<u8>>>,
+    kept: Mutex<Option<(Vec<u8>, RoundChoices)>>,
     draft_shortcut: AtomicBool,
     /// Whether the Zhuyin input method is typing Chinese or English, once it has said so.
     mode: Mutex<&'static str>,
@@ -82,6 +82,12 @@ struct Session {
     full_width: AtomicBool,
     /// When the shortcut went down to start a recording, while it may still be held.
     held_since: Mutex<Option<Instant>>,
+    next_script_bound: AtomicBool,
+    script_held: AtomicBool,
+    // Queued right-Alt taps must not survive a user switching this option off and on.
+    right_alt_visit: AtomicU64,
+    right_alt_bound: AtomicBool,
+    voice_script: Mutex<record_gesture::ScriptOverride<(u32, u64)>>,
     /// The selected text the running recording is a command for, after Ctrl+Alt+E.
     rewrite: Mutex<Option<deliver::Selection>>,
 }
@@ -124,6 +130,79 @@ pub fn rewrite_follows(app: &AppHandle, prefs: &Settings) -> bool {
 }
 
 /// Alt+Shift+Z pastes the most recent dictation again, wherever the keyboard is now.
+pub(crate) fn extra_shortcuts_follow(app: &AppHandle, prefs: &Settings) -> Result<(), String> {
+    if sys::PLATFORM != "windows" { return Ok(()); }
+    let session = app.state::<Session>();
+    let app_handle = app.clone();
+    if prefs.right_alt_tap != session.right_alt_bound.load(Ordering::SeqCst) {
+        session.right_alt_visit.fetch_add(1, Ordering::SeqCst);
+        if !sys::set_right_alt_tap(prefs.right_alt_tap, move || {
+            // The low-level hook never runs UIA or starts a microphone.
+            let point = Spot::current();
+            let Some(visit) = foreground_visit(point) else { return };
+            let session = app_handle.state::<Session>();
+            let config = session.right_alt_visit.load(Ordering::SeqCst);
+            let run = session.run.load(Ordering::SeqCst);
+            let handle = app_handle.clone();
+            let _ = app_handle.run_on_main_thread(move || {
+                let session = handle.state::<Session>();
+                if session.right_alt_visit.load(Ordering::SeqCst) != config
+                    || session.run.load(Ordering::SeqCst) != run || point != Spot::current()
+                    || foreground_visit(point) != Some(visit) || !sys::right_alt_target_ready()
+                    || point != Spot::current() || foreground_visit(point) != Some(visit)
+                {
+                    return;
+                }
+                note_trigger(&handle, "右 Alt 單點錄音");
+                session.held_since.lock().unwrap().take();
+                toggle_with(&handle, true);
+            });
+        }) {
+            return Err("無法啟用右 Alt 錄音，原錄音鍵仍可使用。".into());
+        }
+        session.right_alt_bound.store(prefs.right_alt_tap, Ordering::SeqCst);
+    }
+    let state = &session.next_script_bound;
+    let shortcuts = app.global_shortcut();
+    let chord = script_keys();
+    match (prefs.next_voice_script, state.load(Ordering::SeqCst)) {
+        (true, false) => {
+            if !sys::watch_foreground() || shortcuts.register(chord).is_err() {
+                return Err("語音繁簡快切無法啟用；Ctrl+Shift+F12 可能已被其他程式使用。".into());
+            }
+            state.store(true, Ordering::SeqCst);
+        }
+        (false, true) => {
+            shortcuts.unregister(chord).map_err(|_| "無法解除繁簡快切快捷鍵。".to_string())?;
+            state.store(false, Ordering::SeqCst);
+            session.script_held.store(false, Ordering::SeqCst);
+            session.voice_script.lock().unwrap().clear();
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn script_keys() -> Shortcut { hotkey::NEXT_SCRIPT.shortcut_unchecked() }
+
+fn foreground_visit(point: Spot) -> Option<(u32, u64)> {
+    if point.window == 0 || point.process == 0 || point.ours() { return None; }
+    let visit = sys::foreground_generation();
+    (visit != 0 && Spot::current().process == point.process).then_some((point.process, visit))
+}
+
+fn switch_voice_script(app: &AppHandle) {
+    let point = Spot::current();
+    let Some(visit) = foreground_visit(point) else { return };
+    let fallback = apps::effective(&Settings::load(), rule_for(Some(point)).as_ref()).simplified;
+    if foreground_visit(point) != Some(visit) { return; }
+    let next = app.state::<Session>().voice_script.lock().unwrap().toggle(visit, fallback);
+    // Keep any active caption/preview alone; display the transient choice in the tray tooltip.
+    if let Some(tray) = app.tray_by_id(VOICE_TRAY_ID) {
+        let _ = tray.set_tooltip(Some(if next { "聽字：這個程式的下一輪語音用簡體" } else { "聽字：這個程式的下一輪語音用繁體" }));
+    }
+}
+
 fn last_keys() -> Shortcut {
     Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyZ)
 }
@@ -178,6 +257,7 @@ struct Live {
     target: Spot,
     /// The choices for the program being dictated into, which finish each sentence.
     prefs: Settings,
+    words: Arc<RoundWords>,
     typing: Mutex<live::Typing>,
     /// Held for as long as a sentence is being typed, so the end of the recording waits for it. Keeps when
     /// the paste keys were last pressed.
@@ -196,7 +276,7 @@ fn wait_for_paste(pasted: Option<Instant>) {
 /// Finishes a sentence recognised while recording and types it, with any sentence still waiting before it.
 /// Sentences come here one at a time, in order, on the thread that recognises them.
 fn type_sentence(live: &Live, heard: &str, end: usize, requests: &streaming_asr::Requests, replaced: &dyn Fn() -> bool) {
-    let prepared = correct(&clean(heard, &live.prefs), &live.prefs);
+    let prepared = correct(&clean(heard, &live.prefs), &live.prefs, live.words.entries());
     let mut pasted = live.pasted.lock().unwrap();
     // A late reply must not advance the recognised sample boundary after fallback.
     let next = requests.commit_live(|| {
@@ -347,8 +427,8 @@ fn clean(heard: &str, prefs: &Settings) -> String {
 
 /// The steps after refinement, so the user's own words, words learned from fixes and replacement rules undo
 /// any spelling the model changed; then the script the user chose.
-fn correct(text: &str, prefs: &Settings) -> String {
-    let corrected = if prefs.use_phrases { words::apply(text) } else { text.to_string() };
+fn correct(text: &str, prefs: &Settings, entries: &[words::Entry]) -> String {
+    let corrected = if prefs.use_phrases { words::apply_selected(text, entries) } else { text.to_string() };
     let corrected = if prefs.learn_fixes { learn::apply(&corrected) } else { corrected };
     let replaced = if prefs.use_replacements { replace::apply(&corrected) } else { corrected };
     deliver::convert_script(&replaced, prefs.simplified)
@@ -358,24 +438,44 @@ fn correct(text: &str, prefs: &Settings) -> String {
 /// Call after cleaning, or after the batch engine's optional refinement. Live drafts and
 /// recovery text do not go through this step.
 fn finish_voice_text(text: &str, prefs: &Settings, rule: Option<&apps::AppRule>) -> String {
-    apps::finish(&correct(text, prefs), rule)
+    let words = if prefs.use_phrases { words::selected(rule.and_then(|rule| rule.voice_word_categories.as_deref())) } else { Vec::new() };
+    finish_voice_snapshot(text, prefs, rule, &words)
+}
+
+fn finish_voice_snapshot(text: &str, prefs: &Settings, rule: Option<&apps::AppRule>, words: &[words::Entry]) -> String {
+    apps::finish(&correct(text, prefs, words), rule)
 }
 
 /// Tidies cleaned speech into written text with the user's service, when this dictation is refined. `chosen` says
 /// Refine is on in the main settings. A failure keeps the text as it was and says why, so the dictation still goes
 /// through; the status is None only when Refine is off everywhere, so there is nothing to tell.
 /// Blocks; call it on the dictation's own thread.
-fn refined(app: &AppHandle, run: u64, cleaned: String, prefs: &Settings, chosen: bool) -> (String, Option<refine::Status>) {
+fn refined(app: &AppHandle, run: u64, cleaned: String, choices: &RoundChoices) -> (String, Option<refine::Status>) {
+    let prefs = &choices.prefs;
+    let chosen = choices.refine_chosen;
     // Nothing is read from the key store, and nothing is sent, while refinement is off.
     if !prefs.refine {
         return (cleaned, chosen.then_some(refine::Status::OffHere));
     }
+    let current_rule = choices.application.read_rule();
+    let hint = choices.words.outbound_hint(current_rule.as_ref().ok().and_then(|rule| rule.as_ref()));
+    // Separate the capture of a Prompt and data rules from the authorization
+    // to send. An opt-out or destination change during speech or before a
+    // retry must stop text from leaving, without switching to another service.
+    let Ok(rule) = current_rule else { return (cleaned, Some(refine::Status::NotSetUp)); };
+    let Ok(now) = Settings::load_for_edit() else { return (cleaned, Some(refine::Status::NotSetUp)); };
+    if !apps::permits_text_request(prefs, &now, rule.as_ref(), false) {
+        return (cleaned, Some(refine::Status::OffHere));
+    }
     if let Some(skipped) = refine::skipped(prefs, chosen, secret::refine_exists(), &cleaned) {
         return (cleaned, Some(skipped));
     }
+    if app.state::<Session>().run.load(Ordering::SeqCst) != run {
+        return (cleaned, None);
+    }
     working(app, run, refine::WORKING);
     let started = std::time::Instant::now();
-    match refine::refine(&cleaned, &prefs.refine_url, &prefs.refine_model, &refine::Ask::of(prefs)) {
+    match refine::refine_with_hint(&cleaned, &prefs.refine_url, &prefs.refine_model, &refine::Ask::of(prefs), Some(&hint)) {
         // The model may answer in Simplified characters; the user's words are matched in Traditional.
         Ok(text) => (deliver::convert_script(&text, false), Some(refine::Status::Refined(started.elapsed()))),
         Err(failure) => (cleaned, Some(refine::Status::Failed(failure))),
@@ -404,9 +504,31 @@ fn working(app: &AppHandle, run: u64, message: &'static str) {
 
 /// The user's rule for the program they were typing in; None when there is no such place or no rule for it.
 fn rule_for(target: Option<Spot>) -> Option<apps::AppRule> {
-    let spot = target.filter(|spot| spot.process != 0 && !spot.ours())?;
-    let program = apps::program(spot.process)?;
-    apps::find(&apps::load(&apps::own_file()), &program).cloned()
+    RoundApp::capture(target).read_rule().ok().flatten()
+}
+
+enum RoundApp {
+    /// An explicit request to transcribe a file, not a foreground app.
+    Global,
+    Named(String),
+    Unknown,
+}
+
+impl RoundApp {
+    fn capture(target: Option<Spot>) -> Self {
+        let Some(spot) = target else { return Self::Global };
+        if spot.process == 0 || spot.ours() { return Self::Unknown; }
+        apps::program(spot.process).filter(|name| !name.trim().is_empty())
+            .map_or(Self::Unknown, Self::Named)
+    }
+
+    fn read_rule(&self) -> std::io::Result<Option<apps::AppRule>> {
+        match self {
+            Self::Global => Ok(None),
+            Self::Unknown => Err(std::io::Error::other("dictation's target program was not verified")),
+            Self::Named(name) => Ok(apps::find(&apps::editable(&apps::own_file())?, name).cloned()),
+        }
+    }
 }
 
 /// Notes what the user pressed and what that does now, so a report says how each dictation began and ended.
@@ -472,15 +594,79 @@ fn microphone_result(message: String, failed: bool) -> String {
     }
 }
 
+/// Per-round choices are captured against the original app. Updating settings
+/// or changing focus while speech is running does not change delivery policy.
+struct RoundChoices {
+    prefs: Settings,
+    refine_chosen: bool,
+    rule: Option<apps::AppRule>,
+    words: Arc<RoundWords>,
+    application: RoundApp,
+}
+
+struct RoundWords {
+    profiles: Option<words::WordCategories>,
+    category_ids: Option<Vec<String>>,
+    chosen: OnceLock<Vec<words::Entry>>,
+}
+
+impl RoundWords {
+    // Open the old (potentially large) word file only on the recognition
+    // worker, not between pressing the recording key and acquiring audio.
+    fn entries(&self) -> &[words::Entry] {
+        let Some(profiles) = &self.profiles else { return &[]; };
+        self.chosen.get_or_init(|| words::selected_at(profiles, self.category_ids.as_deref()))
+    }
+
+    fn outbound_hint(&self, current_rule: Option<&apps::AppRule>) -> String {
+        let allowed = current_rule.and_then(|rule| rule.voice_word_categories.as_deref());
+        let current = words::categories().ok();
+        let entries = current.map_or_else(Vec::new, |profiles| words::filter_existing(self.entries(), allowed, &profiles));
+        recognise::hint_for_words(&entries)
+    }
+}
+
+fn round_asr_hint(choices: &RoundChoices, engine: Engine) -> Option<String> {
+    (engine == Engine::Api).then(|| match choices.application.read_rule() {
+        Ok(rule) => choices.words.outbound_hint(rule.as_ref()),
+        Err(_) => recognise::hint_for_words(&[]),
+    })
+}
+
+impl RoundChoices {
+    fn capture(app: &AppHandle, main: &Settings, target: Option<Spot>, rewriting: bool) -> Self {
+        let application = RoundApp::capture(target);
+        let loaded = application.read_rule();
+        let unknown = loaded.is_err();
+        let rule = loaded.ok().flatten();
+        // Selection rewrite intentionally keeps its existing settings and instructions.
+        let mut prefs = if rewriting { main.clone() } else { apps::effective(main, rule.as_ref()) };
+        if !rewriting {
+            if let Some(token) = target.and_then(|spot| foreground_visit(spot)) {
+                prefs.simplified = app.state::<Session>().voice_script.lock().unwrap()
+                    .resolve(token, prefs.simplified);
+            }
+        }
+        let sends_hint = prefs.engine() == Engine::Api || prefs.refine || rewriting;
+        let category_ids = rule.as_ref().and_then(|rule| rule.voice_word_categories.clone());
+        // Snapshot classifications at round start (bounded, separate from the
+        // much larger legacy word file). The startup worker selects once.
+        let profiles = if !unknown && (prefs.use_phrases || sends_hint) { words::categories().ok() } else { None };
+        let vocabulary = RoundWords { profiles, category_ids, chosen: OnceLock::new() };
+        Self { prefs, refine_chosen: main.refine, rule, words: Arc::new(vocabulary), application }
+    }
+}
+
 struct Recording {
     recorder: audio::Recorder,
     engine: Engine,
     deadline: mpsc::Sender<()>,
+    choices: RoundChoices,
 }
 
 /// Recognises `sound` in the background and delivers the text.
 /// `target` is where the user was typing; None shows the text without inserting it.
-fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>) {
+fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>, choices: Option<RoundChoices>) {
     let session = app.state::<Session>();
     let streaming = if matches!(&sound, Sound::Recording(_)) {
         session.streaming.lock().unwrap().clone()
@@ -496,25 +682,27 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
     };
     session.working.store(true, Ordering::SeqCst);
     let rewrite = session.rewrite.lock().unwrap().take();
+    let choices = choices.unwrap_or_else(|| RoundChoices::capture(app, &Settings::load(), target, rewrite.is_some()));
     let label = if matches!(&sound, Sound::Recording(recorder) if recorder.failed()) {
         RECOVER_RECORDING
     } else if streaming.is_some() {
         "逐句辨識中・再點一下取消"
     } else {
-        recognise::working_label(engine, &Settings::load())
+        recognise::working_label(engine, &choices.prefs)
     };
     show(app, "working", label, "", false);
     let app = app.clone();
     std::thread::spawn(move || {
         let session = app.state::<Session>();
         let cancelled = || session.run.load(Ordering::SeqCst) != run;
+        if cancelled() { return; }
         if let Some(selection) = rewrite {
-            return rewrite_with(&app, run, sound, engine, target, selection);
+            return rewrite_with(&app, run, sound, engine, target, selection, choices);
         }
-        // The program being dictated into may change how the text is finished and delivered.
-        let rule = rule_for(target);
-        let main = Settings::load();
-        let prefs = apps::effective(&main, rule.as_ref());
+        let prefs = &choices.prefs;
+        let rule = choices.rule.as_ref();
+        let captured_hint = round_asr_hint(&choices, engine);
+        let hint = captured_hint.as_deref();
         let (wav, failed) = sound.finish();
         if failed && wav.is_ok() && label != RECOVER_RECORDING {
             working(&app, run, RECOVER_RECORDING);
@@ -559,9 +747,9 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                     let from = live.typing.lock().unwrap().heard_to();
                     let audio = live.audio.lock().unwrap().clone();
                     let rest = audio.ok_or_else(|| "錄音資料損毀".to_string()).and_then(|audio| audio.encode_from(from));
-                    match rest.and_then(|rest| rest.map(|rest| recognise::run(engine, &prefs, rest, &cancelled)).transpose()) {
+                    match rest.and_then(|rest| rest.map(|rest| recognise::run_with_hint(engine, prefs, rest, hint, &cancelled)).transpose()) {
                         Ok(Some(rest)) if !rest.trim().is_empty() => {
-                            live.typing.lock().unwrap().add(&correct(&clean(&rest, &live.prefs), &live.prefs), usize::MAX);
+                            live.typing.lock().unwrap().add(&correct(&clean(&rest, &live.prefs), &live.prefs, live.words.entries()), usize::MAX);
                         }
                         Ok(_) => {}
                         Err(reason) => {
@@ -578,7 +766,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                 if !failed && transcript == Some(streaming_asr::Transcript::FullRecording) {
                     working(&app, run, "整段辨識中・再點一下取消");
                 }
-                recognise::run(engine, &prefs, wav.clone(), &cancelled)
+                recognise::run_with_hint(engine, prefs, wav.clone(), hint, &cancelled)
             }
         };
         if cancelled() {
@@ -593,16 +781,16 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
         let (mut refinement, mut before) = (None, None);
         // Text typed sentence by sentence is finished already, each sentence by itself, and is never refined.
         let text = if live.is_some() { heard } else { heard.map(|heard| {
-            let cleaned = clean(&heard, &prefs);
-            let (text, status) = refined(&app, run, cleaned.clone(), &prefs, main.refine);
+            let cleaned = clean(&heard, prefs);
+            let (text, status) = refined(&app, run, cleaned.clone(), &choices);
             if matches!(status, Some(refine::Status::Refined(_))) {
-                before = Some(finish_voice_text(&cleaned, &prefs, rule.as_ref()));
+                before = Some(finish_voice_snapshot(&cleaned, prefs, rule, choices.words.entries()));
             }
             if let Some(status) = &status {
                 report::note(format!("潤稿結果{}", status.suffix()));
             }
             refinement = status;
-            finish_voice_text(&text, &prefs, rule.as_ref())
+            finish_voice_snapshot(&text, prefs, rule, choices.words.entries())
         }) };
         // A request cannot be stopped once sent, so a cancel while refining is honoured when it returns.
         if cancelled() {
@@ -673,7 +861,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
         post_voice_round(&app, run, move |app| {
             let session = app.state::<Session>();
             if let Some(wav) = kept {
-                *session.kept.lock().unwrap() = Some(wav);
+                *session.kept.lock().unwrap() = Some((wav, choices));
             } else {
                 deliver::end();
             }
@@ -686,41 +874,51 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
 
 /// The second half of Ctrl+Alt+E: recognises the spoken command, has the service rewrite the selection, and pastes
 /// the result over it. A failure leaves the selected text and the clipboard as they were.
-fn rewrite_with(app: &AppHandle, run: u64, sound: Sound, engine: Engine, target: Option<Spot>, selection: deliver::Selection) {
+fn rewrite_with(app: &AppHandle, run: u64, sound: Sound, engine: Engine, target: Option<Spot>, selection: deliver::Selection, choices: RoundChoices) {
     let session = app.state::<Session>();
     let cancelled = || session.run.load(Ordering::SeqCst) != run;
-    let prefs = Settings::load();
+    let prefs = &choices.prefs;
+    let captured_hint = round_asr_hint(&choices, engine);
+    let hint = captured_hint.as_deref();
     let (wav, failed) = sound.finish();
     if failed && wav.is_ok() {
         working(app, run, RECOVER_RECORDING);
     }
-    let heard = wav.and_then(|wav| recognise::run(engine, &prefs, wav, &cancelled));
+    let heard = wav.and_then(|wav| recognise::run_with_hint(engine, prefs, wav, hint, &cancelled));
     if cancelled() {
         return;
     }
     let (state, message, text, expand) = match heard {
         Ok(heard) if !heard.trim().is_empty() => {
-            working(app, run, "改寫中・再點一下取消");
-            let command = clean(&heard, &prefs);
-            match refine::rewrite(&selection.text, &command, &prefs.refine_url, &prefs.refine_model) {
-                _ if cancelled() => return,
-                Ok(rewritten) => {
-                    let text = correct(&deliver::convert_script(&rewritten, false), &prefs);
-                    let spot = target.unwrap_or_default();
-                    let outcome = deliver::deliver(&text, Mode::Insert, &mut Desktop::new(spot), &cancelled);
-                    if outcome.cancelled || cancelled() {
-                        return;
+            let command = clean(&heard, prefs);
+            let rule = choices.application.read_rule();
+            let current_hint = choices.words.outbound_hint(rule.as_ref().ok().and_then(|rule| rule.as_ref()));
+            if rule.is_err() || !Settings::load_for_edit().ok()
+                .is_some_and(|latest| apps::permits_text_request(prefs, &latest, None, true)) {
+                ("error", "語音改寫已停用或服務已變更，未送出選取文字".into(), String::new(), false)
+            } else {
+                if cancelled() { return; }
+                working(app, run, "改寫中・再點一下取消");
+                match refine::rewrite_with_hint(&selection.text, &command, &prefs.refine_url, &prefs.refine_model, Some(&current_hint)) {
+                    _ if cancelled() => return,
+                    Ok(rewritten) => {
+                        let text = correct(&deliver::convert_script(&rewritten, false), prefs, choices.words.entries());
+                        let spot = target.unwrap_or_default();
+                        let outcome = deliver::deliver(&text, Mode::Insert, &mut Desktop::new(spot), &cancelled);
+                        if outcome.cancelled || cancelled() {
+                            return;
+                        }
+                        if outcome.inserted {
+                            deliver::give_back(&text, selection.clipboard.as_deref());
+                            ("done", format!("已照「{command}」改寫選取的文字"), text, false)
+                        } else {
+                            ("done", format!("已照「{command}」改寫・{}", outcome.message), text, outcome.expand)
+                        }
                     }
-                    if outcome.inserted {
-                        deliver::give_back(&text, selection.clipboard.as_deref());
-                        ("done", format!("已照「{command}」改寫選取的文字"), text, false)
-                    } else {
-                        ("done", format!("已照「{command}」改寫・{}", outcome.message), text, outcome.expand)
+                    Err(failure) => {
+                        report::note(format!("改寫選取文字失敗：{failure:?}"));
+                        ("error", format!("沒有改寫：{}", failure.sentence()), String::new(), false)
                     }
-                }
-                Err(failure) => {
-                    report::note(format!("改寫選取文字失敗：{failure:?}"));
-                    ("error", format!("沒有改寫：{}", failure.sentence()), String::new(), false)
                 }
             }
         }
@@ -781,7 +979,9 @@ fn rewrite_key(app: &AppHandle) {
 }
 
 /// The mic button and the recording shortcut: start, stop, cancel, or retry on this computer.
-fn toggle(app: &AppHandle) {
+fn toggle(app: &AppHandle) { toggle_with(app, false); }
+
+fn toggle_with(app: &AppHandle, from_alt_tap: bool) {
     let session = app.state::<Session>();
     if session.importing.load(Ordering::SeqCst) { return; }
     if let Some(control) = claude_live::control(&session) {
@@ -798,7 +998,7 @@ fn toggle(app: &AppHandle) {
     }
     if let Some(recording) = session.recorder.lock().unwrap().take() {
         drop(recording.deadline);
-        recognise(app, Sound::Recording(recording.recorder), recording.engine, Some(deliver::target()));
+        recognise(app, Sound::Recording(recording.recorder), recording.engine, Some(deliver::target()), Some(recording.choices));
         return;
     }
     let prefs = Settings::load();
@@ -806,13 +1006,15 @@ fn toggle(app: &AppHandle) {
         claude_live::start_round(app, &prefs);
         return;
     }
-    if let Some(wav) = session.kept.lock().unwrap().take() {
-        recognise(app, Sound::Wav(wav), Engine::Local, Some(deliver::target()));
+    if let Some((wav, choices)) = session.kept.lock().unwrap().take() {
+        recognise(app, Sound::Wav(wav), Engine::Local, Some(deliver::target()), Some(choices));
         return;
     }
     let spot = deliver::begin();
+    let rewriting = session.rewrite.lock().unwrap().is_some();
+    let choices = RoundChoices::capture(app, &prefs, Some(spot), rewriting);
     let run = session.run.fetch_add(1, Ordering::SeqCst) + 1;
-    let segments: Option<audio::SegmentListener> = if prefs.segment_dictation(session.rewrite.lock().unwrap().is_some()) {
+    let segments: Option<audio::SegmentListener> = if prefs.segment_dictation(rewriting) {
         change_streaming_preview(app, |preview| {
             preview.begin(run);
             true
@@ -821,10 +1023,9 @@ fn toggle(app: &AppHandle) {
         *session.streaming.lock().unwrap() = Some(requests.clone());
         // Each sentence goes straight to where the user is typing when the whole text would be inserted there
         // as it is. Refinement reads the whole text at once, so a refined dictation is still delivered at the end.
-        let rule = rule_for(Some(spot));
-        let here = apps::effective(&prefs, rule.as_ref());
+        let here = &choices.prefs;
         let live = (spot.window != 0 && here.mode() == Mode::Insert && !here.refine).then(|| {
-            Arc::new(Live { target: spot, prefs: here, typing: Mutex::new(live::Typing::new(rule)), pasted: Mutex::default(), audio: Mutex::default() })
+            Arc::new(Live { target: spot, prefs: here.clone(), words: choices.words.clone(), typing: Mutex::new(live::Typing::new(choices.rule.clone())), pasted: Mutex::default(), audio: Mutex::default() })
         });
         *session.live.lock().unwrap() = live.clone();
         Some(segment_listener(app, run, prefs.clone(), requests, live))
@@ -861,17 +1062,19 @@ fn toggle(app: &AppHandle) {
                 report::note(note.clone());
             }
             let deadline = stop_at_limit(app.clone(), run);
-            *session.recorder.lock().unwrap() = Some(Recording { recorder, engine: prefs.engine(), deadline });
+            let words = choices.words.clone();
+            *session.recorder.lock().unwrap() = Some(Recording { recorder, engine: prefs.engine(), deadline, choices });
             // While the user speaks: the connection to an online service is opened, and words typed
             // to fix earlier dictations are picked up, which needs those dictations to have been kept.
             let ahead = prefs.clone();
             std::thread::spawn(move || {
+                words.entries();
                 recognise::warm(ahead.engine(), &ahead);
                 if ahead.learn_fixes && ahead.keep_history {
                     learn::catch_up();
                 }
             });
-            show(app, "recording", if prefs.hold_to_talk { "錄音中，放開快捷鍵送出" } else { "錄音中，再按一次停止" }, "", false);
+            show(app, "recording", if prefs.hold_to_talk && !from_alt_tap { "錄音中，放開快捷鍵送出" } else { "錄音中，再按一次停止" }, "", false);
             // The window keeps this above the timer until the recording ends.
             if !notes.is_empty() {
                 let _ = app.emit("microphone", notes.join("・"));
@@ -1009,7 +1212,7 @@ fn import(app: &AppHandle, chosen: Option<std::path::PathBuf>) {
             let session = handle.state::<Session>();
             if session.run.load(Ordering::SeqCst) != run || recording_or_working(&session) { return; }
             match sound {
-                Ok(wav) => recognise(&handle, Sound::Wav(wav), prefs.engine(), None),
+                Ok(wav) => recognise(&handle, Sound::Wav(wav), prefs.engine(), None, None),
                 Err(reason) => show(&handle, "error", reason, "", false),
             }
         });
@@ -1483,7 +1686,15 @@ fn main() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, keys, event| {
                     let pressed = event.state() == ShortcutState::Pressed;
-                    if *keys == rewrite_keys() {
+                    if *keys == script_keys() && app.state::<Session>().next_script_bound.load(Ordering::SeqCst) {
+                        let session = app.state::<Session>();
+                        if pressed {
+                            // Auto-repeat must not flip repeatedly while the chord is held.
+                            if !session.script_held.swap(true, Ordering::SeqCst) { switch_voice_script(app); }
+                        } else {
+                            session.script_held.store(false, Ordering::SeqCst);
+                        }
+                    } else if *keys == rewrite_keys() {
                         if pressed {
                             rewrite_key(app);
                         }
@@ -1540,6 +1751,8 @@ fn main() {
             panel::learning_data,
             panel::words_load,
             panel::words_save,
+            panel::word_categories_load,
+            panel::word_categories_save,
             panel::word_readings,
             panel::words_import,
             panel::words_export,
@@ -1592,6 +1805,14 @@ fn main() {
             rewrite_follows(app.handle(), &Settings::load());
             claudio_hotkey::configure(app.handle());
             build_tray(app)?;
+            if let Err(problem) = extra_shortcuts_follow(app.handle(), &Settings::load()) {
+                report::note(problem);
+            }
+            if let Ok(rules) = apps::editable(&apps::own_file()) {
+                if apps::sync_english_lock(&rules).is_err() {
+                    report::note("無法套用依程式的注音英文鎖定");
+                }
+            }
             panel::follow_upgrade();
             panel::welcome_first_run(app.handle());
             update::start(app.handle());
@@ -1620,6 +1841,14 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_file_input_without_a_target_can_use_global_consent() {
+        assert!(matches!(RoundApp::capture(None), RoundApp::Global));
+        assert!(RoundApp::capture(None).read_rule().unwrap().is_none());
+        assert!(matches!(RoundApp::capture(Some(Spot::default())), RoundApp::Unknown));
+        assert!(RoundApp::Unknown.read_rule().is_err());
+    }
 
     #[test]
     fn recording_deadline_ends_with_its_owner_or_fires_once() {

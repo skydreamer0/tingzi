@@ -223,8 +223,14 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
             None => format!("{} 已被其他程式或系統占用，請換一組。", taken.label()),
         });
     }
+    if let Err(problem) = crate::extra_shortcuts_follow(&app, &prefs) {
+        keys.rebind(&app, &before);
+        let _ = crate::extra_shortcuts_follow(&app, &before);
+        return Err(problem);
+    }
     if !crate::rewrite_follows(&app, &prefs) {
         keys.rebind(&app, &before);
+        let _ = crate::extra_shortcuts_follow(&app, &before);
         return Err(format!("{} 已被其他程式占用，暫時無法用語音改寫選取的文字。", crate::hotkey::REWRITE.label()));
     }
     let file_verified = match prefs.store_file() {
@@ -232,6 +238,7 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
         Err(_) => {
             keys.rebind(&app, &before);
             crate::rewrite_follows(&app, &before);
+            let _ = crate::extra_shortcuts_follow(&app, &before);
             return Err("無法安全寫入設定，原檔未被取代。".into());
         }
     };
@@ -643,6 +650,18 @@ pub fn words_save(templates: bool, entries: Vec<Entry>) -> bool {
     words::save_editable(&words::own_file(templates), &entries, templates).is_ok()
 }
 
+#[tauri::command(async)]
+pub(crate) fn word_categories_load() -> Result<words::WordCategories, String> {
+    words::categories().map_err(|_| "無法安全讀取語音熱詞分類；原檔未變更。".to_string())
+}
+
+#[tauri::command(async)]
+pub(crate) fn word_categories_save(categories: words::WordCategories) -> Result<words::WordCategories, String> {
+    words::save_categories(&categories)
+        .map_err(|_| "無法儲存語音熱詞分類。請檢查重複名稱、上限或檔案狀態。".to_string())?;
+    Ok(categories)
+}
+
 /// The readings of each character in `word`, most common first. None when the word list is missing;
 /// an empty list for a character means the word list does not know it.
 #[tauri::command(async)]
@@ -687,13 +706,27 @@ pub fn replacements_export(app: AppHandle, rules: Vec<Replacement>) -> Option<bo
 }
 
 #[tauri::command(async)]
-pub fn app_rules_load() -> Vec<AppRule> {
-    apps::load(&apps::own_file())
+pub fn app_rules_load() -> Result<Vec<AppRule>, String> {
+    apps::editable(&apps::own_file()).map_err(|_| "無法安全讀取依程式設定，原檔未變更。".into())
 }
 
 #[tauri::command(async)]
-pub fn app_rules_save(rules: Vec<AppRule>) -> bool {
-    apps::save(&apps::own_file(), &rules).is_ok()
+pub fn app_rules_save(rules: Vec<AppRule>) -> Result<(), String> {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writing = WRITE.lock().map_err(|_| "依程式設定無法儲存。".to_string())?;
+    apps::validate_profiles(&rules)?;
+    let rules = apps::cleaned(rules);
+    let file = apps::own_file();
+    let before = apps::editable(&file).map_err(|_| "無法安全讀取依程式設定，原檔未變更。".to_string())?;
+    apps::sync_english_lock(&rules).map_err(|_| "無法套用英文鎖定。請用有效的 .exe 檔名，最多 32 個。".to_string())?;
+    if apps::save(&file, &rules).is_err() {
+        return if apps::sync_english_lock(&before).is_ok() {
+            Err("無法寫入依程式設定，原選擇未變更。".into())
+        } else {
+            Err("無法寫入依程式設定，英文鎖定亦未能還原；請重開聽字後確認。".into())
+        };
+    }
+    Ok(())
 }
 
 /// The programs with a window on screen, offered as names when the user adds a rule.

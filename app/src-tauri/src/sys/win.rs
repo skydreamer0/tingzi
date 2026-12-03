@@ -502,56 +502,195 @@ impl FieldReader {
 }
 
 type KeySeen = Box<dyn Fn(u16, bool) -> bool + Send + Sync>;
+type AltTap = Box<dyn Fn() + Send + Sync>;
 static KEYS_SEEN: std::sync::OnceLock<KeySeen> = std::sync::OnceLock::new();
+static RIGHT_ALT_ACTION: std::sync::OnceLock<AltTap> = std::sync::OnceLock::new();
+static RIGHT_ALT_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static RIGHT_ALT: std::sync::Mutex<crate::record_gesture::RightAltTap<AltTarget>> =
+    std::sync::Mutex::new(crate::record_gesture::RightAltTap::new());
+static WATCH_RESULT: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
 
-/// Claudio's event tap: every physical key press and release (not ones this or another program
-/// sent) goes to `seen` with its virtual key and whether it went down; true swallows it.
-/// Installed once for the life of the app. False when Windows refused the hook.
+/// Claudio still receives the original physical events and retains its provider gate.
 pub fn watch_keys(seen: impl Fn(u16, bool) -> bool + Send + Sync + 'static) -> bool {
-    use windows::Win32::Foundation::HINSTANCE;
-    use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, SetWindowsHookExW, MSG, WH_KEYBOARD_LL};
-    if KEYS_SEEN.set(Box::new(seen)).is_err() {
-        return true;
-    }
-    let (sender, installed) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        // SAFETY: the hook procedure is a plain function; the message loop keeps this thread
-        // pumping, which low-level hooks require, for the life of the app.
-        unsafe {
-            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), HINSTANCE::default(), 0);
-            let _ = sender.send(hook.is_ok());
-            if hook.is_err() {
-                return;
+    let _ = KEYS_SEEN.set(Box::new(seen));
+    watch_input().0
+}
+
+fn watch_input() -> (bool, bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    use windows::Win32::Foundation::{HINSTANCE, HMODULE};
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
+    use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, SetWindowsHookExW, UnhookWindowsHookEx, MSG, WH_KEYBOARD_LL};
+    *WATCH_RESULT.get_or_init(|| {
+        let (sender, installed) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            // Both observers share the existing hook thread and its message pump.
+            // 3 is EVENT_SYSTEM_FOREGROUND; out-of-context (0) callbacks run on this thread.
+            unsafe {
+                let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), HINSTANCE::default(), 0);
+                let foreground = SetWinEventHook(3, 3, HMODULE::default(), Some(foreground_changed), 0, 0, 0);
+                let focused = !foreground.0.is_null();
+                if focused {
+                    foreground_changed(foreground, 3, GetForegroundWindow(), 0, 0, 0, 0);
+                }
+                HOOKED.store(hook.is_ok(), SeqCst);
+                let _ = sender.send((hook.is_ok(), focused));
+                if hook.is_err() && !focused {
+                    return;
+                }
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, HWND::default(), 0, 0).0 > 0 {}
+                if let Ok(hook) = hook { let _ = UnhookWindowsHookEx(hook); }
+                if focused { let _ = UnhookWinEvent(foreground); }
+                HOOKED.store(false, SeqCst);
+                FOREGROUND_GENERATION.store(0, SeqCst);
             }
-            HOOKED.store(true, std::sync::atomic::Ordering::SeqCst);
-            let mut message = MSG::default();
-            while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {}
-        }
-    });
-    installed.recv().unwrap_or(false)
+        });
+        installed.recv().unwrap_or((false, false))
+    })
 }
 
 static HOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FOREGROUND_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static FOREGROUND_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Whether the keyboard hook is running.
-pub fn keys_watched() -> bool {
-    HOOKED.load(std::sync::atomic::Ordering::SeqCst)
+unsafe extern "system" fn foreground_changed(
+    _: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut pid = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if FOREGROUND_PID.swap(pid, SeqCst) != pid {
+        FOREGROUND_GENERATION.fetch_add(1, SeqCst);
+    }
+}
+
+pub fn watch_foreground() -> bool { watch_input().1 }
+
+/// Zero indicates the observer has not proved continuity for the current foreground.
+pub fn foreground_generation() -> u64 {
+    use std::sync::atomic::Ordering::SeqCst;
+    let gen = FOREGROUND_GENERATION.load(SeqCst);
+    let mut pid = 0;
+    // SAFETY: reads the foreground PID into our own stack slot.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)); }
+    if pid != 0 && pid == FOREGROUND_PID.load(SeqCst) && gen == FOREGROUND_GENERATION.load(SeqCst) { gen } else { 0 }
+}
+
+pub fn keys_watched() -> bool { HOOKED.load(std::sync::atomic::Ordering::SeqCst) }
+
+/// The callback must only enqueue a UI-thread action. No Windows input is swallowed or injected.
+pub fn set_right_alt_tap(enabled: bool, on_tap: impl Fn() + Send + Sync + 'static) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    RIGHT_ALT_ON.store(false, SeqCst);
+    *RIGHT_ALT.lock().unwrap_or_else(|p| p.into_inner()) = crate::record_gesture::RightAltTap::new();
+    if !enabled { return true; }
+    let _ = RIGHT_ALT_ACTION.set(Box::new(on_tap));
+    let (keys, foreground) = watch_input();
+    let ready = keys && foreground && keys_watched();
+    RIGHT_ALT_ON.store(ready, SeqCst);
+    ready
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AltTarget {
+    window: isize,
+    focus: isize,
+    layout: usize,
+    visit: u64,
+}
+
+fn alt_target(check_other_keys: bool) -> Option<AltTarget> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
+    // Read the input layout of the destination, not the hook thread. An unknown/IME/substituted HKL
+    // is not proof that the key is not AltGr; only the exact built-in US layout is accepted.
+    unsafe {
+        let window = GetForegroundWindow();
+        let thread = GetWindowThreadProcessId(window, None);
+        if thread == 0 { return None; }
+        let layout = GetKeyboardLayout(thread).0 as usize;
+        if layout != 0x0409_0409 { return None; }
+        let mut info = GUITHREADINFO { cbSize: core::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if GetGUIThreadInfo(thread, &mut info).is_err() || info.hwndFocus.0.is_null() || info.flags.0 & 0x1e != 0 {
+            return None;
+        }
+        // Check async state only for OTHER keys at the initial down edge. In the low-level hook
+        // the state of the key on this event has not been updated yet.
+        if check_other_keys && (1..=254).any(|key| key != i32::from(crate::record_gesture::RIGHT_ALT)
+            && key != 0x12 && GetAsyncKeyState(key) < 0) {
+            return None;
+        }
+        let visit = foreground_generation();
+        (visit != 0).then_some(AltTarget { window: window.0 as isize, focus: info.hwndFocus.0 as isize, layout, visit })
+    }
+}
+
+/// Recheck in the UI-thread action, not the global hook. A menu, unknown field, or
+/// password must not arm recording. The original provider's browser fallback is not used.
+pub fn right_alt_target_ready() -> bool {
+    use windows::Win32::System::Com::CoUninitialize;
+    use windows::Win32::UI::Accessibility::{IUIAutomationValuePattern, UIA_ValuePatternId};
+    let enabled = || RIGHT_ALT_ON.load(std::sync::atomic::Ordering::SeqCst);
+    if !enabled() { return false; }
+    let Some(origin) = alt_target(false) else { return false };
+    let destination = spot();
+    if destination.process == 0 || destination.window != origin.window || destination.focus != origin.focus {
+        return false;
+    }
+    // SAFETY: only calls read-only UIA properties for the focus that Windows reports. Balance
+    // our own initialization, including S_FALSE, but not a pre-existing different apartment.
+    let writable = unsafe {
+        let com = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let confirmed = (|| {
+            let automation = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let field = automation.GetFocusedElement().ok()?;
+            let safe = field.CurrentProcessId().ok()? == destination.process as i32
+                && field.CurrentHasKeyboardFocus().ok()?.as_bool()
+                && field.CurrentIsEnabled().ok()?.as_bool()
+                && !field.CurrentIsPassword().ok()?.as_bool();
+            if !safe { return Some(false); }
+            // Multiline native edit controls sometimes have no ValuePattern, so use the existing
+            // type/style test for them only, after UIA independently verified the password flag.
+            Some(text_box(&destination).is_some() ||
+                field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|value| value.CurrentIsReadOnly())
+                    .is_ok_and(|read_only| !read_only.as_bool()))
+        })().unwrap_or(false);
+        if com.is_ok() { CoUninitialize(); }
+        confirmed
+    };
+    writable && enabled() && alt_target(false) == Some(origin)
 }
 
 unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> windows::Win32::Foundation::LRESULT {
+    use std::sync::atomic::Ordering::SeqCst;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        CallNextHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED,
+        WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
     if code == HC_ACTION as i32 {
-        // SAFETY: for HC_ACTION, lparam points at the event's KBDLLHOOKSTRUCT.
         let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         let message = wparam.0 as u32;
         let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
         let up = message == WM_KEYUP || message == WM_SYSKEYUP;
-        if (down || up) && info.flags.0 & LLKHF_INJECTED.0 == 0 {
-            if KEYS_SEEN.get().is_some_and(|seen| seen(info.vkCode as u16, down)) {
-                return windows::Win32::Foundation::LRESULT(1);
+        let physical = info.flags.0 & LLKHF_INJECTED.0 == 0;
+        if down || up {
+            // One dispatcher, independent subscriptions. A legacy action that deliberately
+            // consumes the event must not also arm the public right-Alt observer.
+            let private = physical && KEYS_SEEN.get().is_some_and(|seen| seen(info.vkCode as u16, down));
+            if RIGHT_ALT_ON.load(SeqCst) {
+                let key = crate::record_gesture::windows_alt_key(
+                    u16::try_from(info.vkCode).unwrap_or(0), info.scanCode, info.flags.0 & LLKHF_EXTENDED.0 != 0,
+                );
+                let target = if key == crate::record_gesture::RIGHT_ALT && physical && !private { alt_target(down) } else { None };
+                let tapped = RIGHT_ALT.lock().unwrap_or_else(|p| p.into_inner())
+                    .observe(key, down, physical && !private, target, std::time::Instant::now());
+                if tapped {
+                    if let Some(callback) = RIGHT_ALT_ACTION.get() { callback(); }
+                }
             }
+            if private { return windows::Win32::Foundation::LRESULT(1); }
         }
     }
     CallNextHookEx(HHOOK::default(), code, wparam, lparam)
@@ -939,6 +1078,30 @@ pub fn store_zhuyin_choices(layout: u32, staged: u32, candidate_size: u32, line_
     let (look, _) = user.create_subkey(LOOK_KEY)?;
     look.set_value("CandidateDIP", &candidate_size)?;
     look.set_value("CompositionDIP", &line_size)
+}
+
+/// Per-process TSF locks share the existing per-user engine key, with no file or schema migration.
+pub fn set_english_lock_programs(programs: &[String]) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    use winreg::enums::REG_MULTI_SZ;
+    use winreg::RegValue;
+    let valid = |s: &str| {
+        s.is_ascii() && (5..=96).contains(&s.len()) && s.to_ascii_lowercase().ends_with(".exe") &&
+        s.as_bytes()[0].is_ascii_alphanumeric() &&
+        s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b' ' | b'-'))
+    };
+    if programs.len() > 32 || !programs.iter().all(|s| valid(s)) {
+        return Err(Error::new(ErrorKind::InvalidInput, "expected at most 32 executable basenames"));
+    }
+    let mut names: Vec<_> = programs.iter().map(|s| s.to_ascii_lowercase()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let bytes: Vec<u8> = if names.is_empty() { vec![0; 4] } else {
+        names.iter().flat_map(|s| s.encode_utf16().chain(std::iter::once(0)))
+            .chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect()
+    };
+    RegKey::predef(HKEY_CURRENT_USER).create_subkey(ENGINE_KEY)?.0
+        .set_raw_value("EnglishLockPrograms", &RegValue { bytes: bytes.into(), vtype: REG_MULTI_SZ })
 }
 
 /// Tells the text service the choices it shares with the voice window: it converts committed Zhuyin

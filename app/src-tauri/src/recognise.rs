@@ -112,6 +112,15 @@ pub(crate) fn check_active(cancelled: &dyn Fn() -> bool) -> Result<(), String> {
 
 /// Recognises 16 kHz mono WAV bytes with `engine`. Blocks; call it off the UI thread.
 pub fn run(engine: Engine, prefs: &Settings, wav: Vec<u8>, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    run_with_hint(engine, prefs, wav, None, cancelled)
+}
+
+/// The round may supply its captured word hint. Only the existing custom API
+/// adapter reads it; neither the local nor the Codex/Claude paths receive it.
+pub(crate) fn run_with_hint(
+    engine: Engine, prefs: &Settings, wav: Vec<u8>, captured_hint: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<String, String> {
     check_active(cancelled)?;
     let result = match engine {
         Engine::Claude => Err(claude::problem(claude::Action::Wav, &prefs.claude_dictation)
@@ -123,8 +132,12 @@ pub fn run(engine: Engine, prefs: &Settings, wav: Vec<u8>, cancelled: &dyn Fn() 
             online(wav, cancelled)
         }
         Engine::Api => {
-            let hint = hint();
-            crate::api::transcribe(&prefs.api_url, &prefs.api_model, wav, &hint, cancelled).map(|heard| drop_echo(heard, &hint))
+            let default_hint;
+            let hint = match captured_hint {
+                Some(hint) => hint,
+                None => { default_hint = hint(); &default_hint }
+            };
+            crate::api::transcribe(&prefs.api_url, &prefs.api_model, wav, hint, cancelled).map(|heard| drop_echo(heard, hint))
         }
     };
     finish_round(result, cancelled)
@@ -144,7 +157,12 @@ const LONGEST_HINT: usize = 150;
 /// a recogniser more likely to write them. Being in Traditional characters, it also nudges
 /// Whisper-based services towards Traditional output.
 pub fn hint() -> String {
-    let own = crate::words::load(&crate::words::own_file(false), false).into_iter().map(|entry| entry.word);
+    hint_for_words(&crate::words::selected(None))
+}
+
+pub(crate) fn hint_for_words(entries: &[crate::words::Entry]) -> String {
+    let own = entries.iter().map(|entry| entry.word.clone());
+    // Replacement rules are a separate editor with their own existing behavior.
     let wanted = crate::replace::load(&crate::replace::own_file()).into_iter().map(|rule| rule.wanted);
     hint_from(own.chain(wanted))
 }

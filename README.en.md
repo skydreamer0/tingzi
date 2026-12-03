@@ -77,6 +77,8 @@ If you'd rather hold a key while you talk and send on release, choose 按住說�
 - **First-run setup**: the first time you open Tingzi, the settings window walks you through choosing and testing a microphone, choosing a recognition method, and dictating one sentence in Notepad and fixing one character with Zhuyin. You can skip any step and start again later from the 關於 (About) page.
 - **Automatic updates (Windows)**: Tingzi checks for a new version at most once a day. When it finds one, it downloads and verifies the installer in the background and asks before installing; your settings and data are kept. You can turn this off on the 關於 (About) page and check manually instead.
 
+[Candidate #102](https://github.com/skydreamer0/tingzi/issues/102) adds voice word groups, named refinement presets, and opt-in Windows controls for right Alt recording, voice output script switching, and per-app English lock in Tingzi Zhuyin. Native acceptance is pending.
+
 ### Voice input
 
 ![The voice bar, the edit card shown after a field change, and its six states](docs/images/voice-bar.svg)

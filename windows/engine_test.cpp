@@ -1,7 +1,19 @@
 #include "engine.h"
+#include "english_lock.h"
+#include <iterator>
 #include <iostream>
 using namespace tingzi;
 int wmain(int argc,wchar_t** argv) {
+    {
+        const wchar_t names[]=L"Code.exe\0notepad.exe\0";
+        const wchar_t malformed[]=L"Code.exe\0C:\\tool.exe\0";
+        const wchar_t partial[]=L"Code.exe";
+        if(!tingzi::englishLockListed(L"CODE.EXE",names,std::size(names)) ||
+            !tingzi::englishLockListed(L"NotePad.exe",names,std::size(names)) ||
+            tingzi::englishLockListed(L"NewCode.exe",names,std::size(names)) ||
+            tingzi::englishLockListed(L"Code.exe",malformed,std::size(malformed)) ||
+            tingzi::englishLockListed(L"Code.exe",partial,std::size(partial)))return 1;
+    }
     if(argc!=2)return 2;
     Dictionary d;
     if(!d.load(Text(argv[1])+L"\\"))return 2;

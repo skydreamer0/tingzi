@@ -1,11 +1,13 @@
 #include "profile.h"
 #include "engine.h"
+#include <iterator>
 #include <memory>
 #include <initguid.h>
 #include <inputscope.h>
 #include "candidates.h"
 #include "composition_line.h"
 #include "journal.h"
+#include "english_lock.h"
 using namespace tingzi;
 namespace {
 HMODULE module;
@@ -92,6 +94,34 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
             SUCCEEDED(range->IsEqualEnd(ec,current.Get(),TF_ANCHOR_END,&sameEnd)) && sameEnd;
     }
     bool chinese=true, shiftPending=false;
+    bool englishLocked=false;
+    ULONGLONG refreshEnglishAfter=0;
+    static bool englishLockForProcess(){
+        static const Text exe=[] {
+            wchar_t path[32768];
+            const auto n=GetModuleFileNameW(nullptr,path,DWORD(std::size(path)));
+            if(!n || n>=std::size(path))return Text{};
+            const std::wstring_view name(path,n);
+            const auto cut=name.find_last_of(L"\\/");
+            return Text(name.substr(cut==std::wstring_view::npos?0:cut+1));
+        }();
+        wchar_t names[englishLockBuffer];
+        DWORD bytes=sizeof(names);
+        const auto rc=RegGetValueW(HKEY_CURRENT_USER,L"Software\\Tingzi\\Engine",L"EnglishLockPrograms",
+                                   RRF_RT_REG_MULTI_SZ,nullptr,names,&bytes);
+        return rc==ERROR_SUCCESS && bytes<=sizeof(names) && bytes%sizeof(wchar_t)==0 &&
+            englishLockListed(exe,names,bytes/sizeof(wchar_t));
+    }
+    void refreshEnglishLock(){
+        // A settings change cannot take a key or force-update an active composition/candidate,
+        // nor steal the release of a Shift that has already entered the existing mode gesture.
+        if(!input || losingFocus || composition || input->active() || input->selecting() || shiftPending)return;
+        const auto now=GetTickCount64();
+        if(now<refreshEnglishAfter)return;
+        refreshEnglishAfter=now+250;
+        const bool chosen=!(activationFlags&(TF_TMAE_SECUREMODE|TF_TMAE_COMLESS|TF_TMAE_CONSOLE)) && englishLockForProcess();
+        if(chosen!=englishLocked){englishLocked=chosen;indicateMode();}
+    }
     // Letters, digits and the space bar come out full-width while this is on; Shift+Space switches it.
     bool fullWidth=false;
     static bool otherModifier(){
@@ -118,8 +148,8 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
     }
     void indicateMode(){
 #ifndef TINGZI_STANDALONE
-        signalFloat(chinese?L"Local\\TingziChinese":L"Local\\TingziEnglish");
-        signalFloat(fullWidth?L"Local\\TingziFullWidth":L"Local\\TingziHalfWidth");
+        signalFloat(chinese&&!englishLocked?L"Local\\TingziChinese":L"Local\\TingziEnglish");
+        signalFloat(fullWidth&&!englishLocked?L"Local\\TingziFullWidth":L"Local\\TingziHalfWidth");
 #endif
     }
     void startFloat(){
@@ -354,7 +384,12 @@ public:
         if(thread && SUCCEEDED(thread.As(&keys)))keys->UnadviseKeyEventSink(client);
         thread.Reset();return S_OK;
     }
-    STDMETHODIMP OnSetFocus(BOOL foreground) override {shiftPending=false;if(!foreground || losingFocus)endLater();else {startFloat();indicateMode();}return S_OK;}
+    STDMETHODIMP OnSetFocus(BOOL foreground) override {
+        shiftPending=false;
+        if(!foreground || losingFocus)endLater();
+        else {refreshEnglishAfter=0;refreshEnglishLock();startFloat();indicateMode();}
+        return S_OK;
+    }
     STDMETHODIMP OnSetFocus(ITfDocumentMgr* doc,ITfDocumentMgr*) override {
         if(!composingIn)return S_OK;
         ComPtr<ITfContext> next;if(doc)doc->GetTop(&next);
@@ -367,11 +402,15 @@ public:
     STDMETHODIMP OnPopContext(ITfContext* c) override {if(c==composingIn.Get())endLater();return S_OK;}
     STDMETHODIMP OnTestKeyDown(ITfContext* c,WPARAM k,LPARAM flags,BOOL* eat) override {
         if(!eat)return E_POINTER;
+        refreshEnglishLock();
+        if(englishLocked){*eat=FALSE;return S_OK;}
         if(!shift(k))shiftPending=false;
         *eat=shift(k)?canSwitch():(widthSwitch(c,k) || engineKey(c,k,flags));return S_OK;
     }
     STDMETHODIMP OnKeyDown(ITfContext* c,WPARAM k,LPARAM flags,BOOL* eat) override {
         if(!eat)return E_POINTER;
+        refreshEnglishLock();
+        if(englishLocked){*eat=FALSE;return S_OK;}
         if(shift(k)){
             if(!(flags&(1L<<30)))shiftPending=canSwitch();
             *eat=canSwitch();return S_OK;
@@ -390,10 +429,14 @@ public:
     }
     STDMETHODIMP OnTestKeyUp(ITfContext*,WPARAM k,LPARAM,BOOL* e) override {
         if(!e)return E_POINTER;
+        refreshEnglishLock();
+        if(englishLocked){*e=FALSE;return S_OK;}
         *e=shift(k)&&shiftPending&&canSwitch();return S_OK;
     }
     STDMETHODIMP OnKeyUp(ITfContext*,WPARAM k,LPARAM,BOOL* e) override {
         if(!e)return E_POINTER;
+        refreshEnglishLock();
+        if(englishLocked){*e=FALSE;return S_OK;}
         *e=shift(k)&&shiftPending&&canSwitch();
         if(*e){chinese=!chinese;indicateMode();}
         shiftPending=false;return S_OK;
