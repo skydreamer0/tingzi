@@ -97,7 +97,7 @@ pub fn begin() -> Spot {
     let watch = WATCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let target = if now.ours() || now.window == 0 { watch.outside } else { now };
     drop(watch);
-    let field = crate::sys::capture_field_identity(target);
+    let field = capture_start_field(target, now.ours(), crate::sys::bring_forward, Spot::current, crate::sys::capture_field_identity);
     let mut watch = WATCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     watch.target = Some(target);
     watch.left = false;
@@ -105,6 +105,19 @@ pub fn begin() -> Spot {
     watch.blocked = false;
     watch.generation = watch.generation.wrapping_add(1);
     target
+}
+
+fn capture_start_field(
+    target: Spot,
+    from_app: bool,
+    restore: impl FnOnce(&Spot),
+    current: impl Fn() -> Spot,
+    capture: impl FnOnce(Spot) -> Option<crate::sys::FieldIdentity>,
+) -> Option<crate::sys::FieldIdentity> {
+    if from_app && target.window != 0 { restore(&target); }
+    if current() != target { return None; }
+    let field = capture(target)?;
+    (current() == target).then_some(field)
 }
 
 /// The place recording started from; an empty spot when nothing is being recorded.
@@ -499,6 +512,33 @@ impl Desk for Desktop {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn the_mic_button_restores_the_original_target_before_capturing_its_field() {
+        use crate::sys::FieldIdentity::Accessibility;
+        let original = Spot { window: 10, process: 20, focus: 30 };
+        let app = Spot { window: 40, process: 50, focus: 60 };
+        let current = Cell::new(app);
+        let captured = capture_start_field(original, true, |target| {
+            assert_eq!(*target, original);
+            current.set(original);
+        }, || current.get(), |target| {
+            assert_eq!(current.get(), original);
+            assert_eq!(target, original);
+            Some(Accessibility { process: 20, runtime: vec![3, 1] })
+        });
+        assert_eq!(captured, Some(Accessibility { process: 20, runtime: vec![3, 1] }));
+        assert!(capture_start_field(original, true, |_| current.set(app), || current.get(), |_| panic!("failed restoration cannot capture a substitute")).is_none());
+        current.set(original);
+        assert!(capture_start_field(original, false, |_| panic!("shortcut keeps focus"), || current.get(), |_| {
+            current.set(Spot { focus: 31, ..original });
+            Some(Accessibility { process: 20, runtime: vec![3, 2] })
+        }).is_none());
+        current.set(original);
+        assert_eq!(capture_start_field(original, false, |_| panic!("shortcut keeps focus"), || current.get(), |_| {
+            Some(Accessibility { process: 20, runtime: vec![3, 1] })
+        }), captured);
+    }
 
     #[test]
     fn leaving_a_field_and_returning_does_not_restore_automatic_delivery() {
