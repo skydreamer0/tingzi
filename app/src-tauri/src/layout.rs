@@ -54,6 +54,8 @@ struct Saved {
 pub struct Place {
     pub layout: Layout,
     saved: Saved,
+    // Programmatic placement also raises Moved. It must not become a user drag.
+    positioned: Option<(i32, i32)>,
     unsaved: bool,
     /// Whether a dictation is being recorded or recognised, which shortens the pill.
     short: bool,
@@ -111,7 +113,7 @@ pub fn start() -> Mutex<Place> {
     let mut saved: Saved = std::fs::read_to_string(file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     // Earlier versions could save the parked position of a minimised window.
     saved.dock_y = saved.dock_y.filter(|y| *y > -30000);
-    Mutex::new(Place { layout: Layout::Docked, saved, unsaved: false, short: false, streaming_preview: false, above: false })
+    Mutex::new(Place { layout: Layout::Docked, saved, positioned: None, unsaved: false, short: false, streaming_preview: false, above: false })
 }
 
 pub fn current(app: &AppHandle) -> Layout {
@@ -252,6 +254,7 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
         let size = ((width * scale).round() as i32, (height * scale).round() as i32);
         let (at, above) = corner(layout, size, Area::of(&monitor), scale, &place.saved);
         place.above = above;
+        place.positioned = Some(at);
         ((width, height), at, above, place.saved.dock_left)
     };
     let size = ((width * scale).round() as i32, (height * scale).round() as i32);
@@ -295,17 +298,33 @@ pub fn recover(app: &AppHandle) {
 /// Remembers where the user dragged the keycap, and settles it against the nearer edge
 /// once the mouse button is let go.
 pub fn moved(app: &AppHandle, to: PhysicalPosition<i32>) {
-    {
-        let state = app.state::<Mutex<Place>>();
-        let Ok(mut place) = state.lock() else { return };
-        // An open panel may sit above the keycap's row, so its top is not the row's.
-        if place.layout == Layout::Editor || (place.layout == Layout::Bar && place.streaming_preview) {
-            return;
-        }
-        place.saved.dock_y = Some(to.y);
-        place.unsaved = true;
-    }
+    let state = app.state::<Mutex<Place>>();
+    let Ok(place) = state.lock() else { return };
+    if !place.may_snap((to.x, to.y)) { return; }
+    drop(place);
     settle(app.clone());
+}
+
+impl Place {
+    fn may_snap(&self, at: (i32, i32)) -> bool {
+        self.positioned != Some(at)
+            && self.layout != Layout::Editor
+            && !(self.layout == Layout::Bar && self.streaming_preview)
+    }
+
+    // Only commit a drag after release, against the live window position. A
+    // queued Moved from an earlier shape may arrive after automatic placement.
+    fn finish_drag(&mut self, at: (i32, i32), size: (i32, i32), area: Area, scale: f64) -> Option<((i32, i32), Option<bool>)> {
+        if !self.may_snap(at) { return None; }
+        let left = nearer_left(at.0 + size.0 / 2, area);
+        let changed_side = self.saved.dock_left != left;
+        self.saved.dock_left = left;
+        self.saved.dock_y = Some(at.1);
+        self.unsaved = true;
+        let (target, _) = corner(self.layout, size, area, scale, &self.saved);
+        self.positioned = Some(target);
+        Some((target, changed_side.then_some(left)))
+    }
 }
 
 /// Waits for the drag to end, then puts the window against the nearer side of its screen.
@@ -333,29 +352,17 @@ fn snap(app: &AppHandle) {
     }
     let (Ok(at), Ok(size), Ok(Some(monitor))) = (window.outer_position(), window.outer_size(), window.current_monitor()) else { return };
     let area = Area::of(&monitor);
-    let left = nearer_left(at.x + size.width as i32 / 2, area);
-    let (layout, changed_side) = {
+    let end = {
         let state = app.state::<Mutex<Place>>();
         let mut place = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if place.layout == Layout::Editor || (place.layout == Layout::Bar && place.streaming_preview) {
-            return;
-        }
-        let changed_side = place.saved.dock_left != left;
-        place.saved.dock_left = left;
-        place.saved.dock_y = Some(at.y);
-        place.unsaved = true;
-        (place.layout, changed_side)
+        place.finish_drag((at.x, at.y), (size.width as i32, size.height as i32), area, monitor.scale_factor())
     };
-    let (target, _) = {
-        let state = app.state::<Mutex<Place>>();
-        let place = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        corner(layout, (size.width as i32, size.height as i32), area, monitor.scale_factor(), &place.saved)
-    };
+    let Some((target, changed_side)) = end else { return };
     // Moving to where it already is would only start another round.
     if (at.x, at.y) != target {
         let _ = window.set_position(PhysicalPosition::new(target.0, target.1));
     }
-    if changed_side {
+    if let Some(left) = changed_side {
         let _ = app.emit("side", Side { left, above: false });
     }
 }
@@ -425,6 +432,25 @@ mod tests {
         assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default()), ((868, 876), false));
         let saved = Saved { dock_y: Some(400), dock_left: true };
         assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &saved), ((0, 400), false));
+    }
+
+    #[test]
+    fn programmatic_position_does_not_become_a_drag_even_after_a_stale_move() {
+        for (scale, size) in [(1.0, (184, 44)), (1.5, (276, 66))] {
+            let mut place = Place { layout: Layout::Compact, saved: Saved::default(), positioned: None, unsaved: false, short: true, streaming_preview: false, above: false };
+            let (center, _) = corner(place.layout, size, SCREEN, scale, &place.saved);
+            place.positioned = Some(center);
+            assert!(!place.may_snap(center)); // native echo of set_position
+            assert!(place.may_snap((100, 200))); // queued old event: recheck live position
+            assert_eq!(place.finish_drag(center, size, SCREEN, scale), None);
+            assert_eq!(place.saved, Saved::default());
+            assert!(!place.unsaved);
+            assert_eq!(place.finish_drag((100, 200), size, SCREEN, scale), Some(((0, 200), Some(true))));
+            assert_eq!(place.saved, Saved { dock_y: Some(200), dock_left: true });
+            assert!(place.unsaved);
+            assert_eq!(place.finish_drag((0, 200), size, SCREEN, scale), None); // snap echo
+            assert_eq!(place.finish_drag((1700, 400), size, SCREEN, scale), Some(((SCREEN.right - size.0, 400), Some(false))));
+        }
     }
 
     #[test]

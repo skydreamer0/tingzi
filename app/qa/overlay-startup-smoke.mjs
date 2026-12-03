@@ -71,6 +71,17 @@ const verify = String.raw`
     emit('voice', voiceEvent('idle'));
     check(list.hidden && list.textContent === '' && document.getElementById('text').value === '', 'cancel clears interim and no final appears');
     check(calls.join(',') === 'facts,history_list', 'display events must not perform paste, clipboard, recording or writes');
+    // An editor shrink waits for its card animation. Cancel and start another
+    // round before it settles; no old width should be applied to the new bar.
+    emit('layout', 'editor');
+    emit('voice', voiceEvent('recording'));
+    emit('shorten', 240);
+    emit('voice', voiceEvent('idle'));
+    emit('voice', voiceEvent('recording'));
+    emit('layout', 'bar');
+    await new Promise(resolve => setTimeout(resolve, CARD_MS + 15));
+    check(!document.querySelector('.capsule').classList.contains('shortening'), 'old editor shrink overtook the new dictation');
+    emit('voice', voiceEvent('idle'));
     output.textContent = 'PASS ' + passes;
   } catch (error) { output.textContent = 'FAIL ' + error.message; }
 })();

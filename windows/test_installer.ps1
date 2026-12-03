@@ -284,6 +284,27 @@ Write-Host 'Installer checks passed.'
 if ($LockProgramFiles) { Uninstall 'reinstall-cleanup' }
 
 Install 'mixed-folder-install'
+# A second keep-data uninstall must not replace the first preserved copy.
+$keptPhrases = Join-Path $data 'kept-after-uninstall\legacy-root\phrases.txt'
+$firstPhrasesHash = (Get-FileHash -LiteralPath $keptPhrases).Hash
+Set-Content -LiteralPath (Join-Path $root 'phrases.txt') -Value 'different test-only word list'
+$secondPhrasesHash = (Get-FileHash -LiteralPath (Join-Path $root 'phrases.txt')).Hash
+$secondCopy = $keptPhrases + '.' + $secondPhrasesHash.ToLowerInvariant()
+$activeCin = Join-Path (Split-Path $dll) 'Tingzi.cin'
+$keptCin = Join-Path $data 'kept-after-uninstall\Tingzi.cin'
+Check ((Get-FileHash -LiteralPath $activeCin).Hash -ceq $wordListHash -and (Get-FileHash -LiteralPath $keptCin).Hash -ceq $wordListHash) 'the current and first preserved word lists match before removal'
+# Put mismatched bytes at the deterministic recovery filename. No installer
+# state or copy may be destroyed; remove only our synthetic file before retry.
+Check (!(Test-Path -LiteralPath $secondCopy)) 'the test recovery filename is unused'
+[IO.File]::WriteAllBytes($secondCopy, [byte[]](99,101,100))
+$collisionHash = (Get-FileHash -LiteralPath $secondCopy).Hash
+$activeDllHash = (Get-FileHash -LiteralPath $dll).Hash
+Uninstall 'refuse-backup-collision'
+Check ((Get-Content -LiteralPath (Join-Path $logs 'refuse-backup-collision.log') -Raw).Contains('Keep-data uninstall stopped before removal:')) 'preservation refusal is logged'
+Check ((Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion -eq $entry.DisplayVersion -and (Get-ItemProperty -LiteralPath $serviceKey).'(default)' -eq $dll -and (Service32 -Exists)) 'failed preservation leaves the installed version and both registrations intact'
+Check ((Get-FileHash -LiteralPath $dll).Hash -ceq $activeDllHash -and (Get-FileHash -LiteralPath (Join-Path $root 'phrases.txt')).Hash -ceq $secondPhrasesHash) 'the installed program and original word list remain after refusal'
+Check ((Get-FileHash -LiteralPath $keptPhrases).Hash -ceq $firstPhrasesHash -and (Get-FileHash -LiteralPath $secondCopy).Hash -ceq $collisionHash) 'neither existing backup is overwritten'
+Remove-Item -LiteralPath $secondCopy
 Set-Content (Join-Path $root 'unrelated.txt') 'unrelated file'
 New-Item -ItemType Directory (Join-Path $root 'v1.notes') | Out-Null
 Set-Content (Join-Path $root 'v1.notes\sentinel.txt') 'unrelated folder'
@@ -292,6 +313,9 @@ foreach ($name in 'v0.99.0', 'v0.6.0') {
     Set-Content (Join-Path $root "$name\sentinel.txt") 'unverified version folder'
 }
 Uninstall 'mixed-folder-uninstall'
+Check ((Get-FileHash -LiteralPath $keptPhrases).Hash -ceq $firstPhrasesHash) 'second removal leaves the first preserved word list intact'
+Check ((Get-FileHash -LiteralPath $secondCopy).Hash -ceq $secondPhrasesHash) 'different content is preserved separately by checksum'
+Check ((Get-FileHash -LiteralPath $keptCin).Hash -ceq $wordListHash -and @(Get-ChildItem -LiteralPath (Join-Path $data 'kept-after-uninstall') -Filter 'Tingzi.cin.*' -File).Count -eq 0) 'same word list remains intact without a duplicate'
 Check (!(Test-Path $uninstallKey)) 'mixed-folder uninstall removes the apps entry'
 Check (!(Test-Path (Join-Path $root "v$($entry.DisplayVersion)"))) 'mixed-folder uninstall removes the owned version folder'
 Check ((Get-Content (Join-Path $root 'unrelated.txt')) -eq 'unrelated file') 'mixed-folder uninstall preserves an unrelated file'

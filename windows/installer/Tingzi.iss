@@ -582,11 +582,29 @@ end;
 // 個人資料夾以外，使用者可能換過的本機詞表與語音資料夾設定放在目前使用的版本子目錄裡。
 // 保留個人資料時，先把它們複製到個人資料夾，避免隨程式目錄一起刪除。
 procedure KeepUninstallFile(const Source, Destination: String);
+var
+  Target, Digest: String;
 begin
-  if FileExists(Source) then
-    if not ForceDirectories(ExtractFileDir(Destination)) or
-       not FileCopy(Source, Destination, False) then
-      RaiseException('Cannot preserve ' + Source + ' in ' + Destination);
+  if not FileExists(Source) then exit;
+  Target := Destination;
+  Digest := Lowercase(GetSHA256OfFile(Source));
+  // Keep the first copy at its documented path. Repeated uninstalls are
+  // idempotent; different bytes get a separate copy, never an overwrite.
+  if FileExists(Target) then
+  begin
+    if CompareText(GetSHA256OfFile(Target), Digest) = 0 then exit;
+    Target := Destination + '.' + Digest;
+    if FileExists(Target) then
+    begin
+      if CompareText(GetSHA256OfFile(Target), Digest) = 0 then exit;
+      RaiseException('Preserved file differs from its checksum: ' + Target);
+    end;
+  end;
+  if not ForceDirectories(ExtractFileDir(Target)) or
+     not FileCopy(Source, Target, True) then
+    RaiseException('Cannot preserve ' + Source + ' in ' + Target);
+  if CompareText(GetSHA256OfFile(Target), Digest) <> 0 then
+    RaiseException('Cannot verify the preserved copy of ' + Source);
 end;
 
 procedure KeepLocalWordLists;
@@ -638,14 +656,23 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
-    StopRegisteredFloat(RegisteredFloat);
     DeletePersonalData := False;
     if not UninstallSilent then
       DeletePersonalData := MsgBox('要一併刪除你的個人資料嗎？' + #13#10#13#10 +
         '包括偏好設定、自訂詞、學習資料、辨識紀錄與已下載的語音模型（' + ExpandConstant('{localappdata}\Tingzi') + '）。' + #13#10#13#10 +
         '選「否」會保留這些資料，之後重新安裝可以接著用。', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
     if not DeletePersonalData then
-      KeepLocalWordLists;
+    begin
+      try
+        KeepLocalWordLists;
+      except
+        Log('Keep-data uninstall stopped before removal: ' + GetExceptionMessage);
+        if not UninstallSilent then
+          MsgBox('無法保留本機詞表或語音路徑設定；已停止移除。請先備份並核對安裝記錄。', mbError, MB_OK);
+        Abort;
+      end;
+    end;
+    StopRegisteredFloat(RegisteredFloat);
   end;
   if (CurUninstallStep = usPostUninstall) and DeletePersonalData then
   begin

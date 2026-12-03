@@ -218,9 +218,10 @@ async function shorten(width) {
   if (still.matches) return;
   capsule.classList.remove('opening', 'card-opening');
   if (capsule.dataset.layout === 'editor') {
+    const mine = round;
     capsule.classList.add('card-closing');
     await wait(CARD_MS);
-    if (!dictating(voice.state)) return;
+    if (mine !== round || capsule.dataset.layout !== 'editor' || !dictating(voice.state)) return;
   }
   capsule.style.setProperty('--shown', `${width}px`);
   capsule.classList.add('shortening');

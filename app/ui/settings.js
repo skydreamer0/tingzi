@@ -220,7 +220,10 @@ function renderEngineChoice() {
   const blocker = claudeAvailable() && !optedIn ? 'Claude 辨識需授權後才會傳送錄音。' : problem;
   byId('claude-badge').textContent = !claudeAvailable() ? '未開放' : !optedIn ? '授權並啟用' : problem ? '尚未就緒' : '可選用';
   byId('claude-reason').textContent = blocker ? 'Claude：' + blocker : '';
-  byId('claude-reason').hidden = !blocker;
+  // Keep the reason available on the Claude choice without showing a second
+  // engine's settings under Codex, Whisper or a custom service.
+  byId('claude-reason').hidden = !blocker || active !== 'claude';
+  engineButtons.find(button => button.dataset.engine === 'claude').title = blocker || '';
   byId('claude-history-row').hidden = savedEngine() !== 'claude' && !panel.prefs.KeepClaudeHistory;
   byId('claude-revoke-row').hidden = !panel.prefs.ClaudeDictation?.use_claude_login;
   byId('engine-current').textContent = active === 'claude' && problem

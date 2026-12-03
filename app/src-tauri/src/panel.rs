@@ -429,6 +429,14 @@ impl<T> MicRounds<T> {
         self.generation
     }
 
+    fn install(&mut self, id: u64, recorder: T) -> bool {
+        if self.generation != id {
+            return false; // Stopped, closed or replaced while the native device was opening.
+        }
+        self.running = Some((id, recorder));
+        true
+    }
+
     fn expire(&mut self, id: u64) -> bool {
         if self.running.as_ref().is_some_and(|(current, _)| *current == id) {
             self.running.take();
@@ -449,25 +457,32 @@ impl Default for MicTest {
 
 impl MicTest {
     pub fn stop(&self) {
-        self.0.lock().unwrap().running.take();
+        self.0.lock().unwrap().next();
     }
 }
 
 /// Starts or stops listening to a microphone so the page can show its level. Stops by itself after ten seconds.
 #[tauri::command]
-pub fn test_microphone(app: AppHandle, test: State<'_, MicTest>, name: Option<String>, on: bool) -> Result<Option<u64>, String> {
-    let mut rounds = test.0.lock().unwrap();
+pub async fn test_microphone(app: AppHandle, test: State<'_, MicTest>, name: Option<String>, on: bool) -> Result<Option<u64>, String> {
+    let number = test.0.lock().unwrap().next();
     if !on {
-        rounds.running.take();
         return Ok(None);
     }
-    let number = rounds.next();
     let meter = app.clone();
-    let recorder = audio::Recorder::start(name, move |peak| {
-        let _ = meter.emit_to("settings", "mic-level", (number, peak));
-    })
-    .map_err(|_| format!("無法開啟這支麥克風，請確認 {} 的麥克風權限。", crate::sys::SYSTEM))?;
-    rounds.running = Some((number, recorder));
+    let opening = app.clone();
+    let opened = tauri::async_runtime::spawn_blocking(move || audio::Recorder::start(
+        name,
+        move || opening.state::<MicTest>().0.lock().unwrap().generation == number,
+        move |peak| { let _ = meter.emit_to("settings", "mic-level", (number, peak)); },
+    )).await.map_err(|_| "無法啟動麥克風測試。".to_string())?;
+    {
+        let mut rounds = test.0.lock().unwrap();
+        match opened {
+            Ok(recorder) => if !rounds.install(number, recorder) { return Ok(None); },
+            Err(_) if rounds.generation != number => return Ok(None),
+            Err(reason) => return Err(reason),
+        }
+    }
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(10));
         let test = app.state::<MicTest>();
@@ -481,6 +496,20 @@ pub fn test_microphone(app: AppHandle, test: State<'_, MicTest>, name: Option<St
 #[cfg(test)]
 mod mic_round_tests {
     use super::MicRounds;
+
+    #[test]
+    fn late_device_open_cannot_restore_a_closed_or_replaced_meter() {
+        let mut rounds = MicRounds { generation: 0, running: None };
+        let old = rounds.next();
+        let current = rounds.next();
+        assert!(!rounds.install(old, "old"));
+        assert!(rounds.install(current, "current"));
+        assert!(!rounds.install(old, "stale"));
+        assert_eq!(rounds.running, Some((current, "current")));
+        rounds.next(); // closing the settings window
+        assert!(!rounds.install(current, "late"));
+        assert_eq!(rounds.running, None);
+    }
 
     #[test]
     fn a_timer_cannot_end_a_later_test_after_stop_or_close() {
