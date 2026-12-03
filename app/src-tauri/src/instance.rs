@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Show,
-    /// Reveal in place without changing keyboard focus or layout.
-    Reveal,
+    /// Compatibility signal from the input method. Being available is not a request to show UI.
+    WakeOnly,
     Settings,
     Edit,
     /// Recognise this WAV file, or let the user pick one when None.
@@ -24,7 +24,7 @@ pub enum Request {
 }
 
 const SIGNALS: [(&str, Request); 9] = [
-    ("TingziFloatReveal", Request::Reveal),
+    ("TingziFloatReveal", Request::WakeOnly),
     ("TingziFloatShow020", Request::Show),
     ("TingziVoiceSettings", Request::Settings),
     ("TingziEditPreview", Request::Edit),
@@ -57,7 +57,7 @@ fn receive(prototype: &Request, dir: &Path) -> Request {
 pub fn parse(arguments: &[String]) -> Option<Option<Request>> {
     match arguments {
         [] => Some(None),
-        [flag] if flag == "--reveal" => Some(Some(Request::Reveal)),
+        [flag] if flag == "--reveal" => Some(Some(Request::WakeOnly)),
         [flag] if flag == "--show" => Some(Some(Request::Show)),
         [flag] if flag == "--settings" => Some(Some(Request::Settings)),
         [flag] if flag == "--edit" => Some(Some(Request::Edit)),
@@ -110,7 +110,7 @@ mod tests {
         let signal = prepare_signal(&request, &dir).unwrap();
         let prototype = &SIGNALS.iter().find(|(s, _)| *s == signal).unwrap().1;
         assert_eq!(signal, "TingziOpenWav");
-        assert_eq!(prepare_signal(&Request::Reveal, &dir), Some("TingziFloatReveal"));
+        assert_eq!(prepare_signal(&Request::WakeOnly, &dir), Some("TingziFloatReveal"));
         assert_eq!(prepare_signal(&Request::English, &dir), Some("TingziEnglish"));
         assert_eq!(receive(&Request::English, &dir), Request::English);
         assert_eq!(receive(prototype, &dir), request);
@@ -121,10 +121,24 @@ mod tests {
     }
 
     #[test]
+    fn switching_input_method_never_becomes_an_explicit_show() {
+        // Cold process (--reveal) and already-running process (TSF signal) take the same no-UI route.
+        // --show and its forwarded signal remain the explicit recovery paths.
+        let dir = tempfile::tempdir().unwrap();
+        for (flag, signal, request) in [("--reveal", "TingziFloatReveal", Request::WakeOnly), ("--show", "TingziFloatShow020", Request::Show)] {
+            assert_eq!(parse(&arguments(&[flag])), Some(Some(request.clone())));
+            assert_eq!(prepare_signal(&request, dir.path()), Some(signal));
+            let (_, delivered) = SIGNALS.iter().find(|(name, _)| *name == signal).unwrap();
+            assert_eq!(receive(delivered, dir.path()), request);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn command_line_is_understood() {
         assert_eq!(parse(&[]), Some(None));
         assert_eq!(parse(&arguments(&["--settings"])), Some(Some(Request::Settings)));
-        assert_eq!(parse(&arguments(&["--reveal"])), Some(Some(Request::Reveal)));
+        assert_eq!(parse(&arguments(&["--reveal"])), Some(Some(Request::WakeOnly)));
         assert_eq!(parse(&arguments(&["--show"])), Some(Some(Request::Show)));
         assert_eq!(parse(&arguments(&["--open-wav"])), Some(Some(Request::OpenWav(None))));
         assert!(matches!(parse(&arguments(&["--open-wav", "a.wav"])), Some(Some(Request::OpenWav(Some(file)))) if file.is_absolute()));

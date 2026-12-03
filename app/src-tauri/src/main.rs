@@ -1084,7 +1084,9 @@ fn edit(app: &AppHandle) {
 fn serve(app: &AppHandle, request: Request) {
     match request {
         Request::Show => layout::recover(app),
-        Request::Reveal => { if let Some(window) = app.get_webview_window("capsule") { sys::reveal(&window); } }
+        // TSF on focus only needs the service running. Do not resurrect a hidden idle
+        // icon or yesterday's transcript, or change an active dictation's current layout.
+        Request::WakeOnly => {}
         Request::Settings => panel::open(app),
         Request::Edit => edit(app),
         Request::OpenWav(file) => import(app, file),
