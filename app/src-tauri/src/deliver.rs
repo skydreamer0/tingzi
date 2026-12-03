@@ -231,7 +231,7 @@ pub trait Desk {
     fn still_there(&mut self) -> bool;
     /// A final owned by a background recording must never bring an old window back to the front.
     fn confirmed_target_current(&mut self) -> bool { self.still_there() }
-    /// Writes straight into a standard text box, without the clipboard. False when the field is not one.
+    /// Writes straight into a standard text box, without the clipboard. None when no write was attempted.
     fn write_directly(&mut self, text: &str) -> Option<ConfirmedWrite>;
     fn revoke_insertion(&mut self) {}
     fn insertion_blocked(&self) -> bool { false }

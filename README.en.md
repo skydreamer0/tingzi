@@ -84,7 +84,7 @@ If you'd rather hold a key while you talk and send on release, choose 按住說�
 ![The voice bar, the edit card shown after a field change, and its six states](docs/images/voice-bar.svg)
 
 - **The recording overlay** defaults to appearing during dictation and briefly when switching to Tingzi on Windows. In Speech settings, choose to suppress automatic overlays or keep an idle icon instead. You can still open the overlay explicitly from the tray.
-- **No pasting into the wrong field**: if you move to another field while recording, the text isn't pasted there. It stays in an editable card and is already on the clipboard.
+- **No pasting into the wrong field**: Tingzi checks that the original field still has focus before pasting. If you switch fields or the app cannot identify the field, you can retrieve the text from the overlay. If a write cannot be confirmed, Tingzi keeps the result in preview so you can check the field before pasting.
 - **Spoken-language cleanup**: removes leading fillers such as 嗯 and 呃 and stuttered repeats, and adds Chinese punctuation, without rewriting the sentence.
 - **Custom words and replacement rules**: names and terms you add are spelled correctly first. For words that are always misheard, or English capitalization, add rules of the form "what was heard → what to write".
 - **Learns from your fixes**: correct a dictated word once with Zhuyin, and later dictations with the same sound will use that word.
