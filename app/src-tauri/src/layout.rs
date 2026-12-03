@@ -262,9 +262,11 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
         ((width, height), at, above, place.saved.dock_left)
     };
     let size = ((width * scale).round() as i32, (height * scale).round() as i32);
-    let now = window.outer_position().ok().zip(window.outer_size().ok()).map(|(at, size)| ((at.x, at.y), (size.width as i32, size.height as i32)));
+    // Restore via the passive system path before measuring. On Windows a generic
+    // unminimize uses SW_RESTORE and can activate the capsule before reveal.
     let minimized = reveal && window.is_minimized().unwrap_or(false);
-    if minimized { let _ = window.unminimize(); }
+    if minimized { crate::sys::reveal(&window); }
+    let now = window.outer_position().ok().zip(window.outer_size().ok()).map(|(at, size)| ((at.x, at.y), (size.width as i32, size.height as i32)));
     // Ready, progress, or a repeated shape must not move/resize an unchanged native window.
     let (move_window, resize_window) = frame_changes(now, (x, y), size);
     let first = move_first(now, (x, y), size);
@@ -272,7 +274,7 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
     if resize_window { let _ = window.set_size(LogicalSize::new(width, height)); }
     if move_window && !first { let _ = window.set_position(PhysicalPosition::new(x, y)); }
     if reveal {
-        if minimized || !window.is_visible().unwrap_or(false) { crate::sys::reveal(&window); }
+        if !minimized && !window.is_visible().unwrap_or(false) { crate::sys::reveal(&window); }
         crate::sys::keep_on_top(&window);
     }
     let _ = app.emit("side", Side { left, above });

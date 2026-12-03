@@ -623,6 +623,7 @@ pub fn reveal(window: &tauri::WebviewWindow) {
         let Ok(raw) = capsule.ns_window() else { return };
         // SAFETY: Tauri owns this NSWindow; the handle is live and only borrowed on AppKit's main thread.
         if let Some(native) = unsafe { raw.cast::<objc2_app_kit::NSWindow>().as_ref() } {
+            if native.isMiniaturized() { native.deminiaturize(None); }
             native.orderFrontRegardless();
         }
     });
