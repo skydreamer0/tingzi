@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import os
+import struct
 import zipfile
 
 VERSION = '0.11.0'
@@ -11,6 +13,35 @@ ROOT_FILES = ['TingziTextService32.dll', 'TingziTextService64.dll', 'TingziSetup
 # The Visual C++ runtime, unmodified from Visual Studio's redistributable folder, for whisper.cpp's Windows program.
 VC_RUNTIME = ['msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll']
 FLOAT_FILES = ['TingziFloat.exe', 'LICENSE'] + VC_RUNTIME
+COMPONENTS = {
+    'TingziTextService32.dll': ('tsf', 0x14c),
+    'TingziTextService64.dll': ('tsf', 0x8664),
+    'TingziSetup32.exe': ('registration', 0x14c),
+    'TingziSetup64.exe': ('registration', 0x8664),
+    'TingziKeyboard.exe': ('keyboard', 0x8664),
+    'TingziLearning.exe': ('learning', 0x8664),
+    'TingziVersion.exe': ('upgrade', 0x8664),
+    'TingziLauncher.exe': ('launcher', 0x8664),
+    'TingziFloat/TingziFloat.exe': ('voice', 0x8664),
+}
+
+
+def component_identity(entries, sha):
+    components = []
+    for name, (role, machine) in COMPONENTS.items():
+        data = entries[name]
+        if len(data) < 64 or data[:2] != b'MZ':
+            raise ValueError('Not a PE component: ' + name)
+        offset = struct.unpack_from('<I', data, 0x3c)[0]
+        if offset + 6 > len(data) or data[offset:offset + 4] != b'PE\0\0':
+            raise ValueError('Invalid PE header: ' + name)
+        if struct.unpack_from('<H', data, offset + 4)[0] != machine:
+            raise ValueError('Wrong component architecture: ' + name)
+        if sha.encode('ascii') not in data:
+            raise ValueError('Component source SHA differs: ' + name)
+        components.append(dict(path=name, role=role, architecture='x86' if machine == 0x14c else 'x64',
+                               source_sha=sha, sha256=digest(data)))
+    return components
 # Every licence name that may appear in a dependency's licence expression has been reviewed for redistribution.
 LICENSE_WORDS = {'MIT', 'Apache-2.0', 'BSD-3-Clause', 'BSD-2-Clause', 'Unicode-3.0', 'ISC', 'Zlib', 'Unlicense', 'BSL-1.0', 'CDLA-Permissive-2.0', 'MPL-2.0', '0BSD', 'CC0-1.0', 'MIT-0', 'AND', 'OR',
                  # The LLVM exception only adds permissions to Apache-2.0; it is written `Apache-2.0 WITH LLVM-exception`.
@@ -66,6 +97,7 @@ def package(source, destination, metadata_path, channel="candidate"):
         if not path.is_file() or path.is_symlink():
             raise ValueError('Missing regular required file: ' + name)
         entries[name] = path.read_bytes()
+    entries['VerifyTingzi.ps1'] = (source / 'VerifyTingzi.ps1').read_bytes()
     sha = (source / "build-source-sha.txt").read_text(encoding="ascii").strip()
     if not re.fullmatch("[a-f0-9]{40}", sha):
         raise ValueError("Build checkout needs a full lowercase source SHA")
@@ -73,6 +105,7 @@ def package(source, destination, metadata_path, channel="candidate"):
     if sha.encode("ascii") not in executable:
         raise ValueError("The voice executable does not contain this checkout SHA")
     entries["voice-build.txt"] = f"1\n{sha}\n{digest(executable)}\n{channel}\n".encode("ascii")
+    components = component_identity(entries, sha)
     metadata = json.loads(metadata_path.read_text(encoding='utf-8-sig'))
     dependencies = dependency_notices(metadata, entries)
     combined = ['Third-party notices for Tingzi ' + VERSION + '\n', '\n===== TingziFloat/LICENSE =====\n', entries['TingziFloat/LICENSE'].decode('utf-8-sig')]
@@ -97,7 +130,11 @@ def package(source, destination, metadata_path, channel="candidate"):
             if re.search(r'[A-Za-z]:[\\/](?:Users|Documents)[\\/]', text, re.I):
                 raise ValueError('Machine-local data detected: ' + name)
     (source / 'THIRD-PARTY-NOTICES.txt').write_bytes(entries['THIRD-PARTY-NOTICES.txt'])
-    manifest = dict(product='聽字・注音與語音輸入法', version=VERSION, source_sha=sha, release_channel=channel, runtime='Microsoft Edge WebView2 Runtime', files=[dict(path=name, size=len(data), sha256=digest(data)) for name, data in sorted(entries.items())])
+    manifest = dict(schema_version=2, product='聽字・注音與語音輸入法', version=VERSION,
+                    source_sha=sha, release_channel=channel, components=components,
+                    ci=dict(run_id=os.environ.get('GITHUB_RUN_ID', ''), event_sha=os.environ.get('GITHUB_SHA', ''),
+                            event=os.environ.get('GITHUB_EVENT_NAME', ''), ref=os.environ.get('GITHUB_REF', '')),
+                    runtime='Microsoft Edge WebView2 Runtime', files=[dict(path=name, size=len(data), sha256=digest(data)) for name, data in sorted(entries.items())])
     entries['release-manifest.json'] = json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8')
     destination.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED) as archive:

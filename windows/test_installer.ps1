@@ -32,6 +32,12 @@ if ((Service32 -Exists) -or (@($root, $data, $uninstallKey, $serviceKey) | Where
 }
 $logs = Join-Path ([IO.Path]::GetDirectoryName((Resolve-Path $Installer))) 'installer-logs'
 New-Item -ItemType Directory -Force $logs | Out-Null
+[ordered]@{
+    utc=[DateTime]::UtcNow.ToString('o'); installer=[IO.Path]::GetFileName($Installer)
+    installer_sha256=(Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash
+    candidate_manifest_sha256=$(if ($CandidateManifest) { (Get-FileHash -LiteralPath $CandidateManifest -Algorithm SHA256).Hash } else { $null })
+    source_sha=$env:SOURCE_SHA; os=[Environment]::OSVersion.VersionString
+} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $logs 'installer-inputs.json') -Encoding UTF8
 
 function Report {
     $ErrorActionPreference = 'Continue' # A missing key must not mask the original installer failure.
@@ -50,6 +56,22 @@ function Run($name, $file = $Installer) {
 function Install($name) {
     $code = Run $name
     Check ($code -eq 0) "$name exits with 0 (got $code)"
+}
+
+function CandidateIdentity($name, $version) {
+    $checker = Join-Path $root 'VerifyTingzi.ps1'
+    $active = Join-Path $root "v$version"
+    $report = Join-Path $logs "$name-identity.json"
+    & $checker -Root $active -OutputPath $report | Out-Null
+    Check ($LASTEXITCODE -eq 0) "$name installed components and both COM registry views match the packaged identity"
+    $identity = Get-Content -LiteralPath $report -Raw -Encoding UTF8 | ConvertFrom-Json
+    Check $identity.integrity "$name artifact identity is intact"
+    if ($env:SOURCE_SHA) { Check ($identity.source_sha -ceq $env:SOURCE_SHA) "$name source matches the CI candidate checkout" }
+    if ($CandidateManifest) {
+        Check ((Get-FileHash -LiteralPath (Join-Path $active 'release-manifest.json')).Hash -ceq
+               (Get-FileHash -LiteralPath $CandidateManifest).Hash) "$name installed manifest matches the downloaded build artifact"
+    }
+    Write-Host "$name host observation: $($identity.runtimeAlignment); see $report"
 }
 
 function Uninstall($name) {
@@ -161,6 +183,7 @@ if ($PreviousInstaller) {
         $stage = 'previous-to-candidate'
         Install $stage
         $candidate = InstalledBinaries $manifest.version
+        CandidateIdentity $stage $manifest.version
         VerifyHashes $candidate $expected 'installed candidate program'
         Check (@($binaries | Where-Object { $candidate[$_] -ne $previous[$_] }).Count -gt 0) 'candidate binary set is not the baseline'
         VerifyPersonalData 'after-upgrade'
@@ -196,6 +219,7 @@ Install 'install'
 $entry = Get-ItemProperty $uninstallKey
 Check ($entry.DisplayName -eq '聽字・注音與語音輸入法') 'the apps list shows the product name'
 Check ($entry.DisplayVersion -match '^\d+\.\d+\.\d+$') "the apps list shows version $($entry.DisplayVersion)"
+CandidateIdentity 'clean-install' $entry.DisplayVersion
 Check ($entry.Publisher -eq 'Tingzi contributors') 'the apps list shows the publisher'
 Check (Test-Path $entry.DisplayIcon) 'the apps list icon exists'
 $dll = (Get-ItemProperty $serviceKey -ErrorAction SilentlyContinue).'(default)'
@@ -217,7 +241,12 @@ Set-Content -LiteralPath (Join-Path $data 'installer-test.txt') -Value 'keep me'
 $readme = "$root\v$($entry.DisplayVersion)\README.md"
 $shipped = Get-FileHash $readme
 Add-Content -LiteralPath $readme -Value 'an earlier build'
+$learningBinary = Join-Path (Split-Path $dll) 'TingziLearning.exe'
+Add-Content -LiteralPath $learningBinary -Value 'synthetic mixed-build marker'
+& (Join-Path $root 'VerifyTingzi.ps1') -Root (Split-Path $dll) -OutputPath (Join-Path $logs 'mixed-before-repair-identity.json') | Out-Null
+Check ($LASTEXITCODE -eq 4) 'installed diagnostic rejects a modified component before same-version repair'
 Install 'upgrade'
+CandidateIdentity 'same-version-repair' $entry.DisplayVersion
 Check ((Get-FileHash $readme).Hash -eq $shipped.Hash) 'reinstalling the same version replaces a file from a different build'
 Check ((Get-ItemProperty $serviceKey).'(default)' -eq $dll) 'running the installer again keeps one registration'
 Check ((Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -eq '聽字・注音與語音輸入法' }).Count -eq 1) 'the apps list has one entry'

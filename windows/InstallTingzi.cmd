@@ -2,6 +2,9 @@
 setlocal EnableExtensions
 rem Run this file from a complete extracted package, using Windows Run as administrator.
 if "%ProgramW6432%"=="" exit /b 2
+if not exist "%~dp0VerifyTingzi.ps1" exit /b 4
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0VerifyTingzi.ps1" -Root "%~dp0." -FilesOnly >nul
+if errorlevel 1 exit /b 4
 set "TARGET=%ProgramW6432%\Tingzi"
 reg query "HKLM\SOFTWARE\Classes\CLSID\{B6ECF4B2-9955-4C24-9BA8-3F7641F0792B}\InprocServer32" /ve /reg:64 >nul 2>&1
 if not errorlevel 1 (

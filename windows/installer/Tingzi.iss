@@ -172,7 +172,7 @@ begin
     'readme.md|removetingzi.cmd|voiceshortcuts.ps1|tingzi.cin|phrases.txt|' +
     'mcbopomofo-license.txt|acknowledgements.md|tingzi.ico|tingzipad.exe|' +
     'tingzikeyboard.exe|tingzilearning.exe|tingziversion.exe|installtingzi.cmd|' +
-    'tingzi.svg|pairs.txt|pairs-notice.txt|third-party-notices.txt|tingzilauncher.exe|voice-build.txt|') > 0;
+    'tingzi.svg|pairs.txt|pairs-notice.txt|third-party-notices.txt|tingzilauncher.exe|voice-build.txt|verifytingzi.ps1|release-manifest.json|') > 0;
   if Result or (Length(LowerName) <> 12) then exit;
   Extension := Copy(LowerName, 9, 4);
   Result := (Copy(LowerName, 1, 5) = 'unins') and
@@ -612,7 +612,14 @@ begin
     Result := '無法核對新版語音程式的身份或校驗碼。';
     exit;
   end;
-  Log('Verified staged voice source ' + Manifest[1] + ' (' + Manifest[3] + ')');
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + Payload + '\VerifyTingzi.ps1" -Root "' + Payload + '" -FilesOnly',
+      '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+  begin
+    Result := '安裝內容的組件校驗碼不一致，沒有變更已安裝程式。請重新下載安裝程式。';
+    exit;
+  end;
+  Log('Verified staged component source ' + Manifest[1] + ' (' + Manifest[3] + ')');
   PriorDigest := '';
   if (PriorFloat <> '') and FileExists(PriorFloat) then PriorDigest := GetSHA256OfFile(PriorFloat);
   // Never replace the file named by the running image before confirming exit.

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from package_release import component_identity
 
 SCRIPT = Path(__file__).parent / 'installer' / 'Tingzi.iss'
 
@@ -55,6 +56,9 @@ def unpack(release, folder):
     identity = f"1\n{source}\n{digest(voice)}\n{channel}\n".encode('ascii')
     if (folder / 'voice-build.txt').read_bytes() != identity or source.encode('ascii') not in voice.read_bytes():
         raise SystemExit('The installed voice identity does not match the packaged executable.')
+    actual_components = component_identity({item['path']: (folder / item['path']).read_bytes() for item in manifest['files']}, source)
+    if manifest.get('schema_version') != 2 or manifest.get('components') != actual_components:
+        raise SystemExit('The component identity does not match the packaged binaries.')
     return manifest['version']
 
 def build(release, output, compiler):
