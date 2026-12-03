@@ -59,6 +59,15 @@ struct Watch {
     left: bool,
 }
 
+impl Watch {
+    fn observe(&mut self, now: Spot) {
+        self.outside = now;
+        if self.target.is_some_and(|target| target != now) {
+            self.left = true;
+        }
+    }
+}
+
 static WATCH: Mutex<Watch> = Mutex::new(Watch { outside: Spot { window: 0, process: 0, focus: 0 }, target: None, left: false });
 
 /// Follows the foreground window for the life of the app.
@@ -70,10 +79,7 @@ pub fn watch() {
             continue;
         }
         if let Ok(mut watch) = WATCH.lock() {
-            watch.outside = now;
-            if watch.target.is_some_and(|target| target.window != now.window) {
-                watch.left = true;
-            }
+            watch.observe(now);
         }
     });
 }
@@ -262,10 +268,14 @@ pub fn type_now(text: &str, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool) -
 /// Copies and inserts `text` according to `mode`. Never pastes more than once, and never pastes
 /// when the user has moved away or the clipboard no longer holds this text.
 pub fn deliver(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool) -> Outcome {
-    deliver_inner(text, mode, desk, cancelled, false)
+    deliver_inner(text, mode, desk, cancelled, WritePolicy::Existing)
 }
 
-fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool, generation_bound: bool) -> Outcome {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WritePolicy { Existing, Confirmed, Unattempted }
+
+fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool, policy: WritePolicy) -> Outcome {
+    let generation_bound = policy != WritePolicy::Existing;
     if cancelled() {
         return Outcome::cancelled();
     }
@@ -296,7 +306,7 @@ fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn
         if !initially_aimed {
             return Outcome { copied: false, inserted: false, cancelled: false, expand: true, message: "輸入位置已變更，結果保留在預覽" };
         }
-        if let Some(native) = desk.write_confirmed(text, cancelled) {
+        if let Some(native) = (policy == WritePolicy::Confirmed).then(|| desk.write_confirmed(text, cancelled)).flatten() {
             return match native {
                 ConfirmedWrite::Inserted => Outcome { copied: false, inserted: true, cancelled: false, expand: false, message: "已輸入文字" },
                 ConfirmedWrite::Refused if cancelled() => Outcome::cancelled(),
@@ -309,7 +319,7 @@ fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn
     let copied = desk.copy(text);
     let mut inserted = false;
     if mode == Mode::Insert && initially_aimed && !cancelled() && desk.still_there() && !cancelled() {
-        inserted = desk.write_directly(text)
+        inserted = (policy != WritePolicy::Unattempted && desk.write_directly(text))
             || (copied && desk.clipboard_holds(text) && !cancelled() && desk.still_there() && !cancelled() && desk.paste());
     }
     let changed = copied && !desk.clipboard_holds(text);
@@ -343,7 +353,16 @@ impl std::ops::Deref for ConfirmedDelivery {
 impl crate::recognise::presentation::ConfirmedText {
     /// Consume one confirmed B2 result and recheck its generation during focus and keyboard waits.
     pub fn deliver(self, mode: Mode, desk: &mut dyn Desk, active_round: impl Fn() -> u64) -> ConfirmedDelivery {
-        let outcome = deliver_inner(&self.text, mode, desk, &|| active_round() != self.round.get(), true);
+        self.deliver_with(mode, desk, active_round, WritePolicy::Confirmed)
+    }
+
+    /// Only for a round whose live field owner has never attempted a write.
+    pub(crate) fn paste_unattempted(self, mode: Mode, desk: &mut dyn Desk, active_round: impl Fn() -> u64) -> ConfirmedDelivery {
+        self.deliver_with(mode, desk, active_round, WritePolicy::Unattempted)
+    }
+
+    fn deliver_with(self, mode: Mode, desk: &mut dyn Desk, active_round: impl Fn() -> u64, policy: WritePolicy) -> ConfirmedDelivery {
+        let outcome = deliver_inner(&self.text, mode, desk, &|| active_round() != self.round.get(), policy);
         let preview = (outcome.expand && !outcome.cancelled).then_some(self.text);
         ConfirmedDelivery { outcome, preview }
     }
@@ -434,6 +453,37 @@ impl Desk for Desktop {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn leaving_a_field_and_returning_does_not_restore_automatic_delivery() {
+        let original = Spot { window: 10, process: 20, focus: 30 };
+        let mut watch = Watch { outside: original, target: Some(original), left: false };
+        watch.observe(original);
+        assert!(!watch.left);
+        watch.observe(Spot { focus: 31, ..original });
+        assert!(watch.left);
+        watch.observe(original);
+        assert!(watch.left);
+    }
+
+    #[test]
+    fn an_unattempted_final_pastes_once_only_in_its_original_round_and_field() {
+        use crate::recognise::presentation::ConfirmedText;
+        for (active, focused, pastes, preview) in [
+            (1, true, 1, None),
+            (1, false, 0, Some("定稿")),
+            (2, true, 0, None),
+        ] {
+            let final_text = ConfirmedText { round: std::num::NonZeroU64::new(1).unwrap(), text: "定稿".into() };
+            let mut desk = Fake { there_for: (!focused).then_some(0), text_box: true, ..Default::default() };
+            let result = final_text.paste_unattempted(Mode::Insert, &mut desk, || active);
+            assert_eq!(desk.pastes, pastes);
+            assert_eq!(result.inserted, pastes == 1);
+            assert_eq!(result.preview.as_deref(), preview);
+            assert!(desk.written.is_none());
+            assert_eq!(desk.copies, if pastes == 1 { vec!["定稿"] } else { vec![] });
+        }
+    }
 
     /// A desk that records what was asked of it.
     #[derive(Default)]
@@ -601,7 +651,7 @@ mod tests {
     fn claimed_native_write_never_copies_or_retries_even_when_uncertain() {
         for native in [ConfirmedWrite::Inserted, ConfirmedWrite::Refused, ConfirmedWrite::Unknown] {
             let mut desk = Fake { confirmed_write: Some(native), text_box: true, ..Default::default() };
-            let result = deliver_inner("繁中 API 🙂", Mode::Insert, &mut desk, &never, true);
+            let result = deliver_inner("繁中 API 🙂", Mode::Insert, &mut desk, &never, WritePolicy::Confirmed);
             assert_eq!(result.inserted, native == ConfirmedWrite::Inserted);
             assert_eq!(result.expand, native != ConfirmedWrite::Inserted);
             assert!(!result.copied && !result.cancelled && desk.copies.is_empty());

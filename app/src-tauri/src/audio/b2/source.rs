@@ -112,6 +112,8 @@ pub(crate) struct Drain {
     audio: B2Audio,
     control: Control,
     needs_pcm: bool,
+    /// Loudest frame since `take_level`, in the same -1.0..1.0 range the encoder is fed.
+    level: f32,
 }
 
 /// Capacity is 250 ms of native mono frames (rounded up), independent of callback size.
@@ -143,6 +145,7 @@ fn build_handoff(rate: u32, channels: u16, needs_pcm: bool) -> Option<(Feed, Dra
             audio,
             control: control.clone(),
             needs_pcm,
+            level: 0.0,
         },
         control,
     ))
@@ -232,6 +235,9 @@ impl Drain {
         let sealed = control.0.load(SeqCst) == SEALED;
         let mut samples = [0.0; FRAMES];
         let (available, _) = receive.pop_partial_slice(&mut samples);
+        let peak = available
+            .iter()
+            .fold(0.0f32, |loudest, sample| loudest.max(sample.abs()));
         let result = if !available.is_empty() {
             self.audio
                 .push_mono(available, guarded)
@@ -253,6 +259,7 @@ impl Drain {
         } else {
             Ok(Step::Waiting)
         };
+        self.level = self.level.max(peak);
         if result.is_err() {
             // Preserve any specific source failure; otherwise stop feeding a failed worker.
             self.control.cancel();
@@ -261,6 +268,12 @@ impl Drain {
             self.disconnect();
         }
         result
+    }
+
+    /// The floating pill moves with the microphone, and only this worker drains audio, so the
+    /// level is read here rather than in the capture callback.
+    pub(crate) fn take_level(&mut self) -> f32 {
+        std::mem::replace(&mut self.level, 0.0)
     }
 
     fn disconnect(&mut self) {

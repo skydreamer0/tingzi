@@ -485,6 +485,8 @@ mod tests {
 }
 
 pub(crate) enum Update<T> {
+    Capturing,
+    Level(f32),
     Ready,
     /// A non-fatal service problem (Claudio's warning icon). Recording continues.
     Notice(claude_transport::ServiceNotice),
@@ -551,7 +553,9 @@ impl Admitted {
                 return emit(Update::Error("無法開始 Claude 語音辨識。".into()))
             }
         };
+        emit(Update::Capturing);
         let began = Instant::now();
+        let mut level_at = began;
         let mut stop_by = None;
         let mut version = owner.controls().preview.version();
         let mut notices = 0;
@@ -610,6 +614,11 @@ impl Admitted {
                     return;
                 }
                 Ok((step, None)) => {
+                    if level_at.elapsed() >= Duration::from_millis(40) {
+                        let peak = owner.take_level();
+                        if !self.ctl.stopping() { emit(Update::Level(peak)); }
+                        level_at = Instant::now();
+                    }
                     let ui = owner.controls();
                     let cue = speak_cue.tick(&step, self.ctl.connecting() && ui.status == Status::Recording);
                     // An early release cannot cue the user to speak, but its pending handshake

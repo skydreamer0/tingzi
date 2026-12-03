@@ -54,6 +54,8 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 /// What the window shows. `state` is idle, recording, working, done, retry or error.
 #[derive(Clone, Serialize)]
 struct Voice {
+    recording_id: u64,
+    capturing: bool,
     state: &'static str,
     message: String,
     /// The recognised text, kept so the user can edit, copy or paste it.
@@ -62,6 +64,7 @@ struct Voice {
 
 #[derive(Default)]
 struct Session {
+    capturing: AtomicBool,
     recorder: Mutex<Option<Recording>>,
     claude_live: Mutex<Option<recognise::claude::RoundControl>>,
     streaming: Mutex<Option<Arc<streaming_asr::Requests>>>,
@@ -216,6 +219,7 @@ fn announce(app: &AppHandle, state: &'static str, message: impl Into<String>, te
     if !matches!(state, "recording" | "working") {
         change_streaming_preview(app, streaming_preview::Preview::clear);
     }
+    if state != "recording" { session.capturing.store(false, Ordering::SeqCst); }
     let state_changed = std::mem::replace(&mut *session.state.lock().unwrap(), state) != state;
     *session.message.lock().unwrap() = message.clone();
     *session.preview.lock().unwrap() = text.clone();
@@ -228,7 +232,7 @@ fn announce(app: &AppHandle, state: &'static str, message: impl Into<String>, te
             session.draft_shortcut.store(wanted, Ordering::SeqCst);
         }
     }
-    let _ = app.emit("voice", Voice { state, message, text });
+    let _ = app.emit("voice", Voice { recording_id: session.run.load(Ordering::SeqCst), capturing: session.capturing.load(Ordering::SeqCst), state, message, text });
     if state_changed {
         refresh_tray_tooltip(app);
     }
@@ -491,6 +495,17 @@ fn post_voice_round(app: &AppHandle, run: u64, update: impl FnOnce(&AppHandle) +
     let _ = app.run_on_main_thread(move || {
         if handle.state::<Session>().run.load(Ordering::SeqCst) == run {
             update(&handle);
+        }
+    });
+}
+
+/// Meter updates cross the same main-thread generation fence as terminal results.
+fn publish_level(app: &AppHandle, run: u64, peak: f32) {
+    post_voice_round(app, run, move |app| {
+        if app.state::<Session>().capturing.load(Ordering::SeqCst) {
+            #[derive(Clone, Serialize)]
+            struct Level { recording_id: u64, peak: f32 }
+            let _ = app.emit("level", Level { recording_id: run, peak });
         }
     });
 }
@@ -1000,6 +1015,7 @@ fn toggle_with(app: &AppHandle, from_alt_tap: bool) {
     }
     let recording = session.recorder.lock().unwrap().take();
     if let Some(recording) = recording {
+        session.capturing.store(false, Ordering::SeqCst);
         recording.recorder.request_stop();
         drop(recording.deadline);
         recognise(app, Sound::Recording(recording.recorder), recording.engine, Some(deliver::target()), Some(recording.choices));
@@ -1039,9 +1055,7 @@ fn toggle_with(app: &AppHandle, from_alt_tap: bool) {
     let meter = app.clone();
     let disconnect = app.clone();
     let started = audio::Recorder::start_with_segments(prefs.microphone_name.clone(), prefs.noise_suppression, move |peak| {
-        if meter.state::<Session>().run.load(Ordering::SeqCst) == run {
-            let _ = meter.emit("level", peak);
-        }
+        publish_level(&meter, run, peak);
     }, segments, move || {
         let handle = disconnect.clone();
         let _ = disconnect.run_on_main_thread(move || {
@@ -1055,6 +1069,7 @@ fn toggle_with(app: &AppHandle, from_alt_tap: bool) {
     });
     match started {
         Ok(recorder) => {
+            session.capturing.store(true, Ordering::SeqCst);
             // The program's name only, never what is in it, so a report says where the dictation was going.
             let program = (spot.process != 0).then(|| apps::program(spot.process)).flatten().unwrap_or_else(|| "無".into());
             report::note(format!("錄音中，{}，目標程式 {program}", report_engine(prefs.engine())));
@@ -1414,6 +1429,8 @@ struct Facts {
     layout: Layout,
     side: layout::Side,
     state: &'static str,
+    recording_id: u64,
+    capturing: bool,
     message: String,
     text: String,
     streaming_preview: streaming_preview::Preview,
@@ -1430,6 +1447,8 @@ fn facts(app: AppHandle, keys: State<'_, Keys>, session: State<'_, Session>) -> 
         layout: layout::current(&app),
         side: layout::side(&app),
         state: if state.is_empty() { "idle" } else { state },
+        recording_id: session.run.load(Ordering::SeqCst),
+        capturing: session.capturing.load(Ordering::SeqCst),
         mode: session.mode_label(),
         platform: sys::PLATFORM,
         message: session.message.lock().unwrap().clone(),

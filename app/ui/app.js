@@ -54,7 +54,7 @@ function receiveStreamingPreview(preview) {
   if (followTail && !streamingPreview.hidden) streamingPreview.scrollTop = streamingPreview.scrollHeight;
 }
 
-let voice = { state: 'idle', message: '', text: '' };
+let voice = { state: 'idle', recording_id: 0, capturing: false, message: '', text: '' };
 let idleText = '點圖示開始錄音';
 // What the Zhuyin input method is typing, once it has said so.
 let mode = '';
@@ -67,10 +67,11 @@ const still = matchMedia('(prefers-reduced-motion: reduce)');
 const motion = (name, fallback) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--motion-${name}`)) || fallback;
 const CARD_MS = motion('fast', 140), PILL_MS = motion('base', 200);
 // Latest microphone level (square-rooted) and what the bars currently show.
-let heard = 0, shown = 0, frame = 0, tapTimer = 0;
+let heard = 0, shown = 0, frame = 0, tapTimer = 0, levelAt = 0;
 
 // Fast attack, slower release, so the bars fall back instead of flickering.
 function follow() {
+  if (performance.now() - levelAt > 150) heard = 0;
   shown = Math.max(heard, shown * 0.85);
   key.style.setProperty('--level', shown.toFixed(3));
   frame = requestAnimationFrame(follow);
@@ -84,6 +85,8 @@ function startBars() {
 function stopBars() {
   cancelAnimationFrame(frame);
   frame = 0;
+  heard = shown = 0;
+  level.style.transform = '';
   key.style.removeProperty('--level');
 }
 
@@ -96,7 +99,7 @@ function tap() {
 }
 
 function elapsed() {
-  const seconds = Math.floor((Date.now() - recordingSince) / 1000);
+  const seconds = Math.floor((performance.now() - recordingSince) / 1000);
   return `錄音中 ${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
@@ -108,7 +111,7 @@ function render() {
   const textInBar = state === 'done' && capsule.dataset.layout === 'bar';
   // The pill is short while dictating, so "click again to cancel" moves to the tooltip.
   const said = state === 'working' ? message.split('・')[0] : message;
-  const capturing = !message || message.startsWith('錄音中');
+  const capturing = voice.capturing;
   // Layout and terminal events travel separately. A compact pill does not prove insertion.
   const result = said || (state === 'done' ? '辨識完成' : idleText);
   say(status, textInBar ? text : state === 'recording' && capturing ? elapsed() : result);
@@ -127,18 +130,22 @@ const dictating = state => state === 'recording' || state === 'working';
 const bars = [...key.querySelectorAll('.key-bar')];
 
 function receive(next) {
+  if (next.recording_id < voice.recording_id) return;
   const was = voice.state;
   // Recognition is over: the bars ease back from wherever the wave left them, rather than jump.
   const held = was === 'working' && next.state !== 'working' && !still.matches ? bars.map(bar => getComputedStyle(bar).transform) : null;
-  if (next.state === 'recording' && was !== 'recording') {
-    recordingSince = Date.now();
+  const capturing = next.state === 'recording' && next.capturing;
+  const wasCapturing = was === 'recording' && voice.capturing;
+  if (capturing && (!wasCapturing || next.recording_id !== voice.recording_id)) {
+    clearInterval(clock);
+    recordingSince = performance.now();
     clock = setInterval(render, 500);
     startBars();
     tap();
-  } else if (next.state !== 'recording') {
+  } else if (!capturing) {
     clearInterval(clock);
     substitute = '';
-    if (was === 'recording') { stopBars(); tap(); }
+    if (wasCapturing) { stopBars(); tap(); }
     else if (next.state === 'done' && was !== 'done') tap();
   }
   if (next.state !== 'done') stopSettling();
@@ -389,7 +396,9 @@ listen('closing', () => fold('docked'));
 listen('shorten', event => shorten(Number(event.payload)));
 // Square root keeps quiet speech visible on the meter.
 listen('level', event => {
-  heard = Math.sqrt(Math.min(1, Math.max(0, Number(event.payload) || 0)));
+  if (!voice.capturing || voice.state !== 'recording' || event.payload.recording_id !== voice.recording_id) return;
+  levelAt = performance.now();
+  heard = Math.sqrt(Math.min(1, Math.max(0, Number(event.payload.peak) || 0)));
   level.style.transform = `scaleX(${heard.toFixed(3)})`;
 });
 
@@ -436,6 +445,6 @@ Promise.all([
     }
     setLayout(facts.layout);
   }
-  if (!liveFields.has('voice')) receive({ state: facts.state, message: facts.message, text: facts.text });
+  if (!liveFields.has('voice')) receive({ state: facts.state, recording_id: facts.recording_id, capturing: facts.capturing, message: facts.message, text: facts.text });
   receiveStreamingPreview(facts.streaming_preview); // It already rejects snapshots older than its event version.
 });
