@@ -797,7 +797,7 @@ impl Helper {
             Wire::Error(message) => self.note(None, message),
             _ => {}
         }
-        let (preview, stop) = self.round.received(&frame);
+        let (preview, stop) = self.round.received(self.now(), &frame);
         if let Some(event) = preview {
             match &event {
                 Event::Interim(text) if text.len() > MAX_TEXT - self.committed.len() => {

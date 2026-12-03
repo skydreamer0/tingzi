@@ -436,7 +436,7 @@ fn failed_audio_or_close_write_preserves_observed_text_without_confirming_it() {
         let (emit, events) = mpsc::sync_channel(DOWNLINK_REPORTS);
         let mut round = CloudRound::default();
         round.opened(Duration::ZERO);
-        round.received(&Frame::decode(br#"{"type":"TranscriptInterim","data":"keep"}"#).unwrap());
+        round.received(Duration::ZERO, &Frame::decode(br#"{"type":"TranscriptInterim","data":"keep"}"#).unwrap());
         let mut helper = Helper {
             run: id(run), socket, audio, emit,
             shared: Arc::new(Shared { state: AtomicU8::new(LIVE), notice: Mutex::new(None) }),
