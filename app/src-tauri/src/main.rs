@@ -1027,7 +1027,7 @@ fn toggle_with(app: &AppHandle, from_alt_tap: bool) {
         // as it is. Refinement reads the whole text at once, so a refined dictation is still delivered at the end.
         let here = &choices.prefs;
         let live = (spot.window != 0 && here.mode() == Mode::Insert && !here.refine).then(|| {
-            Arc::new(Live { target: spot, prefs: here.clone(), words: choices.words.clone(), typing: Mutex::new(live::Typing::new(choices.rule.clone())), pasted: Mutex::default(), audio: Mutex::default() })
+            Arc::new(Live { target: spot, prefs: here.clone(), words: choices.words.clone(), typing: Mutex::new(live::Typing::new(choices.rule.clone(), here.tidy)), pasted: Mutex::default(), audio: Mutex::default() })
         });
         *session.live.lock().unwrap() = live.clone();
         Some(segment_listener(app, run, prefs.clone(), requests, live))
