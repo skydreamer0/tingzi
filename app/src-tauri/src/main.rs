@@ -1076,6 +1076,7 @@ fn edit(app: &AppHandle) {
     layout::arrange(app, Layout::Editor);
     if let Some(window) = app.get_webview_window("capsule") {
         let _ = window.set_focus();
+        let _ = window.emit("edit-requested", "text");
     }
 }
 
@@ -1367,6 +1368,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 layout::arrange(app, Layout::Editor);
                 if let Some(window) = app.get_webview_window("capsule") {
                     let _ = window.set_focus();
+                    let _ = window.emit("edit-requested", "history");
                 }
             }
             "copy" => {

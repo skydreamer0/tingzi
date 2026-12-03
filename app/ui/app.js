@@ -7,6 +7,8 @@ const byId = id => document.getElementById(id);
 const mic = byId('mic'), status = byId('status'), detail = byId('detail'), level = byId('level'), editor = byId('text');
 const micLabels = { recording: '停止錄音', working: '取消辨識', retry: '改用本機辨識' };
 const streamingPreview = byId('streaming-preview');
+const announcement = byId('announcement');
+function say(node, value) { if (node.textContent !== value) node.textContent = value; }
 let previewVersion = -1;
 
 let previewRecording = null, shownSentences = [];
@@ -106,10 +108,13 @@ function render() {
   const textInBar = state === 'done' && capsule.dataset.layout === 'bar';
   // The pill is short while dictating, so "click again to cancel" moves to the tooltip.
   const said = state === 'working' ? message.split('・')[0] : message;
-  const compact = capsule.dataset.layout === 'compact';
   const capturing = !message || message.startsWith('錄音中');
-  status.textContent = textInBar ? text : state === 'recording' ? (capturing ? elapsed() : message) : compact && state === 'done' ? '✓ 已輸入' : said || idleText;
-  status.title = textInBar ? text : state === 'recording' && substitute ? `${substitute}。${message}` : state === 'recording' || state === 'working' ? message : '';
+  // Layout and terminal events travel separately. A compact pill does not prove insertion.
+  const result = said || (state === 'done' ? '辨識完成' : idleText);
+  say(status, textInBar ? text : state === 'recording' && capturing ? elapsed() : result);
+  // A visible seconds counter is not a new announcement every half-second.
+  say(announcement, state === 'recording' && capturing ? message || '錄音中' : result);
+  status.title = textInBar ? text : state === 'recording' && substitute ? `${substitute}。${message}` : message;
   detail.textContent = textInBar ? message : state === 'recording' ? substitute : state === 'idle' && mode ? `注音輸入法：${mode}` : '';
   detail.title = state === 'recording' ? substitute : '';
   mic.setAttribute('aria-pressed', String(state === 'recording'));
@@ -138,14 +143,15 @@ function receive(next) {
   }
   if (next.state !== 'done') stopSettling();
   // A new dictation stops a fold that was under way, and one the page was about to start.
-  if (dictating(next.state) && !dictating(was)) {
+  if (dictating(next.state) && (!dictating(was) || (was === 'working' && next.state === 'recording'))) {
+    focusRequest = null;
     round++;
     capsule.classList.remove('closing', 'card-closing');
   }
   // A dictation that ends before its pill has shortened gives the pill back whole.
   if (!dictating(next.state)) capsule.classList.remove('shortening');
   voice = next;
-  editor.value = next.text;
+  if (editor.value !== next.text) editor.value = next.text;
   render();
   if (held) {
     bars.forEach((bar, index) => { bar.style.transform = held[index]; });
@@ -157,7 +163,8 @@ function receive(next) {
 // A short confirmation, such as "copied", that gives the line back afterwards.
 function notice(text) {
   clearTimeout(noticeTimer);
-  (detail.textContent ? detail : status).textContent = text;
+  say(detail.textContent ? detail : status, text);
+  say(announcement, text);
   noticeTimer = setTimeout(render, 2000);
 }
 
@@ -197,13 +204,14 @@ const timers = { grow: 0, card: 0 };
 let round = 0;
 
 // Plays the fold from the current shape towards `to`; resolves when the window may shrink.
-async function fold(to) {
+async function fold(to, mine = round) {
   const from = capsule.dataset.layout;
   if (still.matches || from === to || from === 'docked') return;
   capsule.classList.remove('opening', 'card-opening');
   if (from === 'editor') {
     capsule.classList.add('card-closing');
     await wait(CARD_MS);
+    if (mine !== round || capsule.dataset.layout !== from) return;
   }
   if (to === 'docked') {
     capsule.style.setProperty('--shown', '72px');
@@ -233,7 +241,7 @@ async function putAway(to, delay = 0) {
   const mine = ++round;
   if (delay) await wait(delay);
   if (mine !== round || capsule.dataset.layout === to) return;
-  await fold(to);
+  await fold(to, mine);
   if (mine === round) invoke('arrange', { shape: to });
 }
 
@@ -260,6 +268,19 @@ addEventListener('resize', () => {
   timers.grow = setTimeout(() => capsule.classList.remove('opening'), PILL_MS + 60);
 });
 
+// Only explicit interaction may move the keyboard. Automatic previews (even repeated
+// layout events) leave the person's input field or currently chosen control alone.
+let focusRequest = null;
+function focusRequestedEditor() {
+  if (!focusRequest || capsule.dataset.layout !== 'editor') return;
+  focusRequest.focus({ preventScroll: true });
+  focusRequest = null;
+}
+function requestEditor(target) {
+  focusRequest = target;
+  focusRequestedEditor();
+}
+
 function setLayout(shape) {
   const was = capsule.dataset.layout;
   capsule.classList.remove('closing', 'card-closing');
@@ -273,7 +294,10 @@ function setLayout(shape) {
   capsule.dataset.layout = shape;
   if (shape === 'bar' && was !== 'bar') streamingPreview.scrollTop = streamingPreview.scrollHeight;
   render();
-  if (shape === 'editor') { loadRecent(); editor.focus(); }
+  if (shape === 'editor') {
+    if (was !== 'editor') loadRecent();
+    focusRequestedEditor();
+  }
 }
 
 // When the preview opened over text that was already inserted, it folds back by itself once the user has
@@ -302,7 +326,8 @@ document.documentElement.addEventListener('pointerleave', () => { pointerInside 
 
 // Copying is usually the last thing done with the text, so the window then folds back by itself.
 async function copyAndPutAway() {
-  if (await invoke('copy_preview')) goHome(700);
+  const mine = round;
+  if (await invoke('copy_preview') && mine === round && voice.state === 'done') goHome(700);
 }
 
 // Dragging the button moves the window; a press that stays put is a click.
@@ -329,7 +354,12 @@ mic.addEventListener('click', event => {
 mic.addEventListener('contextmenu', event => { event.preventDefault(); invoke('arrange', { shape: 'bar' }); });
 byId('copy').addEventListener('click', copyAndPutAway);
 byId('copy-all').addEventListener('click', copyAndPutAway);
-byId('edit').addEventListener('click', () => { round++; invoke('arrange', { shape: 'editor' }); });
+byId('edit').addEventListener('click', async () => {
+  round++;
+  requestEditor(editor);
+  try { await invoke('arrange', { shape: 'editor' }); }
+  catch { focusRequest = null; }
+});
 byId('collapse').addEventListener('click', () => goHome());
 byId('dock').addEventListener('click', () => goHome());
 byId('discard').addEventListener('click', () => invoke('discard_result'));
@@ -371,6 +401,7 @@ const initialListener = (name, apply) => listen(name, ({ payload }) => {
 });
 const setMode = next => { mode = next; render(); };
 Promise.all([
+  listen('edit-requested', ({ payload }) => requestEditor(payload === 'history' ? recent : editor)),
   initialListener('voice', receive),
   initialListener('layout', setLayout),
   initialListener('side', setSide),
@@ -382,7 +413,15 @@ Promise.all([
   if (!liveFields.has('mode')) setMode(facts.mode);
   if (!liveFields.has('look')) applyLook(facts);
   if (!liveFields.has('side')) setSide(facts.side);
-  if (!liveFields.has('layout')) setLayout(facts.layout);
+  if (!liveFields.has('layout')) {
+    // A tray/second-launch Edit can precede listener installation. Its native
+    // set_focus() still applies. Restore the caret only if this webview already
+    // owns the keyboard and the person has not selected anything else.
+    if (facts.layout === 'editor' && document.hasFocus() && document.activeElement === document.body) {
+      focusRequest ??= editor;
+    }
+    setLayout(facts.layout);
+  }
   if (!liveFields.has('voice')) receive({ state: facts.state, message: facts.message, text: facts.text });
   receiveStreamingPreview(facts.streaming_preview); // It already rejects snapshots older than its event version.
 });

@@ -41,7 +41,7 @@
       </button>
       <div class="body" data-tauri-drag-region>
         <p id="detail" class="detail" data-tauri-drag-region></p>
-        <p id="status" class="status" role="status" aria-live="polite" data-tauri-drag-region>點圖示開始錄音</p>
+        <p id="status" class="status" data-tauri-drag-region>點圖示開始錄音</p>
         <div class="meter" aria-hidden="true"><span id="level"></span></div>
       </div>
       <div class="tools">
@@ -53,6 +53,7 @@
         <button id="dock" class="tool" type="button" title="隱藏浮窗" aria-label="隱藏浮窗"><svg class="glyph"><use href="#i-dock"/></svg></button>
       </div>
     </div>
+    <span id="announcement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
     <div id="streaming-preview" class="streaming-preview" aria-label="即時辨識預覽" aria-live="polite" hidden></div>
     <section class="editor" aria-label="辨識文字">
       <textarea id="text" spellcheck="false" aria-label="辨識文字，可以修改"></textarea>

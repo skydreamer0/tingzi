@@ -616,9 +616,16 @@ pub fn keep_on_top(_window: &tauri::WebviewWindow) -> bool {
     false
 }
 
-// Only the Windows TSF sends this signal.
+/// Keep the user's typing target key. Tao's ordinary show() makes the capsule key as well.
 pub fn reveal(window: &tauri::WebviewWindow) {
-    let _ = window.show();
+    let capsule = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Ok(raw) = capsule.ns_window() else { return };
+        // SAFETY: Tauri owns this NSWindow; the handle is live and only borrowed on AppKit's main thread.
+        if let Some(native) = unsafe { raw.cast::<objc2_app_kit::NSWindow>().as_ref() } {
+            native.orderFrontRegardless();
+        }
+    });
 }
 
 // ---- One running copy

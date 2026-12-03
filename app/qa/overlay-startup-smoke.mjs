@@ -5,7 +5,7 @@ import { runDomSmoke } from './run-dom-smoke.mjs';
 const preload = String.raw`
 const calls = [];
 const listeners = new Map();
-let registerVoice, deliverFacts;
+let registerVoice, deliverFacts, finishCopy;
 function emit(type, payload) {
   const callback = listeners.get(type);
   if (!callback) throw Error('unregistered event: ' + type);
@@ -16,6 +16,8 @@ window.__TAURI__ = {
     calls.push(name);
     if (name === 'facts') return new Promise(resolve => { deliverFacts = resolve; });
     if (name === 'history_list') return [];
+    if (name === 'copy_preview') return new Promise(resolve => { finishCopy = resolve; });
+    if (name === 'arrange' || name === 'hide_capsule') return;
     throw Error('unexpected IPC: ' + name);
   }},
   event: { async listen(type, callback) {
@@ -81,6 +83,66 @@ const verify = String.raw`
     emit('layout', 'bar');
     await new Promise(resolve => setTimeout(resolve, CARD_MS + 15));
     check(!document.querySelector('.capsule').classList.contains('shortening'), 'old editor shrink overtook the new dictation');
+    emit('voice', voiceEvent('idle'));
+
+    // Channels can deliver the result before the editor shape. Never invent an outcome.
+    emit('layout', 'compact');
+    const show = (state, message, text = '') => emit('voice', { state, message, text });
+    const current = () => document.getElementById('status').textContent;
+    for (const message of ['已輸入', '已複製文字・可手動貼上', '無法確認原欄位或游標，完整結果在預覽']) {
+      show('done', message, original);
+      check(current() === message, 'misstated terminal outcome in compact: ' + current());
+    }
+    show('done', '', original);
+    check(current() === '辨識完成', 'an unclassified result must not claim delivery');
+    show('recording', '準備中…');
+    check(current() === '準備中…', 'do not prompt speech before ready');
+    show('recording', 'Claude 可以說話');
+    check(current() === 'Claude 可以說話', 'ready cue lost');
+    show('recording', '錄音中，再按一次停止');
+    check(current().startsWith('錄音中 00:') && byId('announcement').textContent === '錄音中，再按一次停止', 'timer must not chatter into the live region');
+    const before = mic.getBoundingClientRect();
+    emit('voice-preview', preview(7, 3, ['合成字幕']));
+    check(getComputedStyle(list).display === 'none' && mic.getBoundingClientRect().x === before.x, 'compact caption update changed geometry');
+    show('working', '辨識中・再點一下取消');
+    check(current() === '辨識中' && mic.getAttribute('aria-label') === '取消辨識', 'working phase or accessible action lost');
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      check(getComputedStyle(document.querySelector('.key-bar')).animationName === 'none', 'reduced motion still animates the key');
+    }
+    emit('layout', 'bar');
+    check(getComputedStyle(list).display === 'block', 'caption layout must retain readable text');
+    emit('voice-preview', preview(8, null, []));
+    show('error', '麥克風沒有回應');
+    check(current() === '麥克風沒有回應', 'missing actionable error');
+    show('retry', '請點圖示改用本機辨識');
+    check(mic.getAttribute('aria-label') === '改用本機辨識', 'retry control lost');
+    show('done', '輸入位置已變更，結果保留在預覽', original);
+    // This test is about WebView focus, not the foreground application on either OS.
+    mic.focus();
+    emit('layout', 'editor');
+    check(document.activeElement === mic, 'automatic preview stole focus');
+    emit('edit-requested', 'history');
+    check(document.activeElement === byId('history'), 'explicit history should focus its selector');
+    emit('layout', 'editor');
+    check(document.activeElement === byId('history'), 'repeated layout moved the keyboard out of history');
+    emit('layout', 'bar');
+    emit('edit-requested', 'text');
+    emit('layout', 'editor');
+    check(document.activeElement === editor, 'explicit edit preceding layout failed');
+    emit('layout', 'bar');
+    byId('edit').click();
+    emit('layout', 'editor');
+    check(document.activeElement === editor, 'explicit edit button lost keyboard access');
+
+    // The first round's clipboard IPC returns only after the second round started.
+    byId('copy-all').click();
+    check(typeof finishCopy === 'function', 'copy command not dispatched');
+    show('working', '辨識中');
+    show('recording', '錄音中');
+    finishCopy(true);
+    await new Promise(resolve => setTimeout(resolve, 710));
+    check(!calls.includes('hide_capsule'), 'late clipboard completion hid the new round');
+    check(!calls.some(name => ['toggle_recording','set_preview','discard_result'].includes(name)), 'presentation performed an unsolicited write');
     emit('voice', voiceEvent('idle'));
     output.textContent = 'PASS ' + passes;
   } catch (error) { output.textContent = 'FAIL ' + error.message; }

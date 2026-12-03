@@ -129,6 +129,7 @@ html, body { background: transparent; }
   text-overflow: ellipsis;
 }
 .detail:empty { display: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .status {
   margin: 0;
   white-space: nowrap;
@@ -337,5 +338,5 @@ html, body { background: transparent; }
 .capsule[data-layout="compact"] .bar::before { inset: 2px; }
 .capsule[data-layout="compact"] .mic { width: 32px; height: 32px; }
 .capsule[data-layout="compact"] .key { width: 29px; height: 29px; }
-.capsule[data-layout="compact"] .status { font-size: var(--font-sm); }
+.capsule[data-layout="compact"] .status { font-size: var(--font-sm); font-variant-numeric: tabular-nums; }
 .capsule[data-layout="compact"] :is(.tools, .detail, .meter, .streaming-preview, .editor) { display: none; }

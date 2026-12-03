@@ -143,10 +143,10 @@ pub fn shorten(app: &AppHandle, short: bool) {
     let Some(layout) = changed else { return };
     // Any change stops a shrink that is still waiting for its fold.
     SHRINK.fetch_add(1, Ordering::SeqCst);
-    match layout {
-        Layout::Bar | Layout::Editor if short => shrink_for_work(app, layout),
-        Layout::Bar => place(app, Layout::Bar),
-        _ => {}
+    // A terminal or cancellation chooses its own layout (or hides) immediately.
+    // Do not flash a full-width bar on the way to that destination.
+    if short && matches!(layout, Layout::Bar | Layout::Editor) {
+        shrink_for_work(app, layout);
     }
 }
 
@@ -183,7 +183,8 @@ fn shrink_for_work(app: &AppHandle, from: Layout) {
     let round = SHRINK.fetch_add(1, Ordering::SeqCst) + 1;
     PENDING.store(round, Ordering::SeqCst);
     let wait = if from == Layout::Editor { CARD_MS + FOLD_MS } else { FOLD_MS };
-    let _ = app.emit("shorten", Layout::Bar.size(true).0);
+    let wanted = work_layout(crate::Settings::load().float_captions);
+    let _ = app.emit("shorten", wanted.size(true).0);
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(wait));
@@ -192,7 +193,7 @@ fn shrink_for_work(app: &AppHandle, from: Layout) {
             let _ = PENDING.compare_exchange(round, 0, Ordering::SeqCst, Ordering::SeqCst);
             let still = handle.state::<Mutex<Place>>().lock().map(|place| place.short && place.layout == from).unwrap_or(false);
             if still && SHRINK.load(Ordering::SeqCst) == round {
-                place(&handle, Layout::Bar);
+                place(&handle, wanted);
             }
         });
     });
@@ -227,10 +228,13 @@ pub fn hide_after_insert(app: &AppHandle) {
     });
 }
 
+fn work_layout(captions: bool) -> Layout {
+    if captions { Layout::Bar } else { Layout::Compact }
+}
+
 pub fn open_for_work(app: &AppHandle) {
     ROUND.fetch_add(1, Ordering::SeqCst);
-    let wanted = if crate::Settings::load().float_captions { Layout::Bar } else { Layout::Compact };
-    place(app, wanted);
+    place(app, work_layout(crate::Settings::load().float_captions));
 }
 
 fn place(app: &AppHandle, layout: Layout) {
@@ -259,20 +263,16 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
     };
     let size = ((width * scale).round() as i32, (height * scale).round() as i32);
     let now = window.outer_position().ok().zip(window.outer_size().ok()).map(|(at, size)| ((at.x, at.y), (size.width as i32, size.height as i32)));
-    // Show-desktop and similar commands can minimise the window; bring it back first.
+    let minimized = reveal && window.is_minimized().unwrap_or(false);
+    if minimized { let _ = window.unminimize(); }
+    // Ready, progress, or a repeated shape must not move/resize an unchanged native window.
+    let (move_window, resize_window) = frame_changes(now, (x, y), size);
+    let first = move_first(now, (x, y), size);
+    if move_window && first { let _ = window.set_position(PhysicalPosition::new(x, y)); }
+    if resize_window { let _ = window.set_size(LogicalSize::new(width, height)); }
+    if move_window && !first { let _ = window.set_position(PhysicalPosition::new(x, y)); }
     if reveal {
-        let _ = window.unminimize();
-    }
-    // Size and place are two steps, so the frame between them should show nothing rather than a keycap out of place.
-    if move_first(now, (x, y), size) {
-        let _ = window.set_position(PhysicalPosition::new(x, y));
-        let _ = window.set_size(LogicalSize::new(width, height));
-    } else {
-        let _ = window.set_size(LogicalSize::new(width, height));
-        let _ = window.set_position(PhysicalPosition::new(x, y));
-    }
-    if reveal {
-        crate::sys::reveal(&window);
+        if minimized || !window.is_visible().unwrap_or(false) { crate::sys::reveal(&window); }
         crate::sys::keep_on_top(&window);
     }
     let _ = app.emit("side", Side { left, above });
@@ -367,6 +367,11 @@ fn snap(app: &AppHandle) {
     }
 }
 
+/// Compare in physical pixels so moving between displays still honors the new scale.
+fn frame_changes(now: Option<((i32, i32), (i32, i32))>, to: (i32, i32), size: (i32, i32)) -> (bool, bool) {
+    now.map_or((true, true), |(at, was)| (at != to, was != size))
+}
+
 /// Whether to move the window before resizing it. Resizing keeps the top-left corner, so a window
 /// against the right edge that shrinks would first show its far end, where the keycap is not.
 /// Moving it first slides that end off screen for the moment instead.
@@ -432,6 +437,23 @@ mod tests {
         assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default()), ((868, 876), false));
         let saved = Saved { dock_y: Some(400), dock_left: true };
         assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &saved), ((0, 400), false));
+    }
+
+    #[test]
+    fn quick_restart_and_editor_fold_use_the_same_caption_preference() {
+        assert_eq!(work_layout(false), Layout::Compact);
+        assert_eq!(work_layout(true), Layout::Bar);
+    }
+
+    #[test]
+    fn repeating_a_frame_never_moves_or_resizes_the_capsule() {
+        let at = (100, 200);
+        let size = (184, 44);
+        let now = Some((at, size));
+        assert_eq!(frame_changes(None, at, size), (true, true));
+        assert_eq!(frame_changes(now, at, size), (false, false));
+        assert_eq!(frame_changes(now, (0, 200), size), (true, false));
+        assert_eq!(frame_changes(now, at, (276, 66)), (false, true));
     }
 
     #[test]
