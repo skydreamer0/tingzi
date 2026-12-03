@@ -212,7 +212,8 @@ fn automation_field_identity(target: Spot) -> Option<super::FieldIdentity> {
         let _apartment = Apartment;
         let automation = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
         let field = automation.GetFocusedElement().ok()?;
-        if field.CurrentProcessId().ok()? as u32 != target.process
+        let child_process = u32::try_from(field.CurrentProcessId().ok()?).ok()?;
+        if (child_process != 0 && child_process != target.process)
             || field.CurrentControlType().ok()? != UIA_EditControlTypeId
             || field.CurrentIsPassword().ok()?.as_bool()
             || !field.CurrentIsEnabled().ok()?.as_bool()
@@ -220,6 +221,26 @@ fn automation_field_identity(target: Spot) -> Option<super::FieldIdentity> {
         { return None; }
         let value = field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?;
         if value.CurrentIsReadOnly().ok()?.as_bool() { return None; }
+        let walker = automation.RawViewWalker().ok()?;
+        let mut ancestor = field.clone();
+        let mut bound = false;
+        for _ in 0..32 {
+            let native = ancestor.CurrentNativeWindowHandle().ok()?;
+            if !native.0.is_null() {
+                let reported_process = u32::try_from(ancestor.CurrentProcessId().ok()?).ok()?;
+                let mut native_process = 0;
+                let thread = GetWindowThreadProcessId(native, Some(&mut native_process));
+                let root = windows::Win32::UI::WindowsAndMessaging::GetAncestor(native, windows::Win32::UI::WindowsAndMessaging::GA_ROOT);
+                if thread != 0 && automation_owner_matches(target, child_process, reported_process, native_process, root.0 as isize) {
+                    bound = true;
+                    break;
+                }
+            }
+            let parent = walker.GetParentElement(&ancestor).ok()?;
+            if automation.CompareElements(&ancestor, &parent).ok()?.as_bool() { return None; }
+            ancestor = parent;
+        }
+        if !bound { return None; }
         let array = field.GetRuntimeId().ok()?;
         if array.is_null() { return None; }
         struct Array(*mut windows::Win32::System::Com::SAFEARRAY);
@@ -240,6 +261,13 @@ fn automation_field_identity(target: Spot) -> Option<super::FieldIdentity> {
         }
         (spot() == target).then_some(super::FieldIdentity::Accessibility { process: target.process, runtime })
     }
+}
+
+fn automation_owner_matches(target: Spot, child_process: u32, ancestor_process: u32, native_process: u32, root: isize) -> bool {
+    target.process != 0 && target.window != 0
+        && (child_process == 0 || child_process == target.process)
+        && (ancestor_process == 0 || ancestor_process == target.process)
+        && native_process == target.process && root == target.window
 }
 
 #[path = "win/profile_presence.rs"]
@@ -1547,6 +1575,17 @@ pub fn forget_dictations() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_virtual_edit_with_no_pid_requires_an_owned_window_in_its_uia_ancestry() {
+        let target = Spot { window: 10, process: 20, focus: 30 };
+        assert!(automation_owner_matches(target, 0, 20, 20, 10));
+        assert!(automation_owner_matches(target, 20, 20, 20, 10));
+        assert!(automation_owner_matches(target, 0, 0, 20, 10));
+        for (child, ancestor, native, root) in [(0, 0, 0, 0), (0, 20, 21, 10), (0, 20, 20, 11), (21, 20, 20, 10), (0, 21, 20, 10)] {
+            assert!(!automation_owner_matches(target, child, ancestor, native, root));
+        }
+    }
 
     #[test]
     fn text_reaches_a_real_text_box_without_the_clipboard() {
