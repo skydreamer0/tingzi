@@ -172,8 +172,18 @@ function notice(text) {
 // followed by the text as it was before refinement, so the two can be compared.
 const recent = byId('history');
 const shortened = (text) => (text.length > 18 ? text.slice(0, 18) + '…' : text);
+let historyRead = 0;
 async function loadRecent() {
-  const items = await invoke('history_list');
+  const mine = ++historyRead;
+  // The choices are keyed by list index. Do not expose old indices during a refresh.
+  recent.replaceChildren(new Option('讀取紀錄中…', ''));
+  let items;
+  try { items = await invoke('history_list'); }
+  catch {
+    if (mine === historyRead) recent.replaceChildren(new Option('無法讀取最近紀錄', ''));
+    return;
+  }
+  if (mine !== historyRead) return;
   recent.replaceChildren(new Option('最近紀錄…', ''), ...items.flatMap((item, index) => {
     const time = new Date(item.at * 1000).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
     const options = [new Option(`${time}${item.inserted ? '' : '（未貼上）'} ${shortened(item.text)}`, String(index))];
@@ -281,6 +291,7 @@ function requestEditor(target) {
   // previous copy is still waiting before hiding it.
   round++;
   stopSettling();
+  if (target === recent && capsule.dataset.layout === 'editor') loadRecent();
   focusRequest = target;
   focusRequestedEditor();
 }

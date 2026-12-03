@@ -5,7 +5,7 @@ import { runDomSmoke } from './run-dom-smoke.mjs';
 const preload = String.raw`
 const calls = [];
 const listeners = new Map();
-let registerVoice, deliverFacts, finishCopy;
+let registerVoice, deliverFacts, finishCopy, historyItems = [];
 function emit(type, payload) {
   const callback = listeners.get(type);
   if (!callback) throw Error('unregistered event: ' + type);
@@ -15,7 +15,7 @@ window.__TAURI__ = {
   core: { async invoke(name) {
     calls.push(name);
     if (name === 'facts') return new Promise(resolve => { deliverFacts = resolve; });
-    if (name === 'history_list') return [];
+    if (name === 'history_list') return structuredClone(historyItems);
     if (name === 'copy_preview') return new Promise(resolve => { finishCopy = resolve; });
     if (name === 'arrange' || name === 'hide_capsule') return;
     throw Error('unexpected IPC: ' + name);
@@ -160,12 +160,16 @@ const verifyReopen = String.raw`
       platform: 'windows', mode: '', shortcut: 'Ctrl+Alt+R', text_size: 20, appearance: 0,
       side: { left: false, above: false }, streaming_preview: { version: 1, recording_id: null, sentences: [] } });
     await turn(); byId('copy-all').click(); finishCopy(true); await turn();
+    historyItems = [{ at: 1, inserted: false, text: '最新合成稿' }];
     emit('edit-requested', 'history');
     await new Promise(resolve => setTimeout(resolve, 710));
     if (calls.includes('hide_capsule') || document.activeElement !== byId('history')) {
       throw Error('an older copy hid explicitly reopened history');
     }
-    output.textContent = 'PASS 1';
+    if (![...byId('history').options].some(item => item.textContent.includes('最新合成稿'))) {
+      throw Error('explicit history re-open did not refresh the indexed choices');
+    }
+    output.textContent = 'PASS 2';
   } catch (error) { output.textContent = 'FAIL ' + error.message; }
 })();
 `;
