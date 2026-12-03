@@ -172,14 +172,86 @@ fn text_box(spot: &Spot) -> Option<HWND> {
 mod b2_edit;
 pub use b2_edit::{write_confirmed_edit, LiveField};
 
+pub(crate) fn capture_field_identity(target: Spot) -> Option<super::FieldIdentity> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static QUERYING: AtomicBool = AtomicBool::new(false);
+    if let Some(control) = text_box(&target) {
+        let mut process = 0;
+        let thread = unsafe { GetWindowThreadProcessId(control, Some(&mut process)) };
+        if thread != 0 && process == target.process && target.process != 0
+            && unsafe { windows::Win32::UI::WindowsAndMessaging::GetAncestor(control, windows::Win32::UI::WindowsAndMessaging::GA_ROOT) } == handle(target.window)
+        {
+            return Some(super::FieldIdentity::Native { spot: target, thread });
+        }
+        return None;
+    }
+    if target != spot() || QUERYING.swap(true, Ordering::SeqCst) { return None; }
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let spawn = std::thread::Builder::new().name("field-identity".into()).spawn(move || {
+        struct Lease;
+        impl Drop for Lease {
+            fn drop(&mut self) { QUERYING.store(false, Ordering::SeqCst); }
+        }
+        let _lease = Lease;
+        let result = automation_field_identity(target);
+        let _ = send.send(result);
+    });
+    if spawn.is_err() { QUERYING.store(false, Ordering::SeqCst); return None; }
+    receive.recv_timeout(std::time::Duration::from_millis(300)).ok().flatten()
+}
+
+fn automation_field_identity(target: Spot) -> Option<super::FieldIdentity> {
+    use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetDim, SafeArrayGetElement, SafeArrayGetElemsize, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayGetVartype};
+    use windows::Win32::UI::Accessibility::{IUIAutomationValuePattern, UIA_ValuePatternId};
+    unsafe {
+        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() { return None; }
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) { unsafe { windows::Win32::System::Com::CoUninitialize(); } }
+        }
+        let _apartment = Apartment;
+        let automation = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let field = automation.GetFocusedElement().ok()?;
+        if field.CurrentProcessId().ok()? as u32 != target.process
+            || field.CurrentControlType().ok()? != UIA_EditControlTypeId
+            || field.CurrentIsPassword().ok()?.as_bool()
+            || !field.CurrentIsEnabled().ok()?.as_bool()
+            || !field.CurrentHasKeyboardFocus().ok()?.as_bool()
+        { return None; }
+        let value = field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?;
+        if value.CurrentIsReadOnly().ok()?.as_bool() { return None; }
+        let array = field.GetRuntimeId().ok()?;
+        if array.is_null() { return None; }
+        struct Array(*mut windows::Win32::System::Com::SAFEARRAY);
+        impl Drop for Array { fn drop(&mut self) { unsafe { let _ = SafeArrayDestroy(self.0); } } }
+        let _array = Array(array);
+        if SafeArrayGetDim(array) != 1 || SafeArrayGetElemsize(array) != 4
+            || SafeArrayGetVartype(array).ok()? != windows::Win32::System::Variant::VT_I4
+        { return None; }
+        let first = SafeArrayGetLBound(array, 1).ok()?;
+        let last = SafeArrayGetUBound(array, 1).ok()?;
+        let count = last.checked_sub(first)?.checked_add(1)?;
+        if !(1..=64).contains(&count) { return None; }
+        let mut runtime = Vec::with_capacity(count as usize);
+        for index in first..=last {
+            let mut value = 0i32;
+            SafeArrayGetElement(array, &index, (&mut value as *mut i32).cast()).ok()?;
+            runtime.push(value);
+        }
+        (spot() == target).then_some(super::FieldIdentity::Accessibility { process: target.process, runtime })
+    }
+}
+
 #[path = "win/profile_presence.rs"]
 mod profile_presence;
 pub use profile_presence::tingzi_profile_at_focus;
 
-/// Writes straight into a standard text box, without the clipboard. False when the field is not one.
-pub fn write_to_text_box(spot: &Spot, text: &str) -> bool {
-    let Some(control) = text_box(spot) else { return false };
-    replace_selection(control, &wide(text), SMTO_ABORTIFHUNG)
+/// None means no write was attempted. A failed dispatched write is never safe to retry.
+pub fn write_to_text_box(spot: &Spot, text: &str) -> Option<crate::deliver::ConfirmedWrite> {
+    let control = text_box(spot)?;
+    Some(if replace_selection(control, &wide(text), SMTO_ABORTIFHUNG) {
+        crate::deliver::ConfirmedWrite::Inserted
+    } else { crate::deliver::ConfirmedWrite::Unknown })
 }
 
 fn replace_selection(
@@ -1493,14 +1565,20 @@ mod tests {
         };
         let spot = |control: HWND| Spot { window: control.0 as isize, process: std::process::id(), focus: control.0 as isize };
         let (open, locked) = (make(0), make(0x0800));
-        assert!(write_to_text_box(&spot(open), "語音"));
-        assert!(write_to_text_box(&spot(open), "輸入"));
+        let second = make(0);
+        let identity = capture_field_identity(spot(open)).expect("owned native Edit identity");
+        assert_eq!(capture_field_identity(spot(open)), Some(identity.clone()));
+        assert_ne!(capture_field_identity(spot(second)), Some(identity));
+        assert!(capture_field_identity(spot(locked)).is_none());
+        assert_eq!(write_to_text_box(&spot(open), "語音"), Some(crate::deliver::ConfirmedWrite::Inserted));
+        assert_eq!(write_to_text_box(&spot(open), "輸入"), Some(crate::deliver::ConfirmedWrite::Inserted));
         assert_eq!(read(open), "語音輸入");
-        assert!(!write_to_text_box(&spot(locked), "不該寫入"));
+        assert_eq!(write_to_text_box(&spot(locked), "不該寫入"), None);
         assert_eq!(read(locked), "");
         unsafe {
             let _ = DestroyWindow(open);
             let _ = DestroyWindow(locked);
+            let _ = DestroyWindow(second);
         }
     }
 

@@ -57,9 +57,15 @@ struct Watch {
     outside: Spot,
     target: Option<Spot>,
     left: bool,
+    field: Option<crate::sys::FieldIdentity>,
+    blocked: bool,
+    generation: u64,
 }
 
 impl Watch {
+    fn revoke(&mut self, target: Spot, generation: Option<u64>) {
+        if self.target == Some(target) && generation == Some(self.generation) { self.blocked = true; }
+    }
     fn observe(&mut self, now: Spot) {
         self.outside = now;
         if self.target.is_some_and(|target| target != now) {
@@ -68,7 +74,7 @@ impl Watch {
     }
 }
 
-static WATCH: Mutex<Watch> = Mutex::new(Watch { outside: Spot { window: 0, process: 0, focus: 0 }, target: None, left: false });
+static WATCH: Mutex<Watch> = Mutex::new(Watch { outside: Spot { window: 0, process: 0, focus: 0 }, target: None, left: false, field: None, blocked: false, generation: 0 });
 
 /// Follows the foreground window for the life of the app.
 pub fn watch() {
@@ -88,10 +94,16 @@ pub fn watch() {
 /// the keyboard to this app, so in that case the last place outside it is used.
 pub fn begin() -> Spot {
     let now = Spot::current();
-    let mut watch = WATCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let watch = WATCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let target = if now.ours() || now.window == 0 { watch.outside } else { now };
+    drop(watch);
+    let field = crate::sys::capture_field_identity(target);
+    let mut watch = WATCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     watch.target = Some(target);
     watch.left = false;
+    watch.field = field;
+    watch.blocked = false;
+    watch.generation = watch.generation.wrapping_add(1);
     target
 }
 
@@ -103,6 +115,7 @@ pub fn target() -> Spot {
 pub fn end() {
     if let Ok(mut watch) = WATCH.lock() {
         watch.target = None;
+        watch.field = None;
     }
 }
 
@@ -219,7 +232,9 @@ pub trait Desk {
     /// A final owned by a background recording must never bring an old window back to the front.
     fn confirmed_target_current(&mut self) -> bool { self.still_there() }
     /// Writes straight into a standard text box, without the clipboard. False when the field is not one.
-    fn write_directly(&mut self, text: &str) -> bool;
+    fn write_directly(&mut self, text: &str) -> Option<ConfirmedWrite>;
+    fn revoke_insertion(&mut self) {}
+    fn insertion_blocked(&self) -> bool { false }
     /// Native B2 delivery. Once claimed, refusal or uncertain delivery never falls through to paste.
     fn write_confirmed(&mut self, _text: &str, _cancelled: &dyn Fn() -> bool) -> Option<ConfirmedWrite> { None }
     fn paste(&mut self) -> bool;
@@ -243,6 +258,7 @@ pub fn type_now(text: &str, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool) -
     if text.is_empty() || cancelled() {
         return Typed::Later;
     }
+    if desk.insertion_blocked() { return Typed::Gone; }
     if !desk.still_there() {
         return Typed::Gone;
     }
@@ -250,8 +266,13 @@ pub fn type_now(text: &str, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool) -
     if cancelled() {
         return Typed::Later;
     }
-    if desk.write_directly(text) {
-        return Typed::Inserted;
+    match desk.write_directly(text) {
+        Some(ConfirmedWrite::Inserted) => return Typed::Inserted,
+        Some(ConfirmedWrite::Refused | ConfirmedWrite::Unknown) => {
+            desk.revoke_insertion();
+            return Typed::Gone;
+        }
+        None => {}
     }
     if desk.held() || cancelled() {
         return Typed::Later;
@@ -274,6 +295,9 @@ pub fn deliver(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn()
 fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn() -> bool, generation_bound: bool) -> Outcome {
     if cancelled() {
         return Outcome::cancelled();
+    }
+    if mode == Mode::Insert && desk.insertion_blocked() {
+        return Outcome { copied: false, inserted: false, cancelled: false, expand: true, message: "先前輸入結果不明，完整結果保留預覽；不會自動重送" };
     }
     if text.trim().is_empty() {
         return Outcome { copied: false, inserted: false, cancelled: false, expand: false, message: "沒有辨識文字" };
@@ -303,6 +327,7 @@ fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn
             return Outcome { copied: false, inserted: false, cancelled: false, expand: true, message: "輸入位置已變更，結果保留在預覽" };
         }
         if let Some(native) = desk.write_confirmed(text, cancelled) {
+            if native != ConfirmedWrite::Inserted { desk.revoke_insertion(); }
             return match native {
                 ConfirmedWrite::Inserted => Outcome { copied: false, inserted: true, cancelled: false, expand: false, message: "已輸入文字" },
                 ConfirmedWrite::Refused if cancelled() => Outcome::cancelled(),
@@ -315,8 +340,14 @@ fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn
     let copied = desk.copy(text);
     let mut inserted = false;
     if mode == Mode::Insert && initially_aimed && !cancelled() && desk.still_there() && !cancelled() {
-        inserted = desk.write_directly(text)
-            || (copied && desk.clipboard_holds(text) && !cancelled() && desk.still_there() && !cancelled() && desk.paste());
+        match desk.write_directly(text) {
+            Some(ConfirmedWrite::Inserted) => inserted = true,
+            Some(ConfirmedWrite::Refused | ConfirmedWrite::Unknown) => {
+                desk.revoke_insertion();
+                return Outcome { copied, inserted: false, cancelled: false, expand: true, message: "無法確認欄位是否已輸入，完整結果保留預覽；不會自動重送" };
+            }
+            None => inserted = copied && desk.clipboard_holds(text) && !cancelled() && desk.still_there() && !cancelled() && desk.paste(),
+        }
     }
     let changed = copied && !desk.clipboard_holds(text);
     if !inserted && cancelled() {
@@ -362,17 +393,31 @@ pub struct Desktop {
     written: u64,
     /// False for the Codex draft shortcut, where the user is already in the editor they chose.
     watched: bool,
+    generation: Option<u64>,
 }
 
 impl Desktop {
     pub fn new(target: Spot) -> Self {
-        Self { target, written: 0, watched: true }
+        let generation = WATCH.lock().ok().and_then(|watch| (watch.target == Some(target)).then_some(watch.generation));
+        Self { target, written: 0, watched: true, generation }
     }
 
     /// Aims at wherever the keyboard is now, for a paste the user asked for directly.
     pub fn here(target: Spot) -> Self {
-        Self { target, written: 0, watched: false }
+        Self { target, written: 0, watched: false, generation: None }
     }
+
+    fn original_field_current(&self) -> bool {
+        if !self.watched { return true; }
+        let Some(original) = WATCH.lock().ok().and_then(|watch| {
+            (watch.target == Some(self.target) && self.generation == Some(watch.generation) && !watch.left && !watch.blocked).then(|| watch.field.clone()).flatten()
+        }) else { return false; };
+        same_field(Some(&original), crate::sys::capture_field_identity(self.target).as_ref())
+    }
+}
+
+fn same_field(original: Option<&crate::sys::FieldIdentity>, current: Option<&crate::sys::FieldIdentity>) -> bool {
+    matches!((original, current), (Some(a), Some(b)) if a == b)
 }
 
 impl Desk for Desktop {
@@ -407,10 +452,12 @@ impl Desk for Desktop {
             now = Spot::current();
         }
         now.window == self.target.window && now.process == self.target.process && (self.target.focus == 0 || now.focus == self.target.focus)
+            && self.original_field_current()
     }
 
     fn confirmed_target_current(&mut self) -> bool {
         self.target.focus != 0 && !(self.watched && left_target()) && self.target.matches_field(Spot::current())
+            && self.original_field_current()
     }
 
     fn write_confirmed(&mut self, text: &str, cancelled: &dyn Fn() -> bool) -> Option<ConfirmedWrite> {
@@ -423,8 +470,20 @@ impl Desk for Desktop {
         Some(result.unwrap_or(ConfirmedWrite::Refused))
     }
 
-    fn write_directly(&mut self, text: &str) -> bool {
+    fn write_directly(&mut self, text: &str) -> Option<ConfirmedWrite> {
         crate::sys::write_to_text_box(&self.target, text)
+    }
+
+    fn revoke_insertion(&mut self) {
+        if self.watched {
+            if let Ok(mut watch) = WATCH.lock() {
+                watch.revoke(self.target, self.generation);
+            }
+        }
+    }
+
+    fn insertion_blocked(&self) -> bool {
+        self.watched && WATCH.lock().map_or(true, |watch| self.generation != Some(watch.generation) || watch.blocked)
     }
 
     fn paste(&mut self) -> bool {
@@ -444,7 +503,7 @@ mod tests {
     #[test]
     fn leaving_a_field_and_returning_does_not_restore_automatic_delivery() {
         let original = Spot { window: 10, process: 20, focus: 30 };
-        let mut watch = Watch { outside: original, target: Some(original), left: false };
+        let mut watch = Watch { outside: original, target: Some(original), left: false, field: None, blocked: false, generation: 1 };
         watch.observe(original);
         assert!(!watch.left);
         watch.observe(Spot { focus: 31, ..original });
@@ -473,6 +532,9 @@ mod tests {
         cancel_on_focus: Option<(u32, std::rc::Rc<Cell<bool>>)>,
         cancel_on_held: Option<std::rc::Rc<Cell<bool>>>,
         keys_held: bool,
+        field_identity: Option<(Option<crate::sys::FieldIdentity>, Option<crate::sys::FieldIdentity>)>,
+        direct_result: Option<ConfirmedWrite>,
+        blocked: bool,
     }
 
     impl Desk for Fake {
@@ -501,13 +563,17 @@ mod tests {
                 }
             }
             self.there_for.map_or(true, |limit| self.there_asked <= limit)
+                && self.field_identity.as_ref().map_or(true, |(start, now)| same_field(start.as_ref(), now.as_ref()))
         }
-        fn write_directly(&mut self, text: &str) -> bool {
+        fn write_directly(&mut self, text: &str) -> Option<ConfirmedWrite> {
+            if let Some(result) = self.direct_result { return Some(result); }
             if self.text_box {
                 self.written = Some(text.to_string());
             }
-            self.text_box
+            self.text_box.then_some(ConfirmedWrite::Inserted)
         }
+        fn revoke_insertion(&mut self) { self.blocked = true; }
+        fn insertion_blocked(&self) -> bool { self.blocked }
         fn write_confirmed(&mut self, _: &str, _: &dyn Fn() -> bool) -> Option<ConfirmedWrite> {
             self.confirmed_write
         }
@@ -525,6 +591,64 @@ mod tests {
 
     fn never() -> bool {
         false
+    }
+
+    #[test]
+    fn batch_delivery_distinguishes_editable_elements_in_a_shared_browser_window() {
+        use crate::sys::FieldIdentity::Accessibility;
+        let first = || Accessibility { process: 42, runtime: vec![3, 10, 1] };
+        for (current, inserted) in [
+            (Some(first()), true),
+            (Some(Accessibility { process: 42, runtime: vec![3, 10, 2] }), false),
+            (Some(Accessibility { process: 43, runtime: vec![3, 10, 1] }), false),
+            (None, false),
+        ] {
+            let mut desk = Fake { field_identity: Some((Some(first()), current)), ..Default::default() };
+            let result = deliver("這輪定稿", Mode::Insert, &mut desk, &never);
+            assert_eq!(result.inserted, inserted);
+            assert_eq!(result.expand, !inserted);
+            assert_eq!(desk.pastes, u32::from(inserted));
+            assert_eq!(desk.copies, ["這輪定稿"]);
+        }
+        let mut unproven = Fake { field_identity: Some((None, Some(first()))), ..Default::default() };
+        let result = deliver("無起始證據", Mode::Insert, &mut unproven, &never);
+        assert!(!result.inserted && result.expand);
+        assert_eq!(unproven.pastes, 0);
+        assert_eq!(unproven.copies, ["無起始證據"]);
+    }
+
+    #[test]
+    fn a_direct_write_timeout_or_refusal_cannot_be_retried_by_a_sentence_or_final() {
+        for failure in [ConfirmedWrite::Unknown, ConfirmedWrite::Refused] {
+            let mut streaming = Fake { direct_result: Some(failure), ..Default::default() };
+            assert!(matches!(type_now("逐句文字", &mut streaming, &never), Typed::Gone));
+            streaming.direct_result = None;
+            let final_result = deliver("整輪定稿", Mode::Insert, &mut streaming, &never);
+            assert!(!final_result.inserted && final_result.expand);
+            assert_eq!(streaming.pastes, 0);
+            assert!(streaming.copies.is_empty());
+            let mut batch = Fake { direct_result: Some(failure), ..Default::default() };
+            let first = deliver("整輪文字", Mode::Insert, &mut batch, &never);
+            assert!(!first.inserted && first.expand);
+            let repeat = deliver("整輪文字", Mode::Insert, &mut batch, &never);
+            assert!(!repeat.inserted && repeat.expand);
+            assert_eq!(batch.pastes, 0);
+            assert_eq!(batch.copies, ["整輪文字"]);
+        }
+        let mut unsupported = Fake::default();
+        assert!(matches!(type_now("可貼上的欄位", &mut unsupported, &never), Typed::Inserted));
+        assert_eq!(unsupported.pastes, 1);
+        assert_eq!(unsupported.copies, ["可貼上的欄位"]);
+    }
+
+    #[test]
+    fn a_late_write_failure_cannot_revoke_a_new_round_in_the_same_field() {
+        let original = Spot { window: 10, process: 20, focus: 30 };
+        let mut watch = Watch { outside: original, target: Some(original), left: false, field: None, blocked: false, generation: 2 };
+        watch.revoke(original, Some(1));
+        assert!(!watch.blocked);
+        watch.revoke(original, Some(2));
+        assert!(watch.blocked);
     }
 
     #[test]

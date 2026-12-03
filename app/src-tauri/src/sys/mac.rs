@@ -105,6 +105,65 @@ pub fn spot() -> Spot {
 /// A PID alone is not a native text/caret identity. Keep B2 text in its preview
 /// until a verified, range-addressed macOS writer is available.
 pub struct LiveField;
+
+#[derive(Debug)]
+pub(crate) struct FieldElement(usize);
+
+impl Drop for FieldElement {
+    fn drop(&mut self) { unsafe { CFRelease(self.0 as *const c_void); } }
+}
+impl PartialEq for FieldElement {
+    fn eq(&self, other: &Self) -> bool {
+        unsafe { CFEqual(self.0 as *const c_void, other.0 as *const c_void) != 0 }
+    }
+}
+impl Eq for FieldElement {}
+
+pub(crate) fn capture_field_identity(target: Spot) -> Option<super::FieldIdentity> {
+    static QUERYING: AtomicBool = AtomicBool::new(false);
+    if target.process == 0 || QUERYING.swap(true, Ordering::SeqCst) { return None; }
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let spawn = std::thread::Builder::new().name("field-identity".into()).spawn(move || {
+        struct Lease;
+        impl Drop for Lease { fn drop(&mut self) { QUERYING.store(false, Ordering::SeqCst); } }
+        let _lease = Lease;
+        let result = ax_field_identity(target);
+        let _ = send.send(result);
+    });
+    if spawn.is_err() { QUERYING.store(false, Ordering::SeqCst); return None; }
+    receive.recv_timeout(Duration::from_millis(350)).ok().flatten()
+}
+
+fn ax_field_identity(target: Spot) -> Option<super::FieldIdentity> {
+    unsafe {
+        let application = AXUIElementCreateApplication(i32::try_from(target.process).ok()?);
+        if application.is_null() { return None; }
+        let application = FieldElement(application as usize);
+        if AXUIElementSetMessagingTimeout(application.0 as *const c_void, 0.15) != 0 { return None; }
+        let focused_name = CFString::from_static_string("AXFocusedUIElement");
+        let mut focused = std::ptr::null();
+        if AXUIElementCopyAttributeValue(application.0 as *const c_void, focused_name.as_concrete_TypeRef(), &mut focused) != 0
+            || focused.is_null() { return None; }
+        let element = FieldElement(focused as usize);
+        if AXUIElementSetMessagingTimeout(focused, 0.15) != 0 { return None; }
+        let mut process = 0;
+        if AXUIElementGetPid(focused, &mut process) != 0 || process as u32 != target.process { return None; }
+        let attribute = |name: &'static str| -> Option<String> {
+            let name = CFString::from_static_string(name);
+            let mut value = std::ptr::null();
+            if AXUIElementCopyAttributeValue(focused, name.as_concrete_TypeRef(), &mut value) != 0 || value.is_null() { return None; }
+            Some(CFString::wrap_under_create_rule(value as CFStringRef).to_string())
+        };
+        let role = attribute("AXRole")?;
+        if !["AXTextField", "AXTextArea", "AXComboBox"].contains(&role.as_str()) { return None; }
+        let subrole = attribute("AXSubrole");
+        if subrole.as_deref() == Some("AXSecureTextField") || (role == "AXTextField" && subrole.is_none()) { return None; }
+        let value_name = CFString::from_static_string("AXValue");
+        let mut settable = 0;
+        if AXUIElementIsAttributeSettable(focused, value_name.as_concrete_TypeRef(), &mut settable) != 0 || settable == 0 { return None; }
+        Some(super::FieldIdentity::Ax { process: target.process, element: std::sync::Arc::new(element) })
+    }
+}
 impl LiveField {
     pub fn capture(_: Spot) -> Option<Self> { None }
     pub fn drafts(&self) -> bool { false }
@@ -122,9 +181,7 @@ pub fn write_confirmed_edit(
 }
 
 /// macOS has no text box that can be written to from outside; text always goes through the pasteboard.
-pub fn write_to_text_box(_spot: &Spot, _text: &str) -> bool {
-    false
-}
+pub fn write_to_text_box(_: &Spot, _: &str) -> Option<crate::deliver::ConfirmedWrite> { None }
 
 /// Hands the keyboard back to the program recording started from, and waits until it is in front.
 pub fn bring_forward(spot: &Spot) {
@@ -280,9 +337,17 @@ pub fn play_cue(start: bool) {
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
+    fn AXUIElementCreateApplication(process: i32) -> *const c_void;
+    fn AXUIElementGetPid(element: *const c_void, process: *mut i32) -> i32;
+    fn AXUIElementSetMessagingTimeout(element: *const c_void, seconds: f32) -> i32;
     fn AXUIElementCreateSystemWide() -> *const c_void;
     fn AXUIElementCopyAttributeValue(element: *const c_void, attribute: CFStringRef, value: *mut *const c_void) -> i32;
     fn AXUIElementIsAttributeSettable(element: *const c_void, attribute: CFStringRef, settable: *mut u8) -> i32;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFEqual(a: *const c_void, b: *const c_void) -> u8;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]

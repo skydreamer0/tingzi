@@ -238,7 +238,7 @@ impl Desk for TestTarget {
             |limits| self.verifies(limits),
         )
     }
-    fn write_directly(&mut self, text: &str) -> bool {
+    fn write_directly(&mut self, text: &str) -> Option<ConfirmedWrite> {
         panic!(
             "native B2 final must not retry through the legacy direct writer: {}",
             text.len()

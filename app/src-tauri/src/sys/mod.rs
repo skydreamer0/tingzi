@@ -5,6 +5,14 @@
 
 mod login_file;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FieldIdentity {
+    Native { spot: crate::deliver::Spot, thread: u32 },
+    Accessibility { process: u32, runtime: Vec<i32> },
+    #[cfg(target_os = "macos")]
+    Ax { process: u32, element: std::sync::Arc<mac::FieldElement> },
+}
+
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
