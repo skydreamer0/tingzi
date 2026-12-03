@@ -656,14 +656,23 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
-    StopRegisteredFloat(RegisteredFloat);
     DeletePersonalData := False;
     if not UninstallSilent then
       DeletePersonalData := MsgBox('要一併刪除你的個人資料嗎？' + #13#10#13#10 +
         '包括偏好設定、自訂詞、學習資料、辨識紀錄與已下載的語音模型（' + ExpandConstant('{localappdata}\Tingzi') + '）。' + #13#10#13#10 +
         '選「否」會保留這些資料，之後重新安裝可以接著用。', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
     if not DeletePersonalData then
-      KeepLocalWordLists;
+    begin
+      try
+        KeepLocalWordLists;
+      except
+        Log('Keep-data uninstall stopped before removal: ' + GetExceptionMessage);
+        if not UninstallSilent then
+          MsgBox('無法保留本機詞表或語音路徑設定；已停止移除。請先備份並核對安裝記錄。', mbError, MB_OK);
+        Abort;
+      end;
+    end;
+    StopRegisteredFloat(RegisteredFloat);
   end;
   if (CurUninstallStep = usPostUninstall) and DeletePersonalData then
   begin
