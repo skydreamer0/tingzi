@@ -116,7 +116,7 @@ function fill() {
   byId('check-updates').checked = prefs.CheckUpdates !== false;
   byId('learn-fixes').checked = prefs.LearnFixes;
   byId('use-phrases').disabled = !panel.has_word_list;
-  byId('float-visibility').value = prefs.FloatVisibility ?? 'brief';
+  byId('float-visibility').value = onMac() && prefs.FloatVisibility === 'follow' ? 'brief' : prefs.FloatVisibility ?? 'brief';
   byId('float-mode').value = prefs.FloatCaptions ? '1' : '0';
   showFloatPreview();
   byId('delivery').value = String(prefs.DeliveryMode ?? (prefs.AutoInsert ? 0 : 2));
@@ -191,7 +191,8 @@ function collect(engineFromPage) {
       Appearance: number('appearance'),
       SystemAccent: byId('accent').value === '1',
       DeliveryMode: number('delivery'),
-      FloatVisibility: byId('float-visibility').value,
+      FloatVisibility: onMac() && panel.prefs.FloatVisibility === 'follow' && byId('float-visibility').value === 'brief'
+        ? 'follow' : byId('float-visibility').value,
       FloatCaptions: number('float-mode') === 1,
     },
     zhuyin: { layout: number('key-layout'), staged: byId('segment').value === '1', candidate_size: number('candidate-size'), line_size: number('line-size') },

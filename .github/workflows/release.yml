@@ -35,7 +35,7 @@ jobs:
         shell: cmd
         run: windows\build.cmd
       - name: Package the release ZIP
-        run: python windows/package_release.py .build/package .build/release/Tingzi-windows-x64.zip --cargo-metadata .build/cargo-metadata.json
+        run: python windows/package_release.py .build/package .build/release/Tingzi-windows-x64.zip --cargo-metadata .build/cargo-metadata.json --channel release
       - name: Make sure Inno Setup is available
         run: |
           if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }

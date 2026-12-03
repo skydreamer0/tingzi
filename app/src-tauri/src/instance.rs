@@ -90,13 +90,13 @@ fn prepare_signal(request: &Request, dir: &Path) -> Option<&'static str> {
 }
 
 /// Listens for requests for the life of the app and hands each one to `handle`.
-pub fn listen(handle: impl Fn(Request) + Send + 'static) {
+pub fn listen(handle: impl Fn(Request) + Send + 'static) -> bool {
     let names = SIGNALS.iter().map(|(signal, _)| name(signal)).collect();
     crate::sys::listen(names, move |index| {
         if let Some((_, prototype)) = SIGNALS.get(index) {
             handle(receive(prototype, &crate::paths::data()));
         }
-    });
+    })
 }
 
 #[cfg(test)]

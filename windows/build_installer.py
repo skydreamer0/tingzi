@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,14 @@ def unpack(release, folder):
     for item in manifest['files']:
         if digest(folder / item['path']) != item['sha256']:
             raise SystemExit('Checksum mismatch: ' + item['path'])
+    source = manifest.get('source_sha', '')
+    channel = manifest.get('release_channel')
+    if not re.fullmatch(r'[a-f0-9]{40}', source) or channel not in ('candidate', 'release'):
+        raise SystemExit('Missing source SHA or release channel.')
+    voice = folder / 'TingziFloat' / 'TingziFloat.exe'
+    identity = f"1\n{source}\n{digest(voice)}\n{channel}\n".encode('ascii')
+    if (folder / 'voice-build.txt').read_bytes() != identity or source.encode('ascii') not in voice.read_bytes():
+        raise SystemExit('The installed voice identity does not match the packaged executable.')
     return manifest['version']
 
 def build(release, output, compiler):

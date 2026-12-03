@@ -8,7 +8,7 @@ if not errorlevel 1 (
   "%~dp0TingziVersion.exe" upgrade || exit /b
   rem Earlier versions did not declare these; without them Windows will not add the keyboard from Settings.
   "%~dp0TingziSetup64.exe" categories
-  call :voiceShortcuts || exit /b
+  call :voiceShortcuts "%~2" || exit /b
   call :keyboards
   exit /b 0
 )
@@ -36,12 +36,13 @@ rem the pre-install profile list. The upgrade below checks the persisted binding
   if errorlevel 11 if not errorlevel 12 exit /b 11
   goto failed
 )
-call :voiceShortcuts || exit /b
+call :voiceShortcuts "%~2" || exit /b
 call :keyboards
 echo Tingzi Zhuyin and voice input installed. Use Win+Space to select it.
 if /i not "%~1"=="/quiet" pause
 exit /b 0
 :voiceShortcuts
+if /i "%~1"=="/original-user-shortcuts" exit /b 0
 powershell.exe -NoProfile -NonInteractive -File "%~dp0VoiceShortcuts.ps1"
 exit /b
 :keyboards

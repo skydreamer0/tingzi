@@ -248,13 +248,16 @@ const verify = injected`
     check(node('build-sha').textContent.endsWith(panel.source_sha) && node('running-file').textContent.endsWith(panel.executable), 'show active process path and full source SHA');
     delete panel.prefs.FloatVisibility; fill();
     check(node('float-visibility').value === 'brief', 'old settings keep the transient Windows cue');
-    for (const mode of ['hidden','always','brief']) {
+    for (const mode of ['hidden','always','brief','follow']) {
       const caption = node('float-mode').value;
       change('float-visibility', mode); await flush();
       check(seed.prefs.FloatVisibility === mode && node('float-mode').value === caption, 'save visibility independently: ' + mode);
       panel = structuredClone(seed); fill();
       check(node('float-visibility').value === mode, 'visibility survives settings reopen: ' + mode);
     }
+    panel.platform = 'macos'; wordForSystem(); fill();
+    check(node('float-visibility').querySelector('[value=follow]').hidden, 'follow is not offered on macOS');
+    check(node('float-visibility').value === 'brief' && collect().prefs.FloatVisibility === 'follow', 'macOS uses brief but an unrelated edit preserves the Windows preference');
     output.textContent = 'PASS ' + passes;
   } catch (error) { output.textContent = 'FAIL ' + error.message; }
 })();

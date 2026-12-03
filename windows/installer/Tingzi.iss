@@ -71,9 +71,7 @@ Source: "..\tingzi.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadZip}"; DestName: "payload.zip"; Flags: dontcopy
 
 [Run]
-Filename: "{app}\v{#AppVersion}\TingziFloat\TingziFloat.exe"; Description: "開啟語音浮窗"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: IsFirstInstall
-; 升級時若語音浮窗原本開著（例如從設定的「關於」頁更新），安裝完成後開啟新版。
-Filename: "{app}\v{#AppVersion}\TingziFloat\TingziFloat.exe"; Flags: nowait runasoriginaluser; Check: FloatWasRunning
+Filename: "{app}\TingziLauncher.exe"; Parameters: "--show"; Description: "開啟語音浮窗"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: IsFirstInstall
 
 [UninstallRun]
 ; 先關掉語音浮窗，再用既有的移除腳本取消註冊並刪除捷徑。
@@ -86,6 +84,7 @@ var
   InstallProgressPage: TOutputMarqueeProgressWizardPage;
   DeletePersonalData: Boolean;
   FloatWasRunning_: Boolean;
+  VoiceStartupUnconfirmed: Boolean;
   UninstallRestartRequired: Boolean;
   UninstallHasUnscheduledFiles: Boolean;
   RegisteredUninstallVersion: String;
@@ -173,7 +172,7 @@ begin
     'readme.md|removetingzi.cmd|voiceshortcuts.ps1|tingzi.cin|phrases.txt|' +
     'mcbopomofo-license.txt|acknowledgements.md|tingzi.ico|tingzipad.exe|' +
     'tingzikeyboard.exe|tingzilearning.exe|tingziversion.exe|installtingzi.cmd|' +
-    'tingzi.svg|pairs.txt|pairs-notice.txt|third-party-notices.txt|') > 0;
+    'tingzi.svg|pairs.txt|pairs-notice.txt|third-party-notices.txt|tingzilauncher.exe|voice-build.txt|') > 0;
   if Result or (Length(LowerName) <> 12) then exit;
   Extension := Copy(LowerName, 9, 4);
   Result := (Copy(LowerName, 1, 5) = 'unins') and
@@ -321,11 +320,6 @@ end;
 function IsFirstInstall: Boolean;
 begin
   Result := not WasInstalled;
-end;
-
-function FloatWasRunning: Boolean;
-begin
-  Result := FloatWasRunning_;
 end;
 
 function WebView2Installed: Boolean;
@@ -504,30 +498,90 @@ begin
   Result := Parent + '\TingziFloat\TingziFloat.exe';
 end;
 
-function StopRegisteredFloat(const Image: String): Boolean;
+function LaunchPathAttributes(Name: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function KnownLegacyFloat(const Image: String): Boolean;
+var
+  Directory, Root, Version: String;
+begin
+  Root := ExpandConstant('{app}');
+  Directory := ExtractFileDir(ExtractFileDir(Image));
+  // A fixed launcher with no build record is corruption/a partial install,
+  // not proof of legacy. Never downgrade the ownership check in that case.
+  Result := False;
+  if FileExists(Root + '\TingziLauncher.exe') then exit;
+  if CompareText(Directory, Root) = 0 then
+  begin
+    Result := True;
+    exit;
+  end;
+  if CompareText(ExtractFileDir(Directory), Root) <> 0 then exit;
+  Version := Lowercase(ExtractFileName(Directory));
+  Result := Pos('|' + Version + '|',
+    '|v0.6.0|v0.6.1|v0.6.2|v0.6.3|v0.6.4|v0.6.5|v0.6.6|v0.7.0|v0.7.1|' +
+    'v0.7.2|v0.7.3|v0.7.4|v0.7.5|v0.7.6|v0.7.7|v0.8.0|v0.9.0|v0.10.0|v0.11.0|') > 0;
+end;
+
+function StopRegisteredFloat(const Image: String): Integer;
 var
   Code: Integer;
   Script: String;
 begin
-  Result := False;
-  if Image = '' then exit;
+  Result := 0;
+  if (Image = '') or not FileExists(Image) then exit;
+  Code := 75;
+  if (LaunchPathAttributes(ExpandConstant('{app}')) and $400 <> 0) or
+     (LaunchPathAttributes(ExtractFileDir(ExtractFileDir(Image))) and $400 <> 0) or
+     (LaunchPathAttributes(ExtractFileDir(Image)) and $400 <> 0) or
+     (LaunchPathAttributes(Image) and $400 <> 0) then
+  begin
+    Result := 75;
+    exit;
+  end;
+  if FileExists(ExtractFileDir(ExtractFileDir(Image)) + '\voice-build.txt') then
+  begin
+    // A manifest-bearing generation can prove its mode. Do not fall back
+    // to stopping the same path if it replied as a preview or never replied.
+    Result := 75;
+    if Exec(ExpandConstant('{app}\TingziLauncher.exe'), '--stop-installed', '',
+         SW_HIDE, ewWaitUntilTerminated, Code) and ((Code = 0) or (Code = 71)) then
+      Result := Code;
+    exit;
+  end;
+  // Legacy first migration has no read-only pipe or installer manifest.
+  if not KnownLegacyFloat(Image) then
+  begin
+    Result := 75;
+    exit;
+  end;
   Script := '$session = [Diagnostics.Process]::GetCurrentProcess().SessionId; $stopped = 0; ' +
-    'foreach ($p in [Diagnostics.Process]::GetProcessesByName(''TingziFloat'')) { try { ' +
-    '$held = $p.Handle; if (($p.SessionId -eq $session) -and ($p.MainModule.FileName -ieq ' +
-    PowerShellQuoted(Image) + ')) { $p.Kill(); if ($p.WaitForExit(3000)) { $stopped = 1 } } ' +
-    '} catch {} finally { $p.Dispose() } }; if ($stopped) { exit 71 } else { exit 0 }';
-  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-    '-NoProfile -NonInteractive -Command "' + Script + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 71);
+    'foreach ($p in [Diagnostics.Process]::GetProcessesByName(''TingziFloat'')) { ' +
+    'try { if ($p.SessionId -ne $session) { continue }; $held = $p.Handle; ' +
+    'if ($p.MainModule.FileName -ine ' + PowerShellQuoted(Image) + ') { continue }; ' +
+    'if (!$p.HasExited) { $p.Kill(); if (!$p.WaitForExit(3000)) { exit 75 }; $stopped = 1 } ' +
+    '} catch { if (!$p.HasExited) { exit 75 } } finally { $p.Dispose() } }; ' +
+    'if ($stopped) { exit 71 } else { exit 0 }';
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -Command "' + Script + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Code := 75;
+  Result := Code;
 end;
 
 // 完成程式檔複製與輸入法註冊後，才讓 Inno Setup 登記應用程式清單。
 function InstallPayload: String;
 var
-  Code: Integer;
-  Payload, Archive, Output, PriorFloat: String;
+  Code, StopCode, ResumeCode: Integer;
+  Payload, Archive, Output, PriorFloat, PriorDigest: String;
+  Manifest: TArrayOfString;
 begin
   Result := '';
   PriorFloat := RegisteredFloat;
+  if WasInstalled and (PriorFloat = '') then
+  begin
+    Result := '既有聽字的安裝路徑無法確認；未停止任何語音程式。';
+    exit;
+  end;
   ExtractTemporaryFile('payload.zip');
   Archive := ExpandConstant('{tmp}\payload.zip');
   Payload := ExpandConstant('{tmp}\payload');
@@ -543,8 +597,34 @@ begin
     Result := '無法解開安裝內容（代碼 ' + IntToStr(Code) + '）。請重新下載安裝程式。';
     exit;
   end;
+  if not LoadStringsFromFile(Payload + '\voice-build.txt', Manifest) or
+     (GetArrayLength(Manifest) <> 4) then
+  begin
+    Result := '安裝內容缺少語音版本資料。';
+    exit;
+  end;
+  if (Manifest[0] <> '1') or (Length(Manifest[1]) <> 40) or
+     ((Manifest[3] <> 'candidate') and (Manifest[3] <> 'release')) or
+     not FileExists(Payload + '\TingziLauncher.exe') or
+     not FileExists(Payload + '\TingziFloat\TingziFloat.exe') or
+     (CompareText(GetSHA256OfFile(Payload + '\TingziFloat\TingziFloat.exe'), Manifest[2]) <> 0) then
+  begin
+    Result := '無法核對新版語音程式的身份或校驗碼。';
+    exit;
+  end;
+  Log('Verified staged voice source ' + Manifest[1] + ' (' + Manifest[3] + ')');
+  PriorDigest := '';
+  if (PriorFloat <> '') and FileExists(PriorFloat) then PriorDigest := GetSHA256OfFile(PriorFloat);
+  // Never replace the file named by the running image before confirming exit.
+  StopCode := StopRegisteredFloat(PriorFloat);
+  if (StopCode <> 0) and (StopCode <> 71) then
+  begin
+    Result := '無法確認原安裝的語音程式已停止，沒有變更已安裝程式。';
+    exit;
+  end;
+  FloatWasRunning_ := StopCode = 71;
   ReportInstallStage('正在複製程式檔並註冊注音輸入法…');
-  if not Exec(ExpandConstant('{cmd}'), '/c ""' + Payload + '\InstallTingzi.cmd" /quiet > "' + Output + '" 2>&1"', Payload, SW_HIDE, ewWaitUntilTerminated, Code) then
+  if not Exec(ExpandConstant('{cmd}'), '/c ""' + Payload + '\InstallTingzi.cmd" /quiet /original-user-shortcuts > "' + Output + '" 2>&1"', Payload, SW_HIDE, ewWaitUntilTerminated, Code) then
   begin
     Result := '無法執行安裝腳本。';
     exit;
@@ -554,16 +634,18 @@ begin
   if Code <> 0 then
   begin
     Result := InstallFailure(Code);
+    if FloatWasRunning_ and (Code <> 11) and (PriorDigest <> '') and
+       (CompareText(RegisteredFloat, PriorFloat) = 0) and FileExists(PriorFloat) and
+       (CompareText(GetSHA256OfFile(PriorFloat), PriorDigest) = 0) then
+    begin
+      if ExecAsOriginalUser(PriorFloat, '', '', SW_HIDE, ewNoWait, ResumeCode) then
+        Log('Requested the verified previous voice program after rollback.')
+      else
+        Log('Could not relaunch the previous voice program: ' + IntToStr(ResumeCode));
+    end;
     exit;
   end;
   ReportInstallStage('正在完成安裝準備…');
-  // 新版的語音浮窗和舊版用同一個單一執行個體名稱，舊版還開著時新版開不起來，所以先關掉舊版。
-  // 無法確認映像檔或仍在執行時，不冒然關閉預覽版等同名程序。
-  if WasInstalled and StopRegisteredFloat(PriorFloat) then
-  begin
-    FloatWasRunning_ := True;
-    Log('Closed the running voice window; it will be opened again after setup.');
-  end;
 end;
 
 // 這裡回傳文字就會停止安裝並顯示原因，不會讓 Inno Setup 繼續登記。
@@ -640,16 +722,56 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
 begin
   if CurStep = ssPostInstall then
   begin
     ShowInstallProgress('正在將聽字加入你的鍵盤清單…');
     try
       AddToUserKeyboards;
+      if not ExecAsOriginalUser(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+          '-NoProfile -NonInteractive -File "' + ExpandConstant('{app}\VoiceShortcuts.ps1') + '"',
+          '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+        Log('Could not update the launcher shortcuts for the original user: ' + IntToStr(Code));
+      if FloatWasRunning_ then
+      begin
+        VoiceStartupUnconfirmed := True;
+        Code := 6;
+        try
+          if ExecAsOriginalUser(ExpandConstant('{app}\TingziLauncher.exe'), '--verify-setup-startup', '',
+               SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+            VoiceStartupUnconfirmed := False;
+        except
+          Log('Original-user verification could not be invoked: ' + GetExceptionMessage);
+        end;
+        if not VoiceStartupUnconfirmed then
+          Log('The launcher verified the installed running voice build under the original, unelevated user.')
+        else
+        begin
+          // A bounded timeout, an inaccessible identity or a child that exited
+          // is not proof that this generation could not already have executed.
+          // Do not attempt a destructive file swap on that evidence.
+          Log('Voice startup not accepted; launcher code ' + IntToStr(Code) +
+              '. Program files were committed; launch not confirmed and no automatic rollback was attempted.');
+          if not WizardSilent then
+            MsgBox('程式檔已更新，但未確認新版語音程式成功啟動，也未自動回退。請保留安裝記錄。', mbError, MB_OK);
+        end;
+      end;
     finally
       HideInstallProgress;
     end;
   end;
+end;
+
+
+// Inno invokes this after an otherwise successful setup, including silent runs.
+// Installation of files is not a passing upgrade when the original voice
+// process was expected to restart but the new process did not identify itself.
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := 0;
+  if VoiceStartupUnconfirmed then Result := 80;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -672,7 +794,8 @@ begin
         Abort;
       end;
     end;
-    StopRegisteredFloat(RegisteredFloat);
+    if StopRegisteredFloat(RegisteredFloat) = 75 then
+      Log('The registered voice program could not be verified as stopped.');
   end;
   if (CurUninstallStep = usPostUninstall) and DeletePersonalData then
   begin

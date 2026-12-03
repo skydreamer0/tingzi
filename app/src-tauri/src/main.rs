@@ -27,6 +27,8 @@ mod record_gesture;
 mod refine;
 mod replace;
 mod report;
+#[cfg(any(windows, test))]
+mod runtime_identity;
 mod secret;
 mod settings;
 mod streaming_asr;
@@ -1286,6 +1288,14 @@ fn edit(app: &AppHandle) {
     }
 }
 
+fn profile_idle(app: &AppHandle) -> bool {
+    let phase = *app.state::<Session>().state.lock().unwrap();
+    // Successful insertion can leave the last text available to the paste shortcut with
+    // phase "done". After its terminal pill has settled to Docked, that is still idle;
+    // do not reopen an uninserted editor or an error on a later App switch.
+    !busy(app) && (phase == "idle" || (phase == "done" && layout::current(app) == Layout::Docked))
+}
+
 fn profile_cue_allowed(state: &str, busy: bool, has_preview: bool, visible: bool) -> bool {
     state == "idle" && !busy && !has_preview && !visible
 }
@@ -1837,13 +1847,18 @@ fn main() {
             panel::welcome_first_run(app.handle());
             update::start(app.handle());
             let handle = app.handle().clone();
-            instance::listen(move |request| {
+            let ipc_ready = instance::listen(move |request| {
                 let app = handle.clone();
                 let _ = handle.run_on_main_thread(move || serve(&app, request));
             });
+            if !ipc_ready {
+                report::note("無法啟動聽字的本機訊號接收");
+            }
             if let Some(request) = asked {
                 serve(app.handle(), request);
             }
+            #[cfg(windows)]
+            if ipc_ready { runtime_identity::after_startup(); }
             // Reads the word list now so the first dictation does not wait for it.
             std::thread::spawn(|| {
                 recognise::reclaim_old_local_audio();

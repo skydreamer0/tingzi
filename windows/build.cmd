@@ -4,6 +4,11 @@ pushd "%~dp0.."
 set "PRODUCT=%CD%\.build"
 if not "%~1"=="" set "PRODUCT=%~f1"
 set "OUTPUT=%PRODUCT%\package"
+for /f %%s in ('git rev-parse --verify HEAD') do set "ACTUAL_SHA=%%s"
+if not defined ACTUAL_SHA exit /b 4
+if defined SOURCE_SHA if /i not "%SOURCE_SHA%"=="%ACTUAL_SHA%" exit /b 4
+git diff-index --quiet HEAD -- || exit /b 4
+set "SOURCE_SHA=%ACTUAL_SHA%"
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 for /f "usebackq tokens=*" %%v in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%v"
 if not defined VSROOT exit /b 2
@@ -35,6 +40,7 @@ if not "%BUILT%"=="0" exit /b 1
 if not exist "%OUTPUT%\TingziFloat" mkdir "%OUTPUT%\TingziFloat"
 copy /y "%PRODUCT%\app-target\release\Tingzi.exe" "%OUTPUT%\TingziFloat\TingziFloat.exe" >nul || exit /b 1
 copy /y "LICENSE" "%OUTPUT%\TingziFloat\LICENSE" >nul || exit /b 1
+> "%OUTPUT%\build-source-sha.txt" echo %SOURCE_SHA%
 cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc --manifest-path app\src-tauri\Cargo.toml > "%PRODUCT%\cargo-metadata.json" || exit /b 1
 popd
 exit /b 0
@@ -51,6 +57,7 @@ cl %FLAGS% windows\setup.cpp /Fo"%OBJ%\setup.obj" /Fe"%OUTPUT%\TingziSetup%2.exe
 if "%1"=="x64" cl %FLAGS% windows\keyboard.cpp /Fo"%OBJ%\keyboard.obj" /Fe"%OUTPUT%\TingziKeyboard.exe" /link /MANIFEST:EMBED ole32.lib uuid.lib || exit /b 1
 if "%1"=="x64" cl %FLAGS% windows\learning_cli.cpp /Fo"%OBJ%\learning.obj" /Fe"%OUTPUT%\TingziLearning.exe" /link /MANIFEST:EMBED winsqlite3.lib shell32.lib ole32.lib uuid.lib || exit /b 1
 if "%1"=="x64" call :runtime || exit /b 1
+if "%1"=="x64" cl %FLAGS% windows\voice_launcher.cpp /Fo"%OBJ%\voice_launcher.obj" /Fe"%OUTPUT%\TingziLauncher.exe" /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'" advapi32.lib bcrypt.lib shell32.lib user32.lib || exit /b 1
 if "%1"=="x64" cl %FLAGS% windows\upgrade.cpp /Fo"%OBJ%\upgrade.obj" /Fe"%OUTPUT%\TingziVersion.exe" /link /MANIFEST:EMBED /manifestinput:windows\compatibility.manifest advapi32.lib ole32.lib uuid.lib || exit /b 1
 exit /b 0
 

@@ -24,6 +24,8 @@ cl %FLAGS% windows\learning_test.cpp /Fo"%BUILD%\learning-test.obj" /Fe"%BUILD%\
 cl %FLAGS% windows\float_activation_test.cpp /Fo"%BUILD%\float-activation.obj" /Fe"%BUILD%\float-activation.exe" /link %LIBS% oleaut32.lib user32.lib gdi32.lib || exit /b 1
 "%BUILD%\float-activation.exe" || exit /b 1
 cl %FLAGS% windows\upgrade_files_test.cpp /Fo"%BUILD%\upgrade-files.obj" /Fe"%BUILD%\upgrade-files.exe" || exit /b 1
+cl %FLAGS% windows\voice_install_identity_test.cpp /Fo"%BUILD%\voice-identity.obj" /Fe"%BUILD%\voice-identity.exe" || exit /b 1
+"%BUILD%\voice-identity.exe" || exit /b 1
 "%BUILD%\upgrade-files.exe" "%BUILD%\upgrade-files-fixture" || exit /b 1
 cl %FLAGS% windows\bench\benchmark.cpp /Fo"%BUILD%\benchmark.obj" /Fe"%BUILD%\benchmark.exe" /link %LIBS% || exit /b 1
 "%BUILD%\engine-test.exe" "%DATA%" || exit /b 1

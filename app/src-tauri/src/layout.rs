@@ -9,7 +9,7 @@ use crate::settings::FloatVisibility;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -54,6 +54,10 @@ struct Saved {
 
 pub struct Place {
     visibility: FloatVisibility,
+    /// Set only by verified foreground ownership, never by the legacy ready/wake event.
+    profile_here: bool,
+    /// Explicit tray/editor access must remain usable, even when the capsule takes focus.
+    passive: bool,
     pub layout: Layout,
     saved: Saved,
     // Programmatic placement also raises Moved. It must not become a user drag.
@@ -115,11 +119,51 @@ pub fn start() -> Mutex<Place> {
     let mut saved: Saved = std::fs::read_to_string(file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     // Earlier versions could save the parked position of a minimised window.
     saved.dock_y = saved.dock_y.filter(|y| *y > -30000);
-    Mutex::new(Place { visibility: crate::Settings::load().float_visibility, layout: Layout::Docked, saved, positioned: None, unsaved: false, short: false, streaming_preview: false, above: false })
+    Mutex::new(Place { visibility: crate::Settings::load().float_visibility, profile_here: false, passive: false, layout: Layout::Docked, saved, positioned: None, unsaved: false, short: false, streaming_preview: false, above: false })
+}
+
+fn effective_visibility(value: FloatVisibility, platform: &str) -> FloatVisibility {
+    if value == FloatVisibility::Follow && platform != "windows" { FloatVisibility::Brief } else { value }
 }
 
 pub fn visibility(app: &AppHandle) -> FloatVisibility {
-    app.state::<Mutex<Place>>().lock().unwrap_or_else(|e| e.into_inner()).visibility
+    let value = app.state::<Mutex<Place>>().lock().unwrap_or_else(|e| e.into_inner()).visibility;
+    effective_visibility(value, crate::sys::PLATFORM)
+}
+
+fn permits_automatic(mode: FloatVisibility, profile_here: bool) -> bool {
+    match mode {
+        FloatVisibility::Hidden => false,
+        FloatVisibility::Follow => profile_here,
+        FloatVisibility::Always | FloatVisibility::Brief => true,
+    }
+}
+
+fn automatic_voice(app: &AppHandle) -> bool {
+    visibility(app) != FloatVisibility::Hidden
+}
+
+/// Present only from a foreground-verified observation. Transport owners must filter stale loss
+/// events before calling this, and invalidate the observation when the foreground owner changes.
+pub fn refresh_profile_presence(app: &AppHandle) {
+    let here = visibility(app) == FloatVisibility::Follow && crate::sys::tingzi_profile_at_focus();
+    set_profile_presence(app, here, crate::profile_idle(app));
+}
+
+fn set_profile_presence(app: &AppHandle, here: bool, idle: bool) {
+    let (changed, passive) = {
+        let state = app.state::<Mutex<Place>>();
+        let mut place = state.lock().unwrap_or_else(|e| e.into_inner());
+        (std::mem::replace(&mut place.profile_here, here) != here, place.passive)
+    };
+    if !changed || visibility(app) != FloatVisibility::Follow { return; }
+    if !here {
+        // The preference governs the idle presence; active voice, errors and
+        // explicit recovery are not affected by a TSF lifecycle notification.
+        if passive && current(app) == Layout::Docked { hide(app); }
+    } else if idle && !app.get_webview_window("capsule").and_then(|w| w.is_visible().ok()).unwrap_or(true) {
+        rest(app);
+    }
 }
 
 pub fn set_visibility(app: &AppHandle, value: FloatVisibility) {
@@ -140,18 +184,27 @@ pub fn side(app: &AppHandle) -> Side {
 /// Gives the window a shape the user explicitly requested, invalidating an old auto-hide.
 pub fn arrange(app: &AppHandle, layout: Layout) {
     ROUND.fetch_add(1, Ordering::SeqCst);
+    app.state::<Mutex<Place>>().lock().unwrap_or_else(|e| e.into_inner()).passive = false;
     place(app, layout);
 }
 
 /// Gives the window a shape for what is happening, without changing where it returns to.
 pub fn reshape(app: &AppHandle, layout: Layout) {
-    if visibility(app) == FloatVisibility::Hidden {
-        // Keep the pending editor/work shape for a later preference change, without revealing it.
-        app.state::<Mutex<Place>>().lock().unwrap_or_else(|e| e.into_inner()).layout = layout;
-        hide(app);
-    } else {
-        place(app, layout);
-    }
+    // A shrink from a previous observation must not make a lost profile visible again.
+    let show = {
+        let state = app.state::<Mutex<Place>>();
+        let mut place = state.lock().unwrap_or_else(|e| e.into_inner());
+        place.passive = true;
+        let mode = effective_visibility(place.visibility, crate::sys::PLATFORM);
+        let show = if layout == Layout::Docked {
+            permits_automatic(mode, place.profile_here && (mode != FloatVisibility::Follow || crate::sys::tingzi_profile_at_focus()))
+        } else {
+            mode != FloatVisibility::Hidden
+        };
+        if !show { place.layout = layout; }
+        show
+    };
+    if show { place(app, layout); } else { hide(app); }
 }
 
 /// Shortens the pill while a dictation is recorded or recognised, and lengthens it again for the result.
@@ -163,7 +216,7 @@ pub fn shorten(app: &AppHandle, short: bool) {
     SHRINK.fetch_add(1, Ordering::SeqCst);
     // A terminal or cancellation chooses its own layout (or hides) immediately.
     // Do not flash a full-width bar on the way to that destination.
-    if short && visibility(app) != FloatVisibility::Hidden && matches!(layout, Layout::Bar | Layout::Editor) {
+    if short && automatic_voice(app) && matches!(layout, Layout::Bar | Layout::Editor) {
         shrink_for_work(app, layout);
     }
 }
@@ -234,16 +287,18 @@ pub fn hide(app: &AppHandle) {
 
 /// Settle after cancellation, explicit dismissal or successful insertion.
 pub fn rest(app: &AppHandle) {
-    if visibility(app) == FloatVisibility::Always {
-        arrange(app, Layout::Docked);
-    } else {
-        hide(app);
+    match visibility(app) {
+        FloatVisibility::Always | FloatVisibility::Follow => {
+            ROUND.fetch_add(1, Ordering::SeqCst);
+            reshape(app, Layout::Docked);
+        }
+        FloatVisibility::Hidden | FloatVisibility::Brief => hide(app),
     }
 }
 
 pub fn profile_ready(app: &AppHandle) {
     match visibility(app) {
-        FloatVisibility::Hidden => {}
+        FloatVisibility::Hidden | FloatVisibility::Follow => {}
         FloatVisibility::Always => rest(app),
         FloatVisibility::Brief => {
             reshape(app, Layout::Compact);
@@ -253,7 +308,7 @@ pub fn profile_ready(app: &AppHandle) {
 }
 
 pub fn hide_after_insert(app: &AppHandle) {
-    if visibility(app) == FloatVisibility::Hidden { return; }
+    if !automatic_voice(app) { return; }
     let round = ROUND.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
     std::thread::spawn(move || {
@@ -433,15 +488,27 @@ pub fn parked(to: PhysicalPosition<i32>) -> bool {
 /// Writes the position to disk a little after the window stops moving,
 /// and keeps the window above other windows if another program has pushed it down.
 pub fn keep(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(2));
-        if let Some(window) = app.get_webview_window("capsule").filter(|w| w.is_visible().unwrap_or(false)) {
-            crate::sys::keep_on_top(&window);
-        }
-        let pending = app.state::<Mutex<Place>>().lock().ok().and_then(|mut place| std::mem::take(&mut place.unsaved).then_some(place.saved));
-        if let Some(saved) = pending {
-            let _ = std::fs::create_dir_all(crate::paths::data());
-            let _ = serde_json::to_string(&saved).map(|text| std::fs::write(file(), text));
+    std::thread::spawn(move || {
+        let mut maintenance = Instant::now();
+        loop {
+            let following = visibility(&app) == FloatVisibility::Follow;
+            std::thread::sleep(if following { Duration::from_millis(125) } else { Duration::from_secs(2) });
+            let here = visibility(&app) == FloatVisibility::Follow && crate::sys::tingzi_profile_at_focus();
+            let displayed = app.state::<Mutex<Place>>().lock().map(|place| place.profile_here).unwrap_or(false);
+            if here != displayed {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || refresh_profile_presence(&handle));
+            }
+            if maintenance.elapsed() < Duration::from_secs(2) { continue; }
+            maintenance = Instant::now();
+            if let Some(window) = app.get_webview_window("capsule").filter(|w| w.is_visible().unwrap_or(false)) {
+                crate::sys::keep_on_top(&window);
+            }
+            let pending = app.state::<Mutex<Place>>().lock().ok().and_then(|mut place| std::mem::take(&mut place.unsaved).then_some(place.saved));
+            if let Some(saved) = pending {
+                let _ = std::fs::create_dir_all(crate::paths::data());
+                let _ = serde_json::to_string(&saved).map(|text| std::fs::write(file(), text));
+            }
         }
     });
 }
@@ -451,6 +518,18 @@ mod tests {
     use super::*;
 
     const SCREEN: Area = Area { left: 0, top: 0, right: 1920, bottom: 1040 };
+
+    #[test]
+    fn distinguish_legacy_brief_quiet_global_and_verified_ime() {
+        for here in [false, true] {
+            assert!(permits_automatic(FloatVisibility::Brief, here));
+            assert!(permits_automatic(FloatVisibility::Always, here));
+            assert!(!permits_automatic(FloatVisibility::Hidden, here));
+            assert_eq!(permits_automatic(FloatVisibility::Follow, here), here);
+        }
+        assert_eq!(effective_visibility(FloatVisibility::Follow, "macos"), FloatVisibility::Brief);
+        assert_eq!(effective_visibility(FloatVisibility::Follow, "windows"), FloatVisibility::Follow);
+    }
 
     #[test]
     fn the_fold_takes_as_long_as_the_page_plays_it() {
@@ -500,7 +579,7 @@ mod tests {
     #[test]
     fn programmatic_position_does_not_become_a_drag_even_after_a_stale_move() {
         for (scale, size) in [(1.0, (184, 44)), (1.5, (276, 66))] {
-            let mut place = Place { visibility: FloatVisibility::Brief, layout: Layout::Compact, saved: Saved::default(), positioned: None, unsaved: false, short: true, streaming_preview: false, above: false };
+            let mut place = Place { visibility: FloatVisibility::Brief, profile_here: false, passive: false, layout: Layout::Compact, saved: Saved::default(), positioned: None, unsaved: false, short: true, streaming_preview: false, above: false };
             let (center, _) = corner(place.layout, size, SCREEN, scale, &place.saved);
             place.positioned = Some(center);
             assert!(!place.may_snap(center)); // native echo of set_position

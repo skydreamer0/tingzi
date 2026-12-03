@@ -61,9 +61,12 @@ int run(){
     if(!files.begin())return 5;
     int status=0;
     try {
-        const wchar_t* names[]={L"README.md",L"THIRD-PARTY-NOTICES.txt",L"pairs.txt",L"pairs-NOTICE.txt",L"TingziFloat\\LICENSE",a,b,L"TingziKeyboard.exe",L"TingziLearning.exe",L"TingziSetup64.exe",L"TingziSetup32.exe",L"TingziFloat\\TingziFloat.exe",
+        const wchar_t* names[]={L"README.md",L"THIRD-PARTY-NOTICES.txt",L"voice-build.txt",L"pairs.txt",L"pairs-NOTICE.txt",L"TingziFloat\\LICENSE",a,b,L"TingziKeyboard.exe",L"TingziLearning.exe",L"TingziSetup64.exe",L"TingziSetup32.exe",L"TingziFloat\\TingziFloat.exe",
             L"TingziFloat\\msvcp140.dll",L"TingziFloat\\vcruntime140.dll",L"TingziFloat\\vcruntime140_1.dll",L"TingziFloat\\vcomp140.dll"};
         for(const auto* name:names)if(!files.stage(source/name,dest/name)){status=6;break;}
+        for(const auto* name:{L"TingziLauncher.exe",L"VoiceShortcuts.ps1"}) {
+            if(!status && !files.stage(source/name,root/name))status=6;
+        }
         const fs::path active=fs::path(x64.old).parent_path();
         const fs::path previous=active;
         const wchar_t* local[]={L"Tingzi.cin",L"phrases.txt",L"TingziFloat\\voice-root.txt",L"McBopomofo-LICENSE.txt"};

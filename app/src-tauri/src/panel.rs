@@ -267,6 +267,7 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
     if before.float_visibility != prefs.float_visibility {
         use crate::settings::FloatVisibility;
         crate::layout::set_visibility(&app, prefs.float_visibility);
+        crate::layout::refresh_profile_presence(&app);
         if prefs.float_visibility == FloatVisibility::Hidden {
             crate::layout::hide(&app);
         } else {

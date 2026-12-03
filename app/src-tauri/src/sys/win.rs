@@ -172,6 +172,10 @@ fn text_box(spot: &Spot) -> Option<HWND> {
 mod b2_edit;
 pub use b2_edit::{write_confirmed_edit, LiveField};
 
+#[path = "win/profile_presence.rs"]
+mod profile_presence;
+pub use profile_presence::tingzi_profile_at_focus;
+
 /// Writes straight into a standard text box, without the clipboard. False when the field is not one.
 pub fn write_to_text_box(spot: &Spot, text: &str) -> bool {
     let Some(control) = text_box(spot) else { return false };
@@ -945,19 +949,19 @@ pub fn signal(name: &str) -> bool {
 }
 
 /// Listens for the named signals for the life of the app, and calls `raised` with a signal's place in `names`.
-pub fn listen(names: Vec<String>, raised: impl Fn(usize) + Send + 'static) {
+pub fn listen(names: Vec<String>, raised: impl Fn(usize) + Send + 'static) -> bool {
     let mut owners = Vec::with_capacity(names.len());
     for name in &names {
         let name = local(name);
         // SAFETY: the name is null-terminated. Each successful create hands us
         // one owned reference, even if the named event already existed.
         let event = unsafe {
-            let Ok(raw) = CreateEventW(None, false, false, PCWSTR(name.as_ptr())) else { return };
+            let Ok(raw) = CreateEventW(None, false, false, PCWSTR(name.as_ptr())) else { return false };
             OwnedHandle::from_raw_handle(raw.0)
         };
         owners.push(event);
     }
-    std::thread::spawn(move || {
+    std::thread::Builder::new().spawn(move || {
         let events: Vec<HANDLE> = owners.iter().map(|event| HANDLE(event.as_raw_handle())).collect();
         loop {
             // SAFETY: owners is held by this thread until it exits, including wait failures.
@@ -968,7 +972,7 @@ pub fn listen(names: Vec<String>, raised: impl Fn(usize) + Send + 'static) {
             }
             raised(index);
         }
-    });
+    }).is_ok()
 }
 
 // ---- The service key
@@ -1124,7 +1128,9 @@ pub fn login_state() -> std::io::Result<bool> {
             let exe = std::env::current_exe()?;
             let value = value.trim();
             let target = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(value);
-            if std::path::Path::new(target) == exe { Ok(true) } else {
+            if Path::new(target) == exe || installed_launcher().is_some_and(|path| Path::new(target) == path) {
+                Ok(true)
+            } else {
                 Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "login entry target differs"))
             }
         }
@@ -1153,6 +1159,18 @@ pub fn is_registered_float() -> bool {
     matches!((std::env::current_exe(), dll), (Ok(image), Ok(dll)) if matches_registered_float(&image, Path::new(&dll)))
 }
 
+/// Login commands always target the fixed product launcher. The x64 registration
+/// is authoritative, but a non-installed build must never change this command.
+fn installed_launcher() -> Option<PathBuf> {
+    if !is_registered_float() { return None; }
+    let image = std::env::current_exe().ok()?;
+    let root = PathBuf::from(std::env::var_os("ProgramFiles")?).join("Tingzi");
+    let cohort = image.parent()?.parent()?;
+    if cohort != root && cohort.parent()? != root { return None; }
+    let launcher = root.join("TingziLauncher.exe");
+    launcher.is_file().then_some(launcher)
+}
+
 pub fn starts_at_login() -> bool {
     // Keep the upgrade behavior: an older application's entry still counts as present.
     RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY).and_then(|run| run.get_value::<String, _>("Tingzi")).is_ok()
@@ -1161,7 +1179,8 @@ pub fn starts_at_login() -> bool {
 pub fn set_login_start(enabled: bool) -> std::io::Result<()> {
     let (run, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY)?;
     if enabled {
-        let program = std::env::current_exe()?;
+        let program = installed_launcher()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "installed launcher not found"))?;
         run.set_value("Tingzi", &format!("\"{}\"", program.display()))
     } else {
         run.delete_value("Tingzi").or_else(|error| if error.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(error) })

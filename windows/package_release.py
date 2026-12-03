@@ -7,7 +7,7 @@ import re
 import zipfile
 
 VERSION = '0.11.0'
-ROOT_FILES = ['TingziTextService32.dll', 'TingziTextService64.dll', 'TingziSetup32.exe', 'TingziSetup64.exe', 'TingziKeyboard.exe', 'TingziLearning.exe', 'TingziVersion.exe', 'InstallTingzi.cmd', 'RemoveTingzi.cmd', 'VoiceShortcuts.ps1', 'README.md', 'tingzi.svg', 'Tingzi.cin', 'phrases.txt', 'pairs.txt', 'pairs-NOTICE.txt', 'McBopomofo-LICENSE.txt']
+ROOT_FILES = ['TingziTextService32.dll', 'TingziTextService64.dll', 'TingziSetup32.exe', 'TingziSetup64.exe', 'TingziKeyboard.exe', 'TingziLearning.exe', 'TingziVersion.exe', 'TingziLauncher.exe', 'InstallTingzi.cmd', 'RemoveTingzi.cmd', 'VoiceShortcuts.ps1', 'README.md', 'tingzi.svg', 'Tingzi.cin', 'phrases.txt', 'pairs.txt', 'pairs-NOTICE.txt', 'McBopomofo-LICENSE.txt']
 # The Visual C++ runtime, unmodified from Visual Studio's redistributable folder, for whisper.cpp's Windows program.
 VC_RUNTIME = ['msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll']
 FLOAT_FILES = ['TingziFloat.exe', 'LICENSE'] + VC_RUNTIME
@@ -56,7 +56,7 @@ def dependency_notices(metadata, entries):
         dependencies.append(dict(name=item['name'], version=item['version'], license=expression, source=item.get('repository') or '', notices=included))
     return dependencies
 
-def package(source, destination, metadata_path):
+def package(source, destination, metadata_path, channel="candidate"):
     source = source.resolve()
     if destination.exists():
         raise ValueError('Destination already exists; choose a new ZIP name.')
@@ -66,6 +66,13 @@ def package(source, destination, metadata_path):
         if not path.is_file() or path.is_symlink():
             raise ValueError('Missing regular required file: ' + name)
         entries[name] = path.read_bytes()
+    sha = (source / "build-source-sha.txt").read_text(encoding="ascii").strip()
+    if not re.fullmatch("[a-f0-9]{40}", sha):
+        raise ValueError("Build checkout needs a full lowercase source SHA")
+    executable = entries["TingziFloat/TingziFloat.exe"]
+    if sha.encode("ascii") not in executable:
+        raise ValueError("The voice executable does not contain this checkout SHA")
+    entries["voice-build.txt"] = f"1\n{sha}\n{digest(executable)}\n{channel}\n".encode("ascii")
     metadata = json.loads(metadata_path.read_text(encoding='utf-8-sig'))
     dependencies = dependency_notices(metadata, entries)
     combined = ['Third-party notices for Tingzi ' + VERSION + '\n', '\n===== TingziFloat/LICENSE =====\n', entries['TingziFloat/LICENSE'].decode('utf-8-sig')]
@@ -90,7 +97,7 @@ def package(source, destination, metadata_path):
             if re.search(r'[A-Za-z]:[\\/](?:Users|Documents)[\\/]', text, re.I):
                 raise ValueError('Machine-local data detected: ' + name)
     (source / 'THIRD-PARTY-NOTICES.txt').write_bytes(entries['THIRD-PARTY-NOTICES.txt'])
-    manifest = dict(product='聽字・注音與語音輸入法', version=VERSION, runtime='Microsoft Edge WebView2 Runtime', files=[dict(path=name, size=len(data), sha256=digest(data)) for name, data in sorted(entries.items())])
+    manifest = dict(product='聽字・注音與語音輸入法', version=VERSION, source_sha=sha, release_channel=channel, runtime='Microsoft Edge WebView2 Runtime', files=[dict(path=name, size=len(data), sha256=digest(data)) for name, data in sorted(entries.items())])
     entries['release-manifest.json'] = json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8')
     destination.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -112,5 +119,6 @@ if __name__ == '__main__':
     parser.add_argument('source', type=Path)
     parser.add_argument('destination', type=Path)
     parser.add_argument('--cargo-metadata', required=True, type=Path)
+    parser.add_argument('--channel', choices=['candidate', 'release'], default='candidate')
     args = parser.parse_args()
-    package(args.source, args.destination, args.cargo_metadata)
+    package(args.source, args.destination, args.cargo_metadata, args.channel)

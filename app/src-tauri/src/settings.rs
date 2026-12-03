@@ -140,6 +140,7 @@ fn lenient_hotkey<'de, D: Deserializer<'de>>(source: D) -> Result<Option<Hotkey>
 pub enum FloatVisibility {
     Hidden,
     Always,
+    Follow,
     #[default]
     #[serde(other)]
     Brief,
@@ -528,7 +529,7 @@ mod tests {
         std::fs::write(&file, r#"{"FloatCaptions":true}"#).unwrap();
         let stale = Settings::read_for_edit(&file).unwrap().1;
         assert_eq!(stale.float_visibility, FloatVisibility::Brief);
-        for mode in [FloatVisibility::Hidden, FloatVisibility::Always, FloatVisibility::Brief] {
+        for mode in [FloatVisibility::Hidden, FloatVisibility::Always, FloatVisibility::Brief, FloatVisibility::Follow] {
             assert!(Settings { float_visibility: mode, ..stale.clone() }.store_file_at(&file, true).unwrap());
             assert!(stale.store_file_at(&file, false).unwrap());
             let prefs = Settings::read_for_edit(&file).unwrap().1;

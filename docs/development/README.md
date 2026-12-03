@@ -37,7 +37,11 @@
 
 1. 開始捷徑／系統匣「開啟設定… → 關於 → 執行版本詳情」對完整 SHA 與執行檔。以 `Get-Process TingziFloat,Tingzi -ErrorAction SilentlyContinue | Select-Object Id,SessionId,Path` 核對同一工作階段的 PID 和路徑，對照 64 位元 TSF 註冊 DLL 所在目錄下的 `TingziFloat\TingziFloat.exe`、登入項目與測試包雜湊。未提供來源時不以版號取代 SHA。
 2. 同名預覽與安裝版並存時，記錄啟動前後的 PID、路徑、Run 項目；檢查是否由舊程序接管，或預覽啟動時改寫登入項目。遇到身分不明先記錄，不要強制終止或刪除。不要把已安裝視為安裝版已在運行。
-3. 測試「完全隱藏 → 切換時短暫提示 → 常駐顯示」。各做一次冷切（程序尚未啟動）與熱切 Windows＋空白鍵，切走、切回。完全隱藏時錄音、取消、錯誤、定稿不得自動顯窗；可手動取回預覽。預設在可提示的非敏感文字欄位顯示約一秒；立即開始錄音時舊計時不得藏掉新錄音。常駐時取消／完成後回到小圖示。每種模式關閉重開設定、從快捷鍵連講兩輪、驗原欄位不失焦、不自動錄音、不重複插字。切入密碼／敏感欄位不得產生切換提示。
+3. 測試「完全隱藏 → 切換時短暫提示 → 全域顯示 → 跟隨聽字輸入法」。各做一次冷切（程序尚未啟動）與熱切 Windows＋空白鍵，切走、切回。完全隱藏時錄音、取消、錯誤、定稿不得自動顯窗；可手動取回預覽。預設在可提示的非敏感文字欄位顯示約一秒；立即開始錄音時舊計時不得藏掉新錄音。常駐時取消／完成後回到小圖示。每種模式關閉重開設定、從快捷鍵連講兩輪、驗原欄位不失焦、不自動錄音、不重複插字。跟隨模式切入密碼／敏感欄位不得顯示待命圖示。既有短暫提示仍沿用原相容訊號，不能拿來證明欄位狀態。
+
+4. 跟隨模式先在記事本普通欄位確認待命圖示，再切到另一套 IME、另一個 App、同一 App 的第二個視窗或不同欄位。驗真正的離開／切回及快速 A→B→A，不應讓晚到的 A 事件替 B 顯示；錄音快捷鍵仍可用，切換不取消錄音或改寫注音組字，手動預覽保留。再驗 Chrome 普通輸入、跨 iframe／密碼欄、VS Code 與舊快取 TSF DLL：文檔窗口、擁有者或 TSF 輸入範圍無法確定時隱藏待命浮窗，不用單一前景 PID 或語系推測。這些應用程式的 TSF 回呼順序以及同 HWND 欄位變化尚需實機驗證；舊 DLL 不提供跟隨證據。
+
+「跟隨」以 Windows 的 [TSF 選用通知](https://learn.microsoft.com/windows/win32/api/msctf/nf-msctf-itfinputprocessorprofileactivationsink-onactivated)、[文字服務焦點](https://learn.microsoft.com/windows/win32/api/msctf/nf-msctf-itfkeyeventsink-onsetfocus) 及 [文件視圖 HWND](https://learn.microsoft.com/windows/win32/api/msctf/nf-msctf-itfcontextview-getwnd) 匯合確認。只讀取欄位的範圍類型，不交換文字、帳號或錄音。輸入環境無證據時，仍可選原有的短暫提示或全域顯示。
 
 ## 建置與檢查浮窗
 

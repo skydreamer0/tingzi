@@ -673,9 +673,9 @@ pub fn signal(name: &str) -> bool {
 }
 
 /// Listens for the named signals for the life of the app, and calls `raised` with a signal's place in `names`.
-pub fn listen(names: Vec<String>, raised: impl Fn(usize) + Send + 'static) {
-    let Some(owner) = LISTENER.lock().ok().and_then(|mut kept| kept.take()) else { return };
-    std::thread::spawn(move || {
+pub fn listen(names: Vec<String>, raised: impl Fn(usize) + Send + 'static) -> bool {
+    let Some(owner) = LISTENER.lock().ok().and_then(|mut kept| kept.take()) else { return false };
+    std::thread::Builder::new().spawn(move || {
         let owner = owner; // keep the file lock for the whole listener lifetime
         for arrived in owner.listener.incoming() {
             let Ok(mut arrived) = arrived else { continue };
@@ -683,7 +683,7 @@ pub fn listen(names: Vec<String>, raised: impl Fn(usize) + Send + 'static) {
                 raised(index);
             }
         }
-    });
+    }).is_ok()
 }
 
 // ---- The service key
@@ -813,6 +813,9 @@ pub fn login_state() -> std::io::Result<bool> {
 
 /// Only Windows migrates the Run entry for a registered TSF package.
 pub fn is_registered_float() -> bool { false }
+
+/// macOS has no Tingzi TSF profile.
+pub fn tingzi_profile_at_focus() -> bool { false }
 
 pub fn starts_at_login() -> bool { agent_file().is_file() }
 

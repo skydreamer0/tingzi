@@ -46,6 +46,16 @@ jobs:
           ('Actual checkout: `' + $actual + '`') | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
       - name: Test
         run: cargo test --locked --manifest-path app/src-tauri/Cargo.toml
+      - name: Verify launcher runtime identity on a native pipe
+        shell: pwsh
+        run: |
+          if ($env:SOURCE_SHA -cnotmatch '^[a-f0-9]{40}$') { throw 'Missing exact source SHA.' }
+          Remove-Item Env:TINGZI_RECORD_KEY -ErrorAction SilentlyContinue
+          $probe = Join-Path $env:RUNNER_TEMP "tingzi-runtime-identity.exe"
+          rustc --edition=2021 app/src-tauri/qa/runtime_identity_windows.rs -o $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test isolated B2 loopback recording (no cloud or microphone)
         run: cargo test --locked --all-targets --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml
       - name: Test the Zhuyin engine and word choice
