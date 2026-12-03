@@ -323,7 +323,12 @@ fn text_pending(app: &AppHandle) -> bool {
     !app.state::<Session>().preview.lock().unwrap().is_empty()
 }
 
-fn show_inserted(app: &AppHandle, text: String) {
+/// Present a terminal after the engine has released its own round resources.
+fn show_voice_terminal(app: &AppHandle, state: &'static str, message: String, text: String, expand: bool, inserted: bool) {
+    if !inserted {
+        show(app, state, message, text, expand);
+        return;
+    }
     announce(app, "done", "已輸入", text);
     layout::shorten(app, false);
     layout::reshape(app, Layout::Compact);
@@ -332,13 +337,6 @@ fn show_inserted(app: &AppHandle, text: String) {
 
 fn idle(app: &AppHandle, message: &str) {
     show(app, "idle", message, "", false);
-}
-
-/// Traditional first, so the user's own words and replacement rules can be matched, then the script the user chose.
-/// A dictation runs the same two halves with refinement between them; see `refined`.
-#[cfg(test)]
-fn polish(heard: &str, prefs: &Settings) -> String {
-    correct(&clean(heard, prefs), prefs)
 }
 
 /// The steps before refinement: Traditional characters, then tidied speech.
@@ -354,6 +352,13 @@ fn correct(text: &str, prefs: &Settings) -> String {
     let corrected = if prefs.learn_fixes { learn::apply(&corrected) } else { corrected };
     let replaced = if prefs.use_replacements { replace::apply(&corrected) } else { corrected };
     deliver::convert_script(&replaced, prefs.simplified)
+}
+
+/// Complete ordinary or confirmed live dictation with the captured app's rules.
+/// Call after cleaning, or after the batch engine's optional refinement. Live drafts and
+/// recovery text do not go through this step.
+fn finish_voice_text(text: &str, prefs: &Settings, rule: Option<&apps::AppRule>) -> String {
+    apps::finish(&correct(text, prefs), rule)
 }
 
 /// Tidies cleaned speech into written text with the user's service, when this dictation is refined. `chosen` says
@@ -588,17 +593,16 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
         let (mut refinement, mut before) = (None, None);
         // Text typed sentence by sentence is finished already, each sentence by itself, and is never refined.
         let text = if live.is_some() { heard } else { heard.map(|heard| {
-            let finish = |text: &str| apps::finish(&correct(text, &prefs), rule.as_ref());
             let cleaned = clean(&heard, &prefs);
             let (text, status) = refined(&app, run, cleaned.clone(), &prefs, main.refine);
             if matches!(status, Some(refine::Status::Refined(_))) {
-                before = Some(finish(&cleaned));
+                before = Some(finish_voice_text(&cleaned, &prefs, rule.as_ref()));
             }
             if let Some(status) = &status {
                 report::note(format!("潤稿結果{}", status.suffix()));
             }
             refinement = status;
-            finish(&text)
+            finish_voice_text(&text, &prefs, rule.as_ref())
         }) };
         // A request cannot be stopped once sent, so a cancel while refining is honoured when it returns.
         if cancelled() {
@@ -674,11 +678,8 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                 deliver::end();
             }
             session.working.store(false, Ordering::SeqCst);
-            if inserted {
-                show_inserted(app, text);
-            } else {
-                show(app, state, microphone_result(message, failed), text, expand);
-            }
+            let message = if inserted { message } else { microphone_result(message, failed) };
+            show_voice_terminal(app, state, message, text, expand, inserted);
         });
     });
 }
@@ -1668,8 +1669,9 @@ mod tests {
 
     #[test]
     fn recognised_text_follows_the_script_choice() {
-        let traditional = Settings { use_phrases: false, use_replacements: false, ..Settings::default() };
-        assert_eq!(polish(" 语音输入 \n", &traditional), "語音輸入");
-        assert_eq!(polish("語音輸入", &Settings { simplified: true, ..traditional }), "语音输入");
+        let traditional = Settings { use_phrases: false, learn_fixes: false, use_replacements: false, ..Settings::default() };
+        assert_eq!(finish_voice_text(&clean(" 语音输入 \n", &traditional), &traditional, None), "語音輸入");
+        let simplified = Settings { simplified: true, ..traditional };
+        assert_eq!(finish_voice_text(&clean("語音輸入", &simplified), &simplified, None), "语音输入");
     }
 }

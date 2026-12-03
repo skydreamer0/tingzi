@@ -119,8 +119,8 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
                     let mut history_final = None;
                     let terminal = match result {
                         Some((spot, mut confirmed)) => {
-                            let raw = std::mem::take(&mut confirmed.text);
-                            confirmed.text = format_final(&raw, &here, rule.as_ref());
+                            let cleaned = crate::clean(&confirmed.text, &here);
+                            confirmed.text = crate::finish_voice_text(&cleaned, &here, rule.as_ref());
                             history_final = history.take().map(|permit| (permit, confirmed.text.clone()));
                             if here.mode() == deliver::Mode::Insert {
                                 field.finish(confirmed.text, &valid, &control)
@@ -266,10 +266,6 @@ fn live_text(view: &crate::streaming_preview::Preview, prefs: &Settings) -> Stri
     deliver::convert_script(&text, prefs.simplified)
 }
 
-fn format_final(heard: &str, prefs: &Settings, rule: Option<&crate::apps::AppRule>) -> String {
-    crate::apps::finish(&crate::correct(&crate::clean(heard, prefs), prefs), rule)
-}
-
 enum Terminal {
     Cancelled,
     Error(String),
@@ -374,24 +370,19 @@ fn post_live(
 fn finish(
     app: &AppHandle,
     state: &'static str,
-    message: impl Into<String>,
+    message: String,
     text: String,
     expand: bool,
     inserted: bool,
 ) {
     app.state::<Session>().claude_live.lock().unwrap().take();
     crate::claudio_hotkey::ended();
-    let message = message.into();
     crate::claudio_hotkey::mark(
         app,
         if state == "error" { crate::claudio_hotkey::error_mark(&message) } else { crate::claudio_hotkey::Mark::Idle },
     );
     deliver::end();
-    if inserted {
-        crate::show_inserted(app, text);
-    } else {
-        crate::show(app, state, message, text, expand);
-    }
+    crate::show_voice_terminal(app, state, message, text, expand, inserted);
 }
 
 pub(crate) fn control(session: &Session) -> Option<RoundControl> {
@@ -505,12 +496,13 @@ mod tests {
             use_replacements: false,
             ..Default::default()
         };
+        let cleaned = crate::clean(" 臺大醫院 ECG。 ", &prefs);
         assert_eq!(
-            format_final("臺大醫院 ECG。", &prefs, Some(&rules)),
+            crate::finish_voice_text(&cleaned, &prefs, Some(&rules)),
             "臺大醫院 ECG"
         );
         assert_eq!(
-            format_final("臺大醫院 ECG。", &prefs, None),
+            crate::finish_voice_text(&cleaned, &prefs, None),
             "臺大醫院 ECG。"
         );
     }
