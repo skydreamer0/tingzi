@@ -31,7 +31,7 @@ jobs:
     env:
       PYTHONIOENCODING: utf-8
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ env.SOURCE_SHA }}
           fetch-depth: 0
@@ -76,7 +76,7 @@ jobs:
           python .github/release_notes.py $version $previous "$($installer.FullName).sha256" .build/release/release-notes.md
           if ($LASTEXITCODE -ne 0) { throw 'Could not write the release notes.' }
           Get-Content .build/release/release-notes.md -Encoding utf8
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: Tingzi-windows
@@ -88,7 +88,7 @@ jobs:
     needs: build
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
@@ -106,7 +106,7 @@ jobs:
         run: windows/test_installer_staging.ps1
       - name: Clean install, reinstall and remove the candidate
         run: windows/test_installer.ps1 -Installer (Get-ChildItem .build/release/*-Setup-*-x64.exe).FullName
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: Tingzi-windows-candidate-logs
@@ -120,7 +120,7 @@ jobs:
     needs: build
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
@@ -175,7 +175,7 @@ jobs:
             CandidateManifest = (Get-ChildItem .build/release/*.manifest.json).FullName
           }
           windows/test_installer.ps1 @suite
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: Tingzi-windows-published-rollback-logs

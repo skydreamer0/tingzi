@@ -28,7 +28,7 @@ jobs:
   build:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
@@ -53,7 +53,7 @@ jobs:
         run: python3 .github/check_claude_release.py .build/macos/Tingzi.app/Contents/MacOS/Tingzi
       - name: Check the disk image
         run: bash macos/check_dmg.sh .build/macos/Tingzi-*-macos.dmg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Tingzi-macos
           path: |
