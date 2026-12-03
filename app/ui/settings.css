@@ -244,3 +244,55 @@ dialog::backdrop { background: rgb(10 12 30 / 0.45); }
   font-weight: normal;
 }
 .engine-grid button[data-engine="claude"] { flex-wrap: wrap; column-gap: 6px; row-gap: 0; }
+
+/* Optional settings are native disclosures: their summaries work with a keyboard,
+   while collapsed controls are absent from the focus order. */
+.advanced > summary {
+  padding: 10px 16px;
+  color: var(--accent-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+.advanced > summary:focus-visible { outline-offset: -3px; }
+.card > .advanced,
+.advanced[open] > .row { border-top: 1px solid var(--border); }
+.what, .note, .list li, #words-list li, #status { overflow-wrap: anywhere; }
+
+/* Keep the vertical arrow-key navigation in the compact rail. Short windows
+   scroll the rail independently so About and Privacy stay reachable. */
+.side { overflow-y: auto; }
+@media (max-width: 740px) {
+  .side { width: 116px; }
+  .pages { padding: 16px 12px 8px; }
+  .row { gap: 10px; padding-inline: 12px; }
+  .row.sub { padding-inline-start: 18px; }
+  .group { max-width: 100%; flex-wrap: wrap; }
+  select.wide, input.wide, textarea.wide { width: min(42%, 250px); }
+}
+@media (max-width: 560px) {
+  .side { width: 64px; padding: 8px 3px; }
+  .brand { justify-content: center; padding: 0 0 8px; }
+  .brand span { display: none; }
+  [role="tab"] {
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
+    height: auto;
+    min-height: 46px;
+    padding: 3px 1px;
+    font-size: var(--font-sm);
+  }
+  .pages { padding: 12px 8px 6px; }
+  .row:not(.engine-setting):not(.identity) { flex-wrap: wrap; }
+  .row:not(.identity) > .what { flex: 1 0 100%; }
+  .row.sub { padding-inline-start: 12px; }
+  .row select, .row input.wide, .row textarea { max-width: 100%; }
+  select.wide, input.wide, textarea.wide { width: 100%; }
+  .group input[type="password"] { min-width: 0; }
+  .float-preview { max-width: 100%; }
+  .choices { grid-template-columns: minmax(0, 1fr); }
+  .add { flex-wrap: wrap; }
+  .add input { flex-basis: 100%; }
+  dialog, #welcome, #report { width: calc(100vw - 24px); padding: 12px; }
+  footer { padding: 8px; }
+}

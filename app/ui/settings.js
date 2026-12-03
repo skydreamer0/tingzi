@@ -131,7 +131,7 @@ function fill() {
   byId('startup').checked = panel.startup;
   byId('version').textContent = '版本 ' + panel.version;
 
-  for (const id of ['manage-words', 'manage-templates']) byId(id).disabled = !panel.has_word_list;
+  for (const id of ['manage-words', 'manage-voice-words', 'manage-templates']) byId(id).disabled = !panel.has_word_list;
   if (!panel.has_word_list) byId('words-note').textContent = '找不到注音詞庫，請重新安裝完整套件。';
   byId('open-keyboard').disabled = !panel.has_keyboard;
   if (!panel.has_keyboard) byId('keyboard-note').textContent = '找不到注音切換工具，請重新安裝完整套件。';
@@ -364,7 +364,7 @@ function showLocal() {
   // One newer program at a time; the next one shows once this one is done.
   const update = local.updates[0];
   if (update) {
-    byId('update-note').textContent = `「${update.title}」目前是 ${update.from}，可以更新到 ${update.to}。已下載的模型照常使用，不用重新下載。`;
+    byId('local-update-note').textContent = `「${update.title}」目前是 ${update.from}，可以更新到 ${update.to}。已下載的模型照常使用，不用重新下載。`;
     byId('update-get').textContent = `更新（${update.size}）`;
     byId('update-get').disabled = Boolean(local.busy);
   }
@@ -856,15 +856,11 @@ const expansion = byId('expansion'), wordsStatus = byId('words-status');
 let templates = false, entries = [], selected = -1, lookup = 0;
 
 function refill() {
-  list.replaceChildren(...entries.map((entry, index) => {
-    const item = document.createElement('li');
+  const labels = entries.map(entry => {
     const sounds = entry.reading.replaceAll('-', ' ');
-    item.textContent = templates ? `${sounds}　→　${entry.word}` : `${entry.word}　${sounds}`;
-    item.setAttribute('role', 'option');
-    item.setAttribute('aria-selected', String(index === selected));
-    item.addEventListener('click', () => { selected = index; refill(); });
-    return item;
-  }));
+    return templates ? `${sounds}　→　${entry.word}` : `${entry.word}　${sounds}`;
+  });
+  fillList(list, labels, selected, index => { selected = index; refill(); });
 }
 
 async function openWords(forTemplates) {
@@ -875,7 +871,8 @@ async function openWords(forTemplates) {
   byId('words-title').textContent = templates ? '文字範本' : '自訂詞';
   byId('words-intro').textContent = templates
     ? '輸入一個觸發詞（例如「地址」）和要展開的文字。打出觸發詞的注音後按 ↓，就能在候選清單選到這段文字。破音字請選對讀音。新範本在重新開啟的應用程式生效。'
-    : '加入的詞在打注音時優先出現，語音辨識的同音字也會換成這些詞。輸入詞語後，每個字會帶出讀音；破音字請從下拉選單選對的讀音。新詞在重新開啟的應用程式生效。';
+    : (onMac() ? '開啟「套用自訂詞」後，語音辨識會使用這些詞的寫法。' : '加入的詞在打注音時優先出現；開啟「套用自訂詞」後，語音辨識也會使用這些詞的寫法。')
+      + '輸入詞語後，請確認每個字的讀音。';
   newWord.placeholder = templates ? '觸發詞，2 到 8 個字' : '輸入 2 到 8 個字的詞';
   newWord.setAttribute('aria-label', templates ? '觸發詞' : '新詞');
   expansion.hidden = !templates;
@@ -886,7 +883,7 @@ async function openWords(forTemplates) {
   dialog.showModal();
   newWord.focus();
 }
-byId('manage-words').addEventListener('click', () => openWords(false));
+for (const id of ['manage-words', 'manage-voice-words']) byId(id).addEventListener('click', () => openWords(false));
 byId('manage-templates').addEventListener('click', () => openWords(true));
 byId('words-close').addEventListener('click', () => dialog.close());
 
@@ -954,16 +951,35 @@ byId('words-import').addEventListener('click', async () => {
     : `已匯入 ${fresh.length} 筆，略過 ${incoming.length - fresh.length} 筆重複。`;
 });
 
-// A list of choices the user can pick one of; clicking an item calls `chosen` with its index.
+// Each list keeps DOM focus on its listbox. Pointer and keyboard share the selection callback.
 function fillList(element, labels, current, chosen) {
   element.replaceChildren(...labels.map((label, index) => {
     const item = document.createElement('li');
+    item.id = `${element.id}-${index}`;
     item.textContent = label;
     item.setAttribute('role', 'option');
     item.setAttribute('aria-selected', String(index === current));
     item.addEventListener('click', () => chosen(index));
     return item;
   }));
+  const active = element.children[current];
+  if (active) element.setAttribute('aria-activedescendant', active.id);
+  else element.removeAttribute('aria-activedescendant');
+}
+for (const listbox of document.querySelectorAll('[role="listbox"]')) {
+  listbox.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const options = [...listbox.children];
+    const last = options.length - 1;
+    if (last < 0) return;
+    const at = options.findIndex(item => item.getAttribute('aria-selected') === 'true');
+    const next = { ArrowDown: Math.min(at + 1, last), ArrowUp: at < 0 ? last : Math.max(at - 1, 0), Home: 0, End: last };
+    if (!Object.hasOwn(next, event.key)) return;
+    event.preventDefault();
+    const index = next[event.key];
+    options[index].click();
+    listbox.children[index]?.scrollIntoView({ block: 'nearest' });
+  });
 }
 
 // Replacement rules: what the recogniser keeps hearing, and what to write instead.

@@ -68,12 +68,6 @@
             <div class="what"><label for="text-size">預覽字級</label><p>浮窗裡辨識文字的大小。</p></div>
             <select id="text-size" class="wide"><option value="18">18</option><option value="20">20</option><option value="24">24</option></select></div>
         </div>
-        <h2>音訊處理</h2>
-        <div class="card">
-          <div class="row">
-            <div class="what"><label for="noise-suppression">降噪</label><p id="noise-suppression-note">減少背景噪音。處理過的聲音有時會讓辨識變得不準，預設關閉。</p></div>
-            <input id="noise-suppression" type="checkbox" role="switch" class="switch" aria-describedby="noise-suppression-note"></div>
-        </div>
         <h2>辨識</h2>
         <div class="card" id="engine-card">
           <div class="row engine-setting"><div id="engine-label" tabindex="-1">辨識方式</div>
@@ -115,7 +109,7 @@
             <div class="what"><label for="gpu">顯示卡加速</label><p id="gpu-note"></p></div>
             <div class="group"><button id="gpu-get" type="button" class="button"></button><input id="gpu" type="checkbox" role="switch" class="switch"></div></div>
           <div class="row sub" id="update-row" hidden>
-            <div class="what"><span class="name">辨識程式有新版本</span><p id="update-note"></p></div>
+            <div class="what"><span class="name">辨識程式有新版本</span><p id="local-update-note"></p></div>
             <button id="update-get" type="button" class="button"></button></div>
           <div class="row sub" id="fetch-row" hidden>
             <div class="what"><span class="name" id="fetch-title"></span><p id="fetch-note" role="status" aria-live="polite"></p></div>
@@ -133,47 +127,20 @@
             <div class="what"><label for="streaming-asr">邊講邊出字</label><p id="streaming-asr-note">實驗功能。使用 Codex 線上辨識時可開啟。</p></div>
             <input id="streaming-asr" type="checkbox" role="switch" class="switch" aria-describedby="streaming-asr-note" disabled></div>
         </div>
-        <h2>文字處理</h2>
+        <h2>常用詞與文字處理</h2>
         <div class="card">
           <div class="row">
-            <div class="what"><label for="use-phrases">套用自訂詞</label><p data-mac="辨識後把同音字換成自訂詞，例如人名和專有名詞。自訂詞在「自訂詞」頁管理。">辨識後把同音字換成自訂詞，例如人名和專有名詞。自訂詞在「注音」頁管理。</p></div>
-            <input id="use-phrases" type="checkbox" role="switch" class="switch"></div>
+            <div class="what"><label for="use-phrases">套用自訂詞</label><p>把辨識出的同音字換成你指定的寫法，適合人名和專有名詞。</p></div>
+            <div class="group"><button id="manage-voice-words" type="button" class="button">管理自訂詞</button><input id="use-phrases" type="checkbox" role="switch" class="switch"></div></div>
           <div class="row" data-windows>
             <div class="what"><label for="learn-fixes">從改字學詞</label><p>口述之後用注音把聽錯的詞逐字選對，之後的口述會自動寫成這個詞。需要開著「注音」頁的本機學習和「隱私」頁的辨識紀錄。</p></div>
-            <div class="group"><button id="show-voice-learned" type="button" class="button" aria-label="查看從改字學會的詞">查看</button><input id="learn-fixes" type="checkbox" role="switch" class="switch"></div></div>
+            <div class="group"><button id="show-voice-learned" type="button" class="button" aria-label="查看從改字學會的詞">查看學會的詞</button><input id="learn-fixes" type="checkbox" role="switch" class="switch"></div></div>
           <div class="row">
             <div class="what"><label for="use-replacements">套用取代規則</label><p>把常聽錯的字換成你要的寫法，例如把「github」換成「GitHub」。</p></div>
-            <div class="group"><button id="manage-replacements" type="button" class="button" aria-label="管理取代規則">管理</button><input id="use-replacements" type="checkbox" role="switch" class="switch"></div></div>
+            <div class="group"><button id="manage-replacements" type="button" class="button" aria-label="管理取代規則">管理取代規則</button><input id="use-replacements" type="checkbox" role="switch" class="switch"></div></div>
           <div class="row">
             <div class="what"><label for="tidy">整理口語</label><p>去掉句首的「嗯、呃、欸」和重複的字詞，補上中文標點。不會改寫你的句子。</p></div>
             <input id="tidy" type="checkbox" role="switch" class="switch"></div>
-        </div>
-        <h2>AI 潤稿</h2>
-        <div class="card">
-          <div class="row">
-            <div class="what"><label for="refine">AI 潤稿</label><p>開啟後，辨識出的文字（不是錄音）會送到下面填的服務，整理改口、贅詞和標點；網址是 localhost 時文字留在這台電腦。</p></div>
-            <input id="refine" type="checkbox" role="switch" class="switch"></div>
-          <div class="row sub">
-            <div class="what"><label for="refine-url">服務網址</label><p>OpenAI 格式的對話服務，例如 OpenAI，或自己電腦上的 Ollama（http://localhost）。</p></div>
-            <input id="refine-url" type="text" class="wide" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://api.openai.com/v1"></div>
-          <div class="row sub">
-            <div class="what"><label for="refine-model">模型名稱</label><p>依服務填寫。自訂詞會一起送出，讓模型照你的寫法。</p></div>
-            <input id="refine-model" type="text" class="wide" maxlength="120" autocomplete="off" spellcheck="false" placeholder="模型名稱"></div>
-          <div class="row sub">
-            <div class="what"><label for="refine-key">金鑰</label><p id="refine-key-note"></p></div>
-            <div class="group"><input id="refine-key" type="password" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="貼上新的金鑰"><button id="refine-key-clear" type="button" class="button" aria-label="刪除已存的潤稿金鑰">刪除</button></div></div>
-          <div class="row sub">
-            <div class="what"><label for="refine-note">補充說明</label><p>給模型的額外說明，例如想要的格式或常用的專有名詞，最多 500 個字。</p></div>
-            <textarea id="refine-note" class="wide" rows="3" maxlength="500" spellcheck="false"></textarea></div>
-          <div class="row sub">
-            <div class="what"><label for="refine-language">輸出語言</label><p>選英文時，說中文會得到英文；選繁體中文時，說英文會得到中文。也可以在「依程式設定」為個別程式選。</p></div>
-            <select id="refine-language"><option value="">和說的話相同</option><option value="en">英文</option><option value="zh-TW">繁體中文</option></select></div>
-          <div class="row sub">
-            <div class="what"><label for="rewrite-selection">用語音改寫選取的文字</label><p data-mac="在任何程式裡選取一段文字，按 Control+Option+E 說出要怎麼改（例如「改得客氣一點」「整理成條列」「翻成英文」），再按一次 Control+Option+E，選取的文字就換成改寫後的結果。選取的文字和你說的話會送到上面的潤稿服務；失敗時原文和剪貼簿都不變。">在任何程式裡選取一段文字，按 Ctrl+Alt+E 說出要怎麼改（例如「改得客氣一點」「整理成條列」「翻成英文」），再按一次 Ctrl+Alt+E，選取的文字就換成改寫後的結果。選取的文字和你說的話會送到上面的潤稿服務；失敗時原文和剪貼簿都不變。</p></div>
-            <input id="rewrite-selection" type="checkbox" role="switch" class="switch"></div>
-          <div class="row sub">
-            <div class="what"><span class="name">測試潤稿</span><p>用一句固定的範例試試上面填的服務，不會儲存設定。</p><p id="refine-result" role="status" aria-live="polite"></p></div>
-            <button id="refine-test" type="button" class="button" aria-label="測試潤稿服務">測試</button></div>
         </div>
         <h2>送出</h2>
         <div class="card">
@@ -183,6 +150,42 @@
           <div class="row">
             <div class="what"><span class="name">依程式設定</span><p>對終端機、程式編輯器或聊天軟體另外決定整理口語、AI 潤稿、輸出文字、送出方式和句尾句號。</p></div>
             <button id="manage-app-rules" type="button" class="button" aria-label="管理依程式設定">管理</button></div>
+        </div>
+        <details class="card advanced" id="audio-settings">
+          <summary>進階收音設定：降噪</summary>
+          <div class="row">
+            <div class="what"><label for="noise-suppression">降噪</label><p id="noise-suppression-note">減少背景噪音。處理過的聲音有時會讓辨識變得不準，預設關閉。</p></div>
+            <input id="noise-suppression" type="checkbox" role="switch" class="switch" aria-describedby="noise-suppression-note"></div>
+        </details>
+        <h2>AI 潤稿</h2>
+        <div class="card">
+          <div class="row">
+            <div class="what"><label for="refine">AI 潤稿</label><p>把辨識出的文字和自訂詞送到你選的服務，不傳錄音；使用 localhost 時，文字留在本機。先展開下方設定填入服務並測試，再開啟。</p></div>
+            <input id="refine" type="checkbox" role="switch" class="switch"></div>
+          <details class="advanced" id="refine-settings">
+            <summary>服務、語言與改寫設定</summary>
+            <div class="row sub">
+              <div class="what"><label for="refine-url">服務網址</label><p>OpenAI 格式的對話服務，例如 OpenAI，或自己電腦上的 Ollama（http://localhost）。</p></div>
+              <input id="refine-url" type="text" class="wide" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://api.openai.com/v1"></div>
+            <div class="row sub">
+              <div class="what"><label for="refine-model">模型名稱</label><p>依服務填寫。自訂詞會一起送出，讓模型照你的寫法。</p></div>
+              <input id="refine-model" type="text" class="wide" maxlength="120" autocomplete="off" spellcheck="false" placeholder="模型名稱"></div>
+            <div class="row sub">
+              <div class="what"><label for="refine-key">金鑰</label><p id="refine-key-note"></p></div>
+              <div class="group"><input id="refine-key" type="password" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="貼上新的金鑰"><button id="refine-key-clear" type="button" class="button" aria-label="刪除已存的潤稿金鑰">刪除</button></div></div>
+            <div class="row sub">
+              <div class="what"><label for="refine-note">補充說明</label><p>給模型的額外說明，例如想要的格式或常用的專有名詞，最多 500 個字。</p></div>
+              <textarea id="refine-note" class="wide" rows="3" maxlength="500" spellcheck="false"></textarea></div>
+            <div class="row sub">
+              <div class="what"><label for="refine-language">輸出語言</label><p>選英文時，說中文會得到英文；選繁體中文時，說英文會得到中文。也可以在「依程式設定」為個別程式選。</p></div>
+              <select id="refine-language"><option value="">和說的話相同</option><option value="en">英文</option><option value="zh-TW">繁體中文</option></select></div>
+            <div class="row sub">
+              <div class="what"><label for="rewrite-selection">用語音改寫選取的文字</label><p data-mac="在任何程式裡選取一段文字，按 Control+Option+E 說出要怎麼改（例如「改得客氣一點」「整理成條列」「翻成英文」），再按一次 Control+Option+E，選取的文字就換成改寫後的結果。選取的文字和你說的話會送到上面的潤稿服務；失敗時原文和剪貼簿都不變。">在任何程式裡選取一段文字，按 Ctrl+Alt+E 說出要怎麼改（例如「改得客氣一點」「整理成條列」「翻成英文」），再按一次 Ctrl+Alt+E，選取的文字就換成改寫後的結果。選取的文字和你說的話會送到上面的潤稿服務；失敗時原文和剪貼簿都不變。</p></div>
+              <input id="rewrite-selection" type="checkbox" role="switch" class="switch"></div>
+            <div class="row sub">
+              <div class="what"><span class="name">測試潤稿</span><p>用一句固定的範例試試上面填的服務，不會儲存設定。</p><p id="refine-result" role="status" aria-live="polite"></p></div>
+              <button id="refine-test" type="button" class="button" aria-label="測試潤稿服務">測試</button></div>
+          </details>
         </div>
       </section>
 
@@ -206,7 +209,7 @@
         <h2>啟動</h2>
         <div class="card">
           <div class="row">
-            <div class="what"><label for="startup" data-mac="登入 macOS 時啟動語音浮窗">登入 Windows 時啟動語音浮窗</label><p>登入後可用快捷鍵錄音，或從系統匣開啟聽字。</p></div>
+            <div class="what"><label for="startup" data-mac="登入 macOS 時啟動語音浮窗">登入 Windows 時啟動語音浮窗</label><p data-mac="登入後可用快捷鍵錄音，或從選單列開啟聽字。">登入後可用快捷鍵錄音，或從系統匣開啟聽字。</p></div>
             <input id="startup" type="checkbox" role="switch" class="switch"></div>
         </div>
       </section>
@@ -315,11 +318,11 @@
             <div class="what"><span class="name">回報問題</span><p>整理好版本、系統、設定和最近的操作記錄，先給你看過，再到 GitHub 送出。不含辨識的文字、錄音和金鑰。</p></div>
             <div class="group"><button id="open-issues" type="button" class="button" aria-label="查看已回報的問題">查看已回報的</button><button id="open-report" type="button" class="button primary">回報問題…</button></div></div>
         </div>
-        <h2>授權</h2>
-        <div class="card">
+        <details class="card advanced">
+          <summary>注音詞庫授權</summary>
           <div class="row">
             <div class="what"><span class="name">注音詞庫</span><p data-mac="程式附的字音表取自 McBopomofo（MIT 授權），用來找出自訂詞的同音字；授權全文在應用程式套件的 Resources 資料夾。">安裝包附的詞庫取自 McBopomofo（MIT 授權），授權全文在安裝資料夾的 McBopomofo-LICENSE.txt。</p></div></div>
-        </div>
+        </details>
       </section>
     </div>
     <footer>
@@ -395,8 +398,8 @@
     <div id="welcome-body"></div>
     <div id="welcome-practice" class="practice" hidden>
       <ol>
-        <li>按「開啟記事本」，點一下記事本的空白處。</li>
-        <li>按 <kbd id="welcome-shortcut"></kbd> 開始說一句話，例如「今天下午三點開會」，說完再按一次。文字會直接出現在記事本裡。</li>
+        <li data-mac="按「開啟文字編輯」，點一下文件的空白處。">按「開啟記事本」，點一下記事本的空白處。</li>
+        <li id="welcome-shortcut"></li>
         <li data-mac="選取一個字，改成你要的寫法。">切到聽字的注音（Win＋空白鍵），把游標移到一個字後面，按 ↓ 改選同音字。</li>
       </ol>
       <div class="group"><button id="welcome-editor" type="button" class="button" data-mac="開啟文字編輯">開啟記事本</button><button id="welcome-keyboard" type="button" class="button" data-windows>切換到注音</button></div>
