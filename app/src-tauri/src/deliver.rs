@@ -290,9 +290,8 @@ fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn
     // A B2 final can outlive its capture. Check focus before touching the clipboard, then
     // check the generation after each potentially blocking focus probe. Other engines keep
     // their existing copy-first behavior.
-    let may_write = || !generation_bound || !cancelled();
     let initially_aimed = !generation_bound || mode != Mode::Insert || desk.confirmed_target_current();
-    if !may_write() { return Outcome::cancelled(); }
+    if cancelled() { return Outcome::cancelled(); }
     if generation_bound && mode == Mode::Insert {
         if !initially_aimed {
             return Outcome { copied: false, inserted: false, cancelled: false, expand: true, message: "輸入位置已變更，結果保留在預覽" };
@@ -309,12 +308,12 @@ fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn
     }
     let copied = desk.copy(text);
     let mut inserted = false;
-    if mode == Mode::Insert && initially_aimed && !cancelled() && desk.still_there() && may_write() {
+    if mode == Mode::Insert && initially_aimed && !cancelled() && desk.still_there() && !cancelled() {
         inserted = desk.write_directly(text)
-            || (copied && desk.clipboard_holds(text) && !cancelled() && desk.still_there() && may_write() && desk.paste());
+            || (copied && desk.clipboard_holds(text) && !cancelled() && desk.still_there() && !cancelled() && desk.paste());
     }
     let changed = copied && !desk.clipboard_holds(text);
-    if generation_bound && !inserted && cancelled() {
+    if !inserted && cancelled() {
         return Outcome { copied, ..Outcome::cancelled() };
     }
     let message = match (changed, inserted, copied) {
@@ -508,6 +507,21 @@ mod tests {
 
     fn never() -> bool {
         false
+    }
+
+    #[test]
+    fn cancelling_ordinary_final_during_a_focus_probe_prevents_a_late_write() {
+        // The copy happened before probing. Preserve that fact without writing or
+        // pasting the final after cancellation, even if the probe returned true.
+        for (text_box, probe) in [(true, 1), (false, 2)] {
+            let cancelled = std::rc::Rc::new(Cell::new(false));
+            let mut desk = Fake { text_box, cancel_on_focus: Some((probe, cancelled.clone())), ..Fake::default() };
+            let result = deliver("晚到的句子", Mode::Insert, &mut desk, &|| cancelled.get());
+            assert!(result.copied && result.cancelled && !result.inserted);
+            assert_eq!(desk.copies, ["晚到的句子"]);
+            assert!(desk.written.is_none());
+            assert_eq!(desk.pastes, 0);
+        }
     }
 
     #[test]

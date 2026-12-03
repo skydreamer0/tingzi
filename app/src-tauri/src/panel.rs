@@ -48,8 +48,9 @@ impl Zhuyin {
 
 /// An upgrade installs the program in a new folder; keeps the login entry pointing at the installed copy that is running.
 pub fn follow_upgrade() {
-    let installed = std::env::current_exe().is_ok_and(|program| program.file_name().is_some_and(|name| name == "TingziFloat.exe"));
-    if installed && starts_at_login() {
+    // A side-by-side preview can have the identical executable name. Only the currently
+    // registered installation may migrate an existing login entry.
+    if starts_at_login() && crate::sys::is_registered_float() {
         let _ = set_login_start(true);
     }
 }
@@ -94,6 +95,8 @@ pub struct Panel {
     /// Whether a key for the refinement service is stored; that key never reaches the page either.
     refine_key_set: bool,
     version: &'static str,
+    source_sha: Option<&'static str>,
+    executable: Option<std::path::PathBuf>,
     has_keyboard: bool,
     has_learning: bool,
     has_word_list: bool,
@@ -119,6 +122,9 @@ pub fn load_settings(app: AppHandle) -> Panel {
         api_key_set: crate::secret::exists(),
         refine_key_set: crate::secret::refine_exists(),
         version: env!("CARGO_PKG_VERSION"),
+        // CI attests SOURCE_SHA against the checkout; local/source-only builds may not supply it.
+        source_sha: option_env!("SOURCE_SHA").filter(|v| v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit())),
+        executable: std::env::current_exe().ok(),
         has_keyboard: paths::tool("TingziKeyboard.exe").is_some(),
         has_learning: paths::tool("TingziLearning.exe").is_some(),
         has_word_list: paths::word_list().is_some(),
@@ -258,8 +264,23 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
         crate::sys::forget_dictations();
     }
     let _ = app.emit("look", look(&prefs, keys.label()));
-    if before.float_captions != prefs.float_captions && !crate::busy(&app) {
-        crate::layout::hide(&app);
+    if before.float_visibility != prefs.float_visibility {
+        use crate::settings::FloatVisibility;
+        crate::layout::set_visibility(&app, prefs.float_visibility);
+        if prefs.float_visibility == FloatVisibility::Hidden {
+            crate::layout::hide(&app);
+        } else {
+            let state = *app.state::<crate::Session>().state.lock().unwrap();
+            match state {
+                "recording" | "working" => crate::layout::open_for_work(&app),
+                "done" if crate::text_pending(&app) && crate::layout::current(&app) == crate::Layout::Editor =>
+                    crate::layout::reshape(&app, crate::Layout::Editor),
+                "error" | "retry" => crate::layout::reshape(&app, crate::Layout::Bar),
+                _ => crate::layout::rest(&app),
+            }
+        }
+    } else if before.float_captions != prefs.float_captions && !crate::busy(&app) && !crate::text_pending(&app) {
+        crate::layout::rest(&app);
     }
     Ok(receipt)
 }

@@ -242,6 +242,19 @@ const verify = injected`
     claudeConsent.querySelector('[value=cancel]').click(); await flush();
     check(!claudeConsent.open && claudeConsent.returnValue === 'cancel' && active('codex') && !seed.prefs.ClaudeDictation.use_claude_login && choose().length === beforeConsent,
       'cancel leaves both the original engine and its consent unchanged');
+    panel.version = '0.11.0'; delete panel.source_sha; delete panel.executable; fill();
+    check(node('build-sha').textContent.includes('未提供') && node('running-file').textContent.includes('無法讀取'), 'missing build proof is unknown');
+    panel.source_sha = 'c'.repeat(40); panel.executable = 'C:/fixture/TingziFloat.exe'; fill();
+    check(node('build-sha').textContent.endsWith(panel.source_sha) && node('running-file').textContent.endsWith(panel.executable), 'show active process path and full source SHA');
+    delete panel.prefs.FloatVisibility; fill();
+    check(node('float-visibility').value === 'brief', 'old settings keep the transient Windows cue');
+    for (const mode of ['hidden','always','brief']) {
+      const caption = node('float-mode').value;
+      change('float-visibility', mode); await flush();
+      check(seed.prefs.FloatVisibility === mode && node('float-mode').value === caption, 'save visibility independently: ' + mode);
+      panel = structuredClone(seed); fill();
+      check(node('float-visibility').value === mode, 'visibility survives settings reopen: ' + mode);
+    }
     output.textContent = 'PASS ' + passes;
   } catch (error) { output.textContent = 'FAIL ' + error.message; }
 })();

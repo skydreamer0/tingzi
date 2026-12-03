@@ -5,6 +5,7 @@
 //! below the pill, or above it when there is no room below, so the keycap never moves.
 //! While a dictation is recorded or recognised the pill is short, since it only shows a clock.
 
+use crate::settings::FloatVisibility;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -52,6 +53,7 @@ struct Saved {
 }
 
 pub struct Place {
+    visibility: FloatVisibility,
     pub layout: Layout,
     saved: Saved,
     // Programmatic placement also raises Moved. It must not become a user drag.
@@ -113,7 +115,17 @@ pub fn start() -> Mutex<Place> {
     let mut saved: Saved = std::fs::read_to_string(file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     // Earlier versions could save the parked position of a minimised window.
     saved.dock_y = saved.dock_y.filter(|y| *y > -30000);
-    Mutex::new(Place { layout: Layout::Docked, saved, positioned: None, unsaved: false, short: false, streaming_preview: false, above: false })
+    Mutex::new(Place { visibility: crate::Settings::load().float_visibility, layout: Layout::Docked, saved, positioned: None, unsaved: false, short: false, streaming_preview: false, above: false })
+}
+
+pub fn visibility(app: &AppHandle) -> FloatVisibility {
+    app.state::<Mutex<Place>>().lock().unwrap_or_else(|e| e.into_inner()).visibility
+}
+
+pub fn set_visibility(app: &AppHandle, value: FloatVisibility) {
+    app.state::<Mutex<Place>>().lock().unwrap_or_else(|e| e.into_inner()).visibility = value;
+    ROUND.fetch_add(1, Ordering::SeqCst);
+    SHRINK.fetch_add(1, Ordering::SeqCst);
 }
 
 pub fn current(app: &AppHandle) -> Layout {
@@ -133,7 +145,13 @@ pub fn arrange(app: &AppHandle, layout: Layout) {
 
 /// Gives the window a shape for what is happening, without changing where it returns to.
 pub fn reshape(app: &AppHandle, layout: Layout) {
-    place(app, layout);
+    if visibility(app) == FloatVisibility::Hidden {
+        // Keep the pending editor/work shape for a later preference change, without revealing it.
+        app.state::<Mutex<Place>>().lock().unwrap_or_else(|e| e.into_inner()).layout = layout;
+        hide(app);
+    } else {
+        place(app, layout);
+    }
 }
 
 /// Shortens the pill while a dictation is recorded or recognised, and lengthens it again for the result.
@@ -145,7 +163,7 @@ pub fn shorten(app: &AppHandle, short: bool) {
     SHRINK.fetch_add(1, Ordering::SeqCst);
     // A terminal or cancellation chooses its own layout (or hides) immediately.
     // Do not flash a full-width bar on the way to that destination.
-    if short && matches!(layout, Layout::Bar | Layout::Editor) {
+    if short && visibility(app) != FloatVisibility::Hidden && matches!(layout, Layout::Bar | Layout::Editor) {
         shrink_for_work(app, layout);
     }
 }
@@ -193,7 +211,7 @@ fn shrink_for_work(app: &AppHandle, from: Layout) {
             let _ = PENDING.compare_exchange(round, 0, Ordering::SeqCst, Ordering::SeqCst);
             let still = handle.state::<Mutex<Place>>().lock().map(|place| place.short && place.layout == from).unwrap_or(false);
             if still && SHRINK.load(Ordering::SeqCst) == round {
-                place(&handle, wanted);
+                reshape(&handle, wanted);
             }
         });
     });
@@ -214,7 +232,28 @@ pub fn hide(app: &AppHandle) {
     }
 }
 
+/// Settle after cancellation, explicit dismissal or successful insertion.
+pub fn rest(app: &AppHandle) {
+    if visibility(app) == FloatVisibility::Always {
+        arrange(app, Layout::Docked);
+    } else {
+        hide(app);
+    }
+}
+
+pub fn profile_ready(app: &AppHandle) {
+    match visibility(app) {
+        FloatVisibility::Hidden => {}
+        FloatVisibility::Always => rest(app),
+        FloatVisibility::Brief => {
+            reshape(app, Layout::Compact);
+            hide_after_insert(app);
+        }
+    }
+}
+
 pub fn hide_after_insert(app: &AppHandle) {
+    if visibility(app) == FloatVisibility::Hidden { return; }
     let round = ROUND.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
     std::thread::spawn(move || {
@@ -222,7 +261,7 @@ pub fn hide_after_insert(app: &AppHandle) {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             if ROUND.load(Ordering::SeqCst) == round && current(&handle) == Layout::Compact {
-                hide(&handle);
+                rest(&handle);
             }
         });
     });
@@ -234,7 +273,7 @@ fn work_layout(captions: bool) -> Layout {
 
 pub fn open_for_work(app: &AppHandle) {
     ROUND.fetch_add(1, Ordering::SeqCst);
-    place(app, work_layout(crate::Settings::load().float_captions));
+    reshape(app, work_layout(crate::Settings::load().float_captions));
 }
 
 fn place(app: &AppHandle, layout: Layout) {
@@ -461,7 +500,7 @@ mod tests {
     #[test]
     fn programmatic_position_does_not_become_a_drag_even_after_a_stale_move() {
         for (scale, size) in [(1.0, (184, 44)), (1.5, (276, 66))] {
-            let mut place = Place { layout: Layout::Compact, saved: Saved::default(), positioned: None, unsaved: false, short: true, streaming_preview: false, above: false };
+            let mut place = Place { visibility: FloatVisibility::Brief, layout: Layout::Compact, saved: Saved::default(), positioned: None, unsaved: false, short: true, streaming_preview: false, above: false };
             let (center, _) = corner(place.layout, size, SCREEN, scale, &place.saved);
             place.positioned = Some(center);
             assert!(!place.may_snap(center)); // native echo of set_position

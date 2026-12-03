@@ -1133,6 +1133,26 @@ pub fn login_state() -> std::io::Result<bool> {
     }
 }
 
+fn matches_registered_float(image: &Path, dll: &Path) -> bool {
+    if dll.file_name().and_then(|part| part.to_str()).is_none_or(|part| !part.eq_ignore_ascii_case("TingziTextService64.dll")) {
+        return false;
+    }
+    let Some(parent) = dll.parent() else { return false };
+    let expected = parent.join("TingziFloat").join("TingziFloat.exe");
+    // Missing/malformed registration, or two unverifiable paths, must never authorize a write.
+    let (Ok(current), Ok(registered)) = (image.canonicalize(), expected.canonicalize()) else { return false };
+    current == registered
+}
+
+/// The same machine-wide x64 registration used by the installer, not a guessed preview path.
+pub fn is_registered_float() -> bool {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
+    const SERVICE: &str = r"SOFTWARE\Classes\CLSID\{B6ECF4B2-9955-4C24-9BA8-3F7641F0792B}\InprocServer32";
+    let dll = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(SERVICE, KEY_READ | KEY_WOW64_64KEY)
+        .and_then(|key| key.get_value::<String, _>(""));
+    matches!((std::env::current_exe(), dll), (Ok(image), Ok(dll)) if matches_registered_float(&image, Path::new(&dll)))
+}
+
 pub fn starts_at_login() -> bool {
     // Keep the upgrade behavior: an older application's entry still counts as present.
     RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY).and_then(|run| run.get_value::<String, _>("Tingzi")).is_ok()
@@ -1491,6 +1511,23 @@ mod tests {
         };
         listen(vec![seed.clone(), busy], |_| panic!("a partial listener must never run"));
         assert!(!signal(&seed), "the failed listener retained its first event");
+    }
+
+    #[test]
+    fn same_named_preview_cannot_redirect_login_to_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let installed = root.path().join("installed");
+        let preview = root.path().join("preview");
+        for base in [&installed, &preview] {
+            std::fs::create_dir_all(base.join("TingziFloat")).unwrap();
+            std::fs::write(base.join("TingziFloat/TingziFloat.exe"), b"synthetic").unwrap();
+            std::fs::write(base.join("TingziTextService64.dll"), b"synthetic").unwrap();
+        }
+        let reg = installed.join("TingziTextService64.dll");
+        assert!(matches_registered_float(&installed.join("TingziFloat/TingziFloat.exe"), &reg));
+        assert!(!matches_registered_float(&preview.join("TingziFloat/TingziFloat.exe"), &reg));
+        assert!(!matches_registered_float(&preview.join("missing"), &reg));
+        assert!(!matches_registered_float(&installed.join("TingziFloat/TingziFloat.exe"), &installed.join("another.dll")));
     }
 
     #[test]

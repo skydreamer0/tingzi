@@ -811,6 +811,9 @@ pub fn login_state() -> std::io::Result<bool> {
     }
 }
 
+/// Only Windows migrates the Run entry for a registered TSF package.
+pub fn is_registered_float() -> bool { false }
+
 pub fn starts_at_login() -> bool { agent_file().is_file() }
 
 pub fn set_login_start(enabled: bool) -> std::io::Result<()> {

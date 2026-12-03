@@ -238,9 +238,14 @@ impl Recorder {
         }
     }
 
+    /// Signal the capture owner at the stop gesture, independently of recognition setup.
+    pub fn request_stop(&self) {
+        let _ = self.stop.send(());
+    }
+
     /// Stops recording and returns the WAV and measurements, even when the clip is too short.
     pub fn finish(self) -> Result<FinishedCapture, String> {
-        let _ = self.stop.send(());
+        self.request_stop();
         self.worker.join().map_err(|_| INTERRUPTED.to_string())?
     }
 }
@@ -1020,6 +1025,19 @@ mod tests {
         fn drop(&mut self) {
             let _ = self.0.send(());
         }
+    }
+
+    #[test]
+    fn requesting_stop_releases_capture_while_the_recognition_caller_is_still_busy() {
+        let (closed, released) = mpsc::channel();
+        let recorder = Recorder::start_capture(
+            move || Ok((test_input(TestMicrophone(closed), Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None)),
+            false, None, || {},
+        ).unwrap();
+        recorder.request_stop();
+        // The recognition worker has not called finish() yet.
+        assert_eq!(released.recv_timeout(Duration::from_secs(2)), Ok(()));
+        assert!(recorder.finish().unwrap().wav.is_ok());
     }
 
     #[test]

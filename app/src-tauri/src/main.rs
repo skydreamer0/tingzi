@@ -385,8 +385,8 @@ fn show(app: &AppHandle, state: &'static str, message: impl Into<String>, text: 
     layout::shorten(app, matches!(state, "recording" | "working"));
     let now = layout::current(app);
     match state {
-        "idle" => { layout::hide(app); return; }
-        "done" if !text_pending(app) => { layout::hide(app); return; }
+        "idle" => { layout::rest(app); return; }
+        "done" if !text_pending(app) => { layout::rest(app); return; }
         "done" => layout::reshape(app, Layout::Editor),
         // A dictation started from the keycap opens the pill for as long as it runs.
         "recording" | "working" if now != Layout::Editor => layout::open_for_work(app),
@@ -996,7 +996,9 @@ fn toggle_with(app: &AppHandle, from_alt_tap: bool) {
         idle(app, "已取消");
         return;
     }
-    if let Some(recording) = session.recorder.lock().unwrap().take() {
+    let recording = session.recorder.lock().unwrap().take();
+    if let Some(recording) = recording {
+        recording.recorder.request_stop();
         drop(recording.deadline);
         recognise(app, Sound::Recording(recording.recorder), recording.engine, Some(deliver::target()), Some(recording.choices));
         return;
@@ -1144,9 +1146,10 @@ fn discard(app: &AppHandle) {
         return;
     }
     session.run.fetch_add(1, Ordering::SeqCst);
+    // Disconnect the capture owner immediately; unlike stop, cancel must not drain its tail.
+    let was_recording = session.recorder.lock().unwrap().take().is_some();
     cancel_streaming(app);
     let was_working = session.working.swap(false, Ordering::SeqCst);
-    let was_recording = session.recorder.lock().unwrap().take().is_some();
     session.kept.lock().unwrap().take();
     session.rewrite.lock().unwrap().take();
     deliver::end();
@@ -1303,8 +1306,7 @@ fn serve(app: &AppHandle, request: Request) {
             if profile_cue_allowed(phase, busy, text_pending(app), visible) {
                 // Passive native reveal preserves the saved position and focused application.
                 // The existing round guard prevents this timer from hiding later dictation.
-                layout::reshape(app, Layout::Compact);
-                layout::hide_after_insert(app);
+                layout::profile_ready(app);
             }
         }
         Request::Settings => panel::open(app),
@@ -1390,7 +1392,7 @@ fn arrange(app: AppHandle, shape: Layout) {
 #[tauri::command]
 fn hide_capsule(app: AppHandle) {
     if !busy(&app) {
-        layout::hide(&app);
+        layout::rest(&app);
     }
 }
 
@@ -1811,7 +1813,7 @@ fn main() {
             sys::prepare(app);
             deliver::watch();
             layout::keep(app.handle().clone());
-            layout::hide(app.handle());
+            layout::rest(app.handle());
             *app.state::<Session>().state.lock().unwrap() = "idle";
             // Another program may already hold the shortcut; the mic button still works.
             if !app.state::<Keys>().rebind(app.handle(), &Settings::load()) {

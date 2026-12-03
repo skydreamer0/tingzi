@@ -116,6 +116,7 @@ function fill() {
   byId('check-updates').checked = prefs.CheckUpdates !== false;
   byId('learn-fixes').checked = prefs.LearnFixes;
   byId('use-phrases').disabled = !panel.has_word_list;
+  byId('float-visibility').value = prefs.FloatVisibility ?? 'brief';
   byId('float-mode').value = prefs.FloatCaptions ? '1' : '0';
   showFloatPreview();
   byId('delivery').value = String(prefs.DeliveryMode ?? (prefs.AutoInsert ? 0 : 2));
@@ -133,6 +134,8 @@ function fill() {
   byId('accent').value = prefs.SystemAccent ? '1' : '0';
   byId('startup').checked = panel.startup;
   byId('version').textContent = '版本 ' + panel.version;
+  byId('build-sha').textContent = '來源版本：' + (panel.source_sha || '未提供');
+  byId('running-file').textContent = '執行檔：' + (panel.executable || '無法讀取');
 
   for (const id of ['manage-words', 'manage-voice-words', 'manage-templates']) byId(id).disabled = !panel.has_word_list;
   if (!panel.has_word_list) byId('words-note').textContent = '找不到注音詞庫，請重新安裝完整套件。';
@@ -188,6 +191,7 @@ function collect(engineFromPage) {
       Appearance: number('appearance'),
       SystemAccent: byId('accent').value === '1',
       DeliveryMode: number('delivery'),
+      FloatVisibility: byId('float-visibility').value,
       FloatCaptions: number('float-mode') === 1,
     },
     zhuyin: { layout: number('key-layout'), staged: byId('segment').value === '1', candidate_size: number('candidate-size'), line_size: number('line-size') },

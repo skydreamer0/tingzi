@@ -134,6 +134,17 @@ fn lenient_hotkey<'de, D: Deserializer<'de>>(source: D) -> Result<Option<Hotkey>
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
+/// Automatic presentation only. The tray can still explicitly retrieve a pending result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FloatVisibility {
+    Hidden,
+    Always,
+    #[default]
+    #[serde(other)]
+    Brief,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Settings {
@@ -166,6 +177,7 @@ pub struct Settings {
     /// Preview text size in points: 18, 20 or 24.
     pub text_size: u32,
     pub float_captions: bool,
+    pub float_visibility: FloatVisibility,
     pub microphone_id: Option<String>,
     pub microphone_name: Option<String>,
     pub noise_suppression: bool,
@@ -232,6 +244,7 @@ impl Default for Settings {
             next_voice_script: false,
             text_size: 20,
             float_captions: false,
+            float_visibility: FloatVisibility::Brief,
             microphone_id: None,
             microphone_name: None,
             noise_suppression: false,
@@ -471,6 +484,7 @@ impl Settings {
             form.keep_claude_history = before.keep_claude_history;
             form.right_alt_tap = before.right_alt_tap;
             form.next_voice_script = before.next_voice_script;
+            form.float_visibility = before.float_visibility;
             form.refine_presets = before.refine_presets.clone();
             form.refine_preset = before.refine_preset.clone();
         }
@@ -506,6 +520,22 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_policy_upgrades_without_changing_captions_or_allowing_a_stale_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"FloatCaptions":true}"#).unwrap();
+        let stale = Settings::read_for_edit(&file).unwrap().1;
+        assert_eq!(stale.float_visibility, FloatVisibility::Brief);
+        for mode in [FloatVisibility::Hidden, FloatVisibility::Always, FloatVisibility::Brief] {
+            assert!(Settings { float_visibility: mode, ..stale.clone() }.store_file_at(&file, true).unwrap());
+            assert!(stale.store_file_at(&file, false).unwrap());
+            let prefs = Settings::read_for_edit(&file).unwrap().1;
+            assert_eq!(prefs.float_visibility, mode);
+            assert!(prefs.float_captions);
+        }
+    }
 
     #[test]
     fn scoped_and_general_saves_preserve_unknown_claude_fields_and_consent() {

@@ -31,6 +31,14 @@
 
 目前沒有根目錄 `source/`、`tests/` 或 `tools/` 的統一建置架構。重整須先依規格確認相對路徑和發行依賴。
 
+## 固定版本的浮窗實機驗收
+
+以隔離的已授權 Windows 環境驗收，不覆蓋日用版。以乾淨的固定 commit 建置；Windows CI 已將 `SOURCE_SHA` 與實際 checkout 比對，本機 PowerShell 用 `$env:SOURCE_SHA = (git rev-parse HEAD).Trim()` 後按現有建置流程執行。保留 Setup 及執行檔各自的 SHA-256。
+
+1. 開始捷徑／系統匣「開啟設定… → 關於 → 執行版本詳情」對完整 SHA 與執行檔。以 `Get-Process TingziFloat,Tingzi -ErrorAction SilentlyContinue | Select-Object Id,SessionId,Path` 核對同一工作階段的 PID 和路徑，對照 64 位元 TSF 註冊 DLL 所在目錄下的 `TingziFloat\TingziFloat.exe`、登入項目與測試包雜湊。未提供來源時不以版號取代 SHA。
+2. 同名預覽與安裝版並存時，記錄啟動前後的 PID、路徑、Run 項目；檢查是否由舊程序接管，或預覽啟動時改寫登入項目。遇到身分不明先記錄，不要強制終止或刪除。不要把已安裝視為安裝版已在運行。
+3. 測試「完全隱藏 → 切換時短暫提示 → 常駐顯示」。各做一次冷切（程序尚未啟動）與熱切 Windows＋空白鍵，切走、切回。完全隱藏時錄音、取消、錯誤、定稿不得自動顯窗；可手動取回預覽。預設在可提示的非敏感文字欄位顯示約一秒；立即開始錄音時舊計時不得藏掉新錄音。常駐時取消／完成後回到小圖示。每種模式關閉重開設定、從快捷鍵連講兩輪、驗原欄位不失焦、不自動錄音、不重複插字。切入密碼／敏感欄位不得產生切換提示。
+
 ## 建置與檢查浮窗
 
 在 Windows 安裝 Rust（stable，含 `cargo`）與 Visual Studio 的 C++ 工具；不再需要 .NET SDK 或 NuGet。浮窗是 Tauri 2 程式，執行時使用 Microsoft Edge WebView2 Runtime（Windows 11 已內建）。首次建置時 cargo 會從 crates.io 下載相依套件。
