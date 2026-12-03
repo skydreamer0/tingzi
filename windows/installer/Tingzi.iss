@@ -582,11 +582,29 @@ end;
 // 個人資料夾以外，使用者可能換過的本機詞表與語音資料夾設定放在目前使用的版本子目錄裡。
 // 保留個人資料時，先把它們複製到個人資料夾，避免隨程式目錄一起刪除。
 procedure KeepUninstallFile(const Source, Destination: String);
+var
+  Target, Digest: String;
 begin
-  if FileExists(Source) then
-    if not ForceDirectories(ExtractFileDir(Destination)) or
-       not FileCopy(Source, Destination, False) then
-      RaiseException('Cannot preserve ' + Source + ' in ' + Destination);
+  if not FileExists(Source) then exit;
+  Target := Destination;
+  Digest := Lowercase(GetSHA256OfFile(Source));
+  // Keep the first copy at its documented path. Repeated uninstalls are
+  // idempotent; different bytes get a separate copy, never an overwrite.
+  if FileExists(Target) then
+  begin
+    if CompareText(GetSHA256OfFile(Target), Digest) = 0 then exit;
+    Target := Destination + '.' + Digest;
+    if FileExists(Target) then
+    begin
+      if CompareText(GetSHA256OfFile(Target), Digest) = 0 then exit;
+      RaiseException('Preserved file differs from its checksum: ' + Target);
+    end;
+  end;
+  if not ForceDirectories(ExtractFileDir(Target)) or
+     not FileCopy(Source, Target, True) then
+    RaiseException('Cannot preserve ' + Source + ' in ' + Target);
+  if CompareText(GetSHA256OfFile(Target), Digest) <> 0 then
+    RaiseException('Cannot verify the preserved copy of ' + Source);
 end;
 
 procedure KeepLocalWordLists;
