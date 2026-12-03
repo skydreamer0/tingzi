@@ -14,7 +14,7 @@ const seed = {
   shortcut_bound: true, startup: false, has_word_list: true, has_keyboard: true,
   microphones: [], has_learning: false, platform: 'windows',
   modifier_keys: ['Ctrl','Alt','Shift','Win'], look: {appearance: 0},
-  engine_busy: false, claude_problem: 'Claude 尚未接通'
+  engine_busy: false, claude_product_available: false, claude_problem: 'Claude 尚未接通'
 };
 window.__TAURI__ = {
   core: { async invoke(name, args) {
@@ -48,13 +48,13 @@ const verify = injected`
   const node = id => document.getElementById(id);
   const choose = () => calls.filter(([name]) => name === 'choose_engine').map(([,args]) => args.engine);
   const active = name => engine(name).getAttribute('aria-pressed') === 'true';
-  const flush = async () => { await storing; await Promise.resolve(); };
+  const flush = async () => { await Promise.resolve(); await storing; await new Promise(r => setTimeout(r, 0)); };
   try {
     await new Promise(r => setTimeout(r, 10));
-    check(engine('claude').textContent === 'Claude' && engine('claude').disabled, 'blocked Claude label and affordance');
+    check(node('claude-badge').textContent === '未開放' && engine('claude').disabled, 'blocked Claude label and affordance');
     engine('claude').click();
     check(choose().length === 0 && active('local') && !node('local-model-row').hidden, 'blocked click must not invoke IPC or change engine');
-    check(!node('claude-reason').hidden && node('claude-reason').textContent === seed.claude_problem, 'Rust reason visible');
+    check(node('claude-reason').hidden && engine('claude').title === seed.claude_problem && node('claude-preferences-row').hidden, 'blocked choice keeps its reason without showing a second engine panel');
     check(!node('claude-preferences').open, 'Claude preferences do not expand the ordinary engine picker');
     node('claude-preferences').open = true;
     node('claude-language').value = 'zh-TW';
@@ -86,17 +86,19 @@ const verify = injected`
       check(calls.filter(([name]) => name === 'save_claude_dictation').length === 4,
         'borrowed card must not double-submit');
     } finally { giveBack(); }
-    delete panel.claude_problem;
+    delete panel.claude_product_available;
+    panel.claude_problem = null;
     renderEngineChoice();
-    check(engine('claude').disabled && !node('claude-reason').hidden, 'missing capability must fail closed');
+    check(engine('claude').disabled && node('claude-reason').hidden, 'missing product gate must fail closed even with no diagnostic');
     panel.prefs = { ...panel.prefs, Engine: 'claude' };
     node('engine').value = 'claude';
     showEngine();
-    check(active('claude') && node('engine-current').textContent.startsWith('已儲存：') && node('engine-note').textContent === '', 'saved unavailable Claude distinct from working provider');
+    check(!active('claude') && !node('claude-reason').hidden && node('engine-current').textContent.startsWith('已儲存：') && node('engine-note').textContent === '', 'saved unavailable Claude distinct from working provider');
     check(['local','codex','api'].every(name => !engine(name).disabled), 'must permit manual selection of other providers');
     engine('codex').click();
     await flush();
     check(active('codex') && node('streaming-asr').checked && !node('streaming-asr').disabled, 'Codex and its streaming preference preserved');
+    check(node('claude-preferences-row').hidden && node('claude-reason').hidden && !node('codex-streaming-row').hidden, 'Codex shows only Codex controls');
     voice.voice('recording');
     check(engineButtons.every(b => b.disabled), 'all switching disabled during recording');
     voice.voice('working');
@@ -110,16 +112,21 @@ const verify = injected`
     await flush();
     check(active('local') && !node('local-model-row').hidden && node('api-key-row').hidden, 'Whisper keeps model field and hides API settings');
     check(node('key-layout').value === '1' && node('candidate-size').value === '24', 'Zhuyin settings intact');
-    panel.claude_problem = null;
-    showEngine();
+    // An isolated future-provider fixture exercises UI only; not a real authorization or service.
+    seed.claude_product_available = true;
+    seed.claude_problem = null;
+    seed.prefs.ClaudeDictation.use_claude_login = true;
+    panel = structuredClone(seed);
+    fill();
     check(!engine('claude').disabled && node('claude-reason').hidden, 'only explicit ready permits selection');
     defer = true;
     engine('claude').click();
-    await Promise.resolve();
+    await new Promise(r => setTimeout(r, 0));
     check(engineButtons.every(b => b.disabled) && active('local'), 'serializing choose leaves preceding provider as active until accepted');
     pending();
     await flush();
     check(active('claude') && seed.prefs.Engine === 'claude' && !seed.prefs.Online && node('engine-note').textContent.includes('Claude'), 'verified readiness allows normal saving');
+    check(!node('claude-preferences-row').hidden && node('codex-streaming-row').hidden, 'Claude shows only Claude controls');
     defer = false;
     engine('local').click();
     await flush();
