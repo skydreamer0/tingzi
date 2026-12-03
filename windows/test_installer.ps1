@@ -315,7 +315,11 @@ foreach ($name in 'v0.99.0', 'v0.6.0') {
 Uninstall 'mixed-folder-uninstall'
 Check ((Get-FileHash -LiteralPath $keptPhrases).Hash -ceq $firstPhrasesHash) 'second removal leaves the first preserved word list intact'
 Check ((Get-FileHash -LiteralPath $secondCopy).Hash -ceq $secondPhrasesHash) 'different content is preserved separately by checksum'
-Check ((Get-FileHash -LiteralPath $keptCin).Hash -ceq $wordListHash -and @(Get-ChildItem -LiteralPath (Join-Path $data 'kept-after-uninstall') -Filter 'Tingzi.cin.*' -File).Count -eq 0) 'same word list remains intact without a duplicate'
+# Win32 treats a trailing .* as optional in the FileSystem provider's -Filter.
+# Match the literal dotted prefix, so the original is not counted as its own duplicate.
+$duplicateCin = @(Get-ChildItem -LiteralPath (Join-Path $data 'kept-after-uninstall') -File -Force |
+    Where-Object { $_.Name.StartsWith('Tingzi.cin.', [StringComparison]::OrdinalIgnoreCase) })
+Check ((Get-FileHash -LiteralPath $keptCin).Hash -ceq $wordListHash -and $duplicateCin.Count -eq 0) 'same word list remains intact without a duplicate'
 Check (!(Test-Path $uninstallKey)) 'mixed-folder uninstall removes the apps entry'
 Check (!(Test-Path (Join-Path $root "v$($entry.DisplayVersion)"))) 'mixed-folder uninstall removes the owned version folder'
 Check ((Get-Content (Join-Path $root 'unrelated.txt')) -eq 'unrelated file') 'mixed-folder uninstall preserves an unrelated file'
