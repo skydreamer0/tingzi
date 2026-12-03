@@ -12,6 +12,10 @@ publish = false
 name = "Tingzi"
 path = "src/main.rs"
 
+[features]
+# Windows-only portable QA build, never enabled for the installed product.
+b2-preview = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -93,7 +93,8 @@ pub struct Panel {
     api_key_set: bool,
     /// Whether a key for the refinement service is stored; that key never reaches the page either.
     refine_key_set: bool,
-    version: &'static str,
+    version: String,
+    b2_preview: bool,
     has_keyboard: bool,
     has_learning: bool,
     has_word_list: bool,
@@ -118,7 +119,8 @@ pub fn load_settings(app: AppHandle) -> Panel {
         shortcut_bound: keys.bound(),
         api_key_set: crate::secret::exists(),
         refine_key_set: crate::secret::refine_exists(),
-        version: env!("CARGO_PKG_VERSION"),
+        version: crate::preview::version(),
+        b2_preview: crate::preview::ACTIVE,
         has_keyboard: paths::tool("TingziKeyboard.exe").is_some(),
         has_learning: paths::tool("TingziLearning.exe").is_some(),
         has_word_list: paths::word_list().is_some(),
@@ -314,7 +316,7 @@ pub fn open(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let _ = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("settings.html".into()))
-            .title(format!("{} · 設定", crate::sys::TITLE))
+            .title(format!("{} · 設定", crate::preview::title(crate::sys::TITLE)))
             .inner_size(860.0, 660.0)
             .min_inner_size(660.0, 460.0)
             .center()
@@ -387,6 +389,7 @@ pub fn report_build() -> String {
 /// Nothing is sent by the app; the user sees the issue in the browser and decides whether to submit it.
 #[tauri::command(async)]
 pub fn report_send(text: String) -> bool {
+    if crate::preview::ACTIVE { return false; }
     report::note("開啟 GitHub 問題回報頁");
     let _ = crate::deliver::copy(&text);
     dialogs::open(&report::issue_address(&text, &report::version_line()))

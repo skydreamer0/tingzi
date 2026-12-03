@@ -7,6 +7,9 @@ use std::path::PathBuf;
 pub use crate::sys::{data, install};
 
 pub fn word_list() -> Option<PathBuf> {
+    if crate::preview::ACTIVE {
+        return std::env::current_exe().ok()?.parent().map(|p| p.join("phrases.txt")).filter(|p| p.is_file());
+    }
     install().map(|folder| folder.join("phrases.txt")).filter(|file| file.is_file())
 }
 

@@ -319,6 +319,7 @@ pub fn update_state() -> UpdateState {
 /// The page's button: asks even when the automatic check is off, because the user pressed it.
 #[tauri::command(async)]
 pub fn update_check() -> Result<UpdateState, String> {
+    if crate::preview::ACTIVE { return Err(crate::preview::OFFLINE.into()); }
     check_now()
 }
 
@@ -386,6 +387,7 @@ fn run_installer(file: &Path, quiet: bool) -> bool {
 /// for this system, opens the release page. Returns what the page tells the user.
 #[tauri::command(async)]
 pub fn update_install(app: AppHandle) -> Result<String, String> {
+    if crate::preview::ACTIVE { return Err(crate::preview::OFFLINE.into()); }
     let offered = state(load()).offered.ok_or("目前已是最新版。")?;
     let Some(installer) = offered.installer else {
         return if crate::dialogs::open(&offered.page) {

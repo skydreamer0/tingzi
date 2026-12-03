@@ -398,6 +398,7 @@ pub fn altered(original: &str, refined: &str) -> bool {
 
 /// One client per service and proxy, so the connection stays open between dictations.
 fn client(service: &Service) -> Result<Client, Failure> {
+    if crate::preview::ACTIVE { return Err(Failure::Unreachable); }
     type Kept = (String, Option<String>, Client);
     static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
     let proxy = if service.on_this_computer { None } else { crate::recognise::proxy_for(&service.host) };

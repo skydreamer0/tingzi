@@ -111,6 +111,7 @@ pub fn warm(address: &str) {
 
 /// One client per service and proxy, so the connection stays open between dictations.
 fn client(service: &Service) -> Result<Client, String> {
+    if crate::preview::ACTIVE { return Err(crate::preview::OFFLINE.into()); }
     type Kept = (String, Option<String>, Client);
     static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
     let proxy = if service.on_this_computer { None } else { crate::recognise::proxy_for(&service.host) };

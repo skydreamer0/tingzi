@@ -464,6 +464,7 @@ fn unpack(zip: &Path, folder: &Path) -> Result<PathBuf, String> {
 pub(crate) const CHUNK: u64 = 4 * 1024 * 1024;
 
 pub(crate) fn client(url: &str) -> Result<reqwest::blocking::Client, String> {
+    if crate::preview::ACTIVE { return Err(crate::preview::OFFLINE.into()); }
     let host = url.split('/').nth(2).unwrap_or_default();
     let mut builder = reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(180));
     if let Some(proxy) = recognise::proxy_for(host) {

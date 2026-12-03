@@ -840,6 +840,7 @@ fn secret_target(name: &str) -> String {
 }
 
 pub fn secret_read(name: &str) -> Option<String> {
+    if crate::preview::ACTIVE { return None; }
     let target = HSTRING::from(secret_target(name));
     let mut found: *mut CREDENTIALW = std::ptr::null_mut();
     // SAFETY: CredReadW fills `found` with a buffer Windows owns, which is read and then freed with CredFree.
@@ -853,6 +854,7 @@ pub fn secret_read(name: &str) -> Option<String> {
 
 /// Stores `key` under `name` for this Windows user, replacing any earlier one.
 pub fn secret_store(name: &str, key: &str) -> bool {
+    if crate::preview::ACTIVE { return false; }
     let mut target = wide(&secret_target(name));
     let mut blob = key.as_bytes().to_vec();
     let credential = CREDENTIALW {
@@ -869,6 +871,7 @@ pub fn secret_store(name: &str, key: &str) -> bool {
 }
 
 pub fn secret_clear(name: &str) {
+    if crate::preview::ACTIVE { return; }
     // SAFETY: the target name is a valid string for the length of the call.
     let _ = unsafe { CredDeleteW(&HSTRING::from(secret_target(name)), CRED_TYPE_GENERIC, 0) };
 }
@@ -923,20 +926,28 @@ const ENGINE_KEY: &str = r"Software\Tingzi\Engine";
 const LOOK_KEY: &str = r"Software\Tingzi\Appearance";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-/// The Zhuyin text service's choices, which it reads from the registry when an application loads it:
-/// keyboard layout, staged segmentation, candidate size and composition line size. None for one not set.
+// Keep preview settings separate from the installed TSF registry.
+fn profile_registry(key: &str) -> String {
+    if crate::preview::ACTIVE {
+        format!(r"Software\Tingzi\B2Preview\{}\{}", crate::preview::SHA, key.rsplit('\\').next().unwrap_or(key))
+    } else {
+        key.into()
+    }
+}
+
+/// Keyboard layout, staged segmentation, candidate size and composition line size.
 pub fn zhuyin_choices() -> [Option<u32>; 4] {
     let user = RegKey::predef(HKEY_CURRENT_USER);
-    let number = |key: &str, name: &str| user.open_subkey(key).and_then(|key| key.get_value::<u32, _>(name)).ok();
+    let number = |key: &str, name: &str| user.open_subkey(profile_registry(key)).and_then(|key| key.get_value::<u32, _>(name)).ok();
     [number(ENGINE_KEY, "KeyboardLayout"), number(ENGINE_KEY, "StagedSegmentation"), number(LOOK_KEY, "CandidateDIP"), number(LOOK_KEY, "CompositionDIP")]
 }
 
 pub fn store_zhuyin_choices(layout: u32, staged: u32, candidate_size: u32, line_size: u32) -> std::io::Result<()> {
     let user = RegKey::predef(HKEY_CURRENT_USER);
-    let (engine, _) = user.create_subkey(ENGINE_KEY)?;
+    let (engine, _) = user.create_subkey(profile_registry(ENGINE_KEY))?;
     engine.set_value("KeyboardLayout", &layout)?;
     engine.set_value("StagedSegmentation", &staged)?;
-    let (look, _) = user.create_subkey(LOOK_KEY)?;
+    let (look, _) = user.create_subkey(profile_registry(LOOK_KEY))?;
     look.set_value("CandidateDIP", &candidate_size)?;
     look.set_value("CompositionDIP", &line_size)
 }
@@ -945,17 +956,18 @@ pub fn store_zhuyin_choices(layout: u32, staged: u32, candidate_size: u32, line_
 /// text, and draws its windows, by the same ones.
 pub fn share_with_text_service(simplified: bool, appearance: u32) -> std::io::Result<()> {
     let user = RegKey::predef(HKEY_CURRENT_USER);
-    user.create_subkey(ENGINE_KEY)?.0.set_value("SimplifiedOutput", &u32::from(simplified))?;
-    user.create_subkey(LOOK_KEY)?.0.set_value("Theme", &appearance)
+    user.create_subkey(profile_registry(ENGINE_KEY))?.0.set_value("SimplifiedOutput", &u32::from(simplified))?;
+    user.create_subkey(profile_registry(LOOK_KEY))?.0.set_value("Theme", &appearance)
 }
 
 pub fn shared_choices_match(simplified: bool, appearance: u32) -> bool {
     let user = RegKey::predef(HKEY_CURRENT_USER);
-    user.open_subkey(ENGINE_KEY).and_then(|key| key.get_value::<u32, _>("SimplifiedOutput")).ok() == Some(u32::from(simplified))
-        && user.open_subkey(LOOK_KEY).and_then(|key| key.get_value::<u32, _>("Theme")).ok() == Some(appearance)
+    user.open_subkey(profile_registry(ENGINE_KEY)).and_then(|key| key.get_value::<u32, _>("SimplifiedOutput")).ok() == Some(u32::from(simplified))
+        && user.open_subkey(profile_registry(LOOK_KEY)).and_then(|key| key.get_value::<u32, _>("Theme")).ok() == Some(appearance)
 }
 
 pub fn login_state() -> std::io::Result<bool> {
+    if crate::preview::ACTIVE { return Ok(false); }
     match RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY).and_then(|run| run.get_value::<String, _>("Tingzi")) {
         Ok(value) => {
             let exe = std::env::current_exe()?;
@@ -971,11 +983,13 @@ pub fn login_state() -> std::io::Result<bool> {
 }
 
 pub fn starts_at_login() -> bool {
+    if crate::preview::ACTIVE { return false; }
     // Keep the upgrade behavior: an older application's entry still counts as present.
     RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY).and_then(|run| run.get_value::<String, _>("Tingzi")).is_ok()
 }
 
 pub fn set_login_start(enabled: bool) -> std::io::Result<()> {
+    if crate::preview::ACTIVE { return if enabled { Err(std::io::Error::new(std::io::ErrorKind::Unsupported, crate::preview::OFFLINE)) } else { Ok(()) }; }
     let (run, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY)?;
     if enabled {
         let program = std::env::current_exe()?;
@@ -1006,7 +1020,8 @@ pub fn system_proxy(host: &str) -> Option<String> {
 
 /// The user's settings, words and window position.
 pub fn data() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Tingzi")
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
+    if crate::preview::ACTIVE { root.join("Tingzi-B2-Preview").join(crate::preview::SHA) } else { root.join("Tingzi") }
 }
 
 /// The user's home folder.
@@ -1017,6 +1032,7 @@ pub fn home() -> PathBuf {
 /// The installed folder that holds the word list and the Zhuyin tools.
 /// The app sits one level below it when installed; a development build uses the newest installed version.
 pub fn install() -> Option<PathBuf> {
+    if crate::preview::ACTIVE { return None; }
     let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.to_path_buf()));
     if let Some(folder) = beside.filter(|folder| folder.join("phrases.txt").is_file()) {
         return Some(folder);

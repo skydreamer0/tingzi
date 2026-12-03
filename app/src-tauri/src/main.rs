@@ -22,6 +22,7 @@ mod live;
 mod live_diff;
 mod panel;
 mod paths;
+mod preview;
 mod recognise;
 mod record_gesture;
 mod refine;
@@ -111,6 +112,7 @@ fn rewrite_keys() -> Shortcut {
 /// Holds Ctrl+Alt+E while rewriting is on, and lets it go otherwise. Another program may hold it; the settings
 /// page then says so.
 pub fn rewrite_follows(app: &AppHandle, prefs: &Settings) -> bool {
+    if preview::ACTIVE { return !prefs.rewrite_selection; }
     let shortcuts = app.global_shortcut();
     let held = shortcuts.is_registered(rewrite_keys());
     match (prefs.rewrite_selection, held) {
@@ -1259,6 +1261,8 @@ impl Keys {
 
 /// The recording shortcut from the saved preferences; None when the user turned it off.
 fn shortcut(prefs: &Settings) -> Option<(Shortcut, String)> {
+    // Speech is still reachable from the tray without grabbing the daily app's key.
+    if preview::ACTIVE { return None; }
     let mut keys = prefs.hotkey();
     // A development override keeps this app from fighting the installed voice window for the same keys.
     if let Some(letter) = std::env::var("TINGZI_RECORD_KEY").ok().and_then(|value| value.bytes().next()).filter(u8::is_ascii_alphabetic) {
@@ -1296,9 +1300,9 @@ fn tray_tooltip(state: &str) -> String {
         "done" => "文字已就緒",
         "retry" => "等待重試",
         "error" => "需要處理",
-        _ => return sys::TITLE.to_owned(),
+        _ => return preview::title(sys::TITLE),
     };
-    format!("{}｜{label}", sys::TITLE)
+    format!("{}｜{label}", preview::title(sys::TITLE))
 }
 
 fn refresh_tray_tooltip(app: &AppHandle) {
@@ -1450,6 +1454,19 @@ fn refine_text(text: &str) -> i32 {
 }
 
 fn main() {
+    if preview::ACTIVE {
+        let Some(local) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).filter(|p| p.is_absolute()) else {
+            eprintln!("B2 preview requires an absolute LocalAppData folder.");
+            std::process::exit(2);
+        };
+        let dir = local.join("Tingzi-B2-Preview").join(preview::SHA);
+        // Before any WebView or provider is created. Never reuse the daily browser profile.
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir.join("WebView2"));
+        if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--b2-build-info")) {
+            println!("{}\ncommit {}\nprofile {}", preview::version(), preview::SHA, dir.display());
+            return;
+        }
+    }
     // The editor callback never starts a second floating window or forwards a file via general IPC.
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--claude-draft-editor")) {
@@ -1588,13 +1605,13 @@ fn main() {
                 show(app.handle(), "error", "錄音快捷鍵被其他程式占用，請點圖示錄音或到設定更換", "", false);
             }
             // Another program may hold this one; pasting the last dictation is then only in the window.
-            let _ = app.global_shortcut().register(last_keys());
+            if !preview::ACTIVE { let _ = app.global_shortcut().register(last_keys()); }
             rewrite_follows(app.handle(), &Settings::load());
             claudio_hotkey::configure(app.handle());
             build_tray(app)?;
             panel::follow_upgrade();
             panel::welcome_first_run(app.handle());
-            update::start(app.handle());
+            if !preview::ACTIVE { update::start(app.handle()); }
             let handle = app.handle().clone();
             instance::listen(move |request| {
                 let app = handle.clone();
@@ -1668,7 +1685,7 @@ mod tests {
             ("error", "需要處理"),
         ] {
             let tooltip = tray_tooltip(state);
-            assert_eq!(tooltip, format!("{}｜{label}", sys::TITLE));
+            assert_eq!(tooltip, format!("{}｜{label}", preview::title(sys::TITLE)));
             assert!(tooltip.encode_utf16().count() < 64);
         }
         assert_eq!(tray_tooltip("error: unexpected transcript or account detail"), sys::TITLE);

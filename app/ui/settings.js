@@ -130,6 +130,7 @@ function fill() {
   byId('accent').value = prefs.SystemAccent ? '1' : '0';
   byId('startup').checked = panel.startup;
   byId('version').textContent = '版本 ' + panel.version;
+  if (panel.b2_preview) byId('startup').disabled = true;
 
   for (const id of ['manage-words', 'manage-voice-words', 'manage-templates']) byId(id).disabled = !panel.has_word_list;
   if (!panel.has_word_list) byId('words-note').textContent = '找不到注音詞庫，請重新安裝完整套件。';

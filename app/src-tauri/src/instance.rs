@@ -37,6 +37,8 @@ const SIGNALS: [(&str, Request); 9] = [
 
 /// A development build started with TINGZI_RECORD_KEY uses its own names, so it can run beside the installed app.
 fn name(base: &str) -> String {
+    // A daily or old Dev instance cannot receive requests from this build.
+    if crate::preview::ACTIVE { return format!("{base}-B2-{}", crate::preview::SHA); }
     let suffix = if std::env::var_os("TINGZI_RECORD_KEY").is_some() { "Dev" } else { "" };
     format!("{base}{suffix}")
 }
@@ -132,6 +134,20 @@ mod tests {
             assert_eq!(receive(delivered, dir.path()), request);
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn preview_names_separate_lock_and_all_signals_from_daily_and_dev() {
+        if crate::preview::ACTIVE {
+            for base in std::iter::once("TingziFloat020").chain(SIGNALS.iter().map(|(n, _)| *n)) {
+                let actual = name(base);
+                assert_ne!(actual, base);
+                assert_ne!(actual, format!("{base}Dev"));
+                assert!(actual.ends_with(crate::preview::SHA));
+            }
+        } else if std::env::var_os("TINGZI_RECORD_KEY").is_none() {
+            assert_eq!(name("TingziFloat020"), "TingziFloat020");
+        }
     }
 
     #[test]

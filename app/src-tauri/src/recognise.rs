@@ -36,6 +36,7 @@ const NOT_READY: &str = "本機語音模型尚未就緒，請到設定的「語�
 
 /// Why `engine` cannot be used with these choices right now; None when it can be tried.
 pub fn problem(engine: Engine, prefs: &Settings) -> Option<String> {
+    if crate::preview::ACTIVE && engine != Engine::Local { return Some(crate::preview::OFFLINE.into()); }
     match engine {
         Engine::Local => local_parts(prefs.local_model.as_deref(), prefs.gpu).is_none().then(|| NOT_READY.into()),
         Engine::Codex => None,
@@ -112,6 +113,7 @@ pub(crate) fn check_active(cancelled: &dyn Fn() -> bool) -> Result<(), String> {
 
 /// Recognises 16 kHz mono WAV bytes with `engine`. Blocks; call it off the UI thread.
 pub fn run(engine: Engine, prefs: &Settings, wav: Vec<u8>, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    if crate::preview::ACTIVE && engine != Engine::Local { return Err(crate::preview::OFFLINE.into()); }
     check_active(cancelled)?;
     let result = match engine {
         Engine::Claude => Err(claude::problem(claude::Action::Wav, &prefs.claude_dictation)
@@ -186,6 +188,7 @@ fn drop_echo(heard: String, hint: &str) -> String {
 const LARGEST_UPLOAD: usize = 50 * 1024 * 1024;
 
 pub fn codex_sign_in_present() -> bool {
+    if crate::preview::ACTIVE { return false; }
     auth_file().is_file()
 }
 
@@ -196,6 +199,7 @@ fn auth_file() -> PathBuf {
 
 /// Sends WAV bytes to Codex and returns the recognised text. Blocks; call it off the UI thread.
 fn online(wav: Vec<u8>, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    if crate::preview::ACTIVE { return Err(crate::preview::OFFLINE.into()); }
     if wav.len() <= 44 {
         return Err("沒有錄到聲音".into());
     }
@@ -320,6 +324,7 @@ pub fn own_root() -> PathBuf {
 /// The folders the local recogniser may be in: the app's own first, then the one named in
 /// `voice-root.txt`, written when the local recogniser was set up by hand.
 fn roots() -> Vec<PathBuf> {
+    if crate::preview::ACTIVE { return vec![own_root()]; }
     let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("voice-root.txt")));
     let installed = crate::paths::install().map(|folder| folder.join("TingziFloat").join("voice-root.txt"));
     let named = [beside, installed].into_iter().flatten().find_map(|file| std::fs::read_to_string(file).ok());
