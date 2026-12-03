@@ -281,6 +281,9 @@ B2 的行為——讀本機 `.credentials.json`，自己組 WebSocket 打上去�
 | `app/ui/settings.html` | 拿掉 Claude 引擎按鈕寫死的 `disabled` |
 | `.github/workflows/windows.yml`／`macos.yml` | `check_claude_release.py` 那一步標成 `if: false`，附「PERSONAL BRANCH ONLY，勿合併」註解；腳本本體不動 |
 | `claude_live.rs` | 定稿時若從頭到尾沒定位到欄位、也確實沒寫進任何字，改走和其他引擎一樣的複製＋貼上（`confirmed.deliver(Insert, …)`）。原本是這樣一律停在預覽、浮窗因此不會自動收起來；曾經拒絕或超時的欄位仍然不重送。另外補一行 `Claude 送出：插入 …，{訊息}` 日誌——Claude 輪次原本在日誌裡只有開始／停止錄音 |
+| 錄音動畫（2026-12-04） | Claude 輪次原本不發 `level` 事件，而浮窗的聲波只由 `--level` 驅動（`app/style.css` 的 `[data-state="recording"] .key-bar`），所以按下去之後 bars 是不動的——這就是「不確定有沒有錄音」的原因。現在 `audio/b2/source.rs` 的 `Drain` 記下本輪最強的一格，`recognise/coordinator.rs` 以 `take_level()` 交出，`recognise/claude.rs` 每 40 ms 發一個 `Update::Level`，`claude_live.rs` 再轉成 `main.rs::publish_level` 的 `level` 事件。同一時間按下即呼叫 `Preview::begin(id)`（`recognise/presentation.rs` 本來就要求錄音擁有者做這件事），訊息改成「錄音中，等 Claude 連線」讓頁面開始計秒 |
+| 收尾等待（2026-12-04） | `recognise/claude_wire.rs`：送出 `CloseStream` 後若 1.2 秒沒有新文字，就以安定的尾稿結算，不再一路等到 5 秒的 `FINAL_DEADLINE`。仍在連續修稿時照舊等到 5 秒，完全沒收到文字仍是 `NO_DATA` 1.5 秒。結算出來的依然是回復稿（`Update::Recovered` → 寫進預覽，不自動插入），本分支沒有把未確認的文字當成服務確認過的定稿 |
+| 計時日誌（2026-12-04） | `claude_live.rs` 補 `Claude 可以說話：連線 {ms}` 與 `Claude 定稿抵達：{ms}`，連同 `Claude 送出：插入 …` 一起進診斷報告。網路端的停頓要憑這些數字判斷，不要憑感覺調參數 |
 | 版號 | `Cargo.toml`、`Cargo.lock`、`tauri.conf.json`、`windows/package_release.py` 寫成 `0.11.0-claude`，讓啟動日誌與設定頁看得出跑的是自用版。`parts()` 不認得預發布字串，因此檢查更新永遠不會再提示正式版（連降回 `v0.10.0` 的機率一起消掉）；`windows/upgrade.cpp` 仍指 `v0.11.0`，因為這條分支是蓋檔案而非跑安裝程式 |
 
 **沒動的部分**：`panel.rs`、`claudio_hotkey.rs`、`main.rs`、`settings.js` 全以 `product_available()`／`claude_product_available` 為準，閘門一開就自動恢復；`PRODUCT_UNAVAILABLE` 常數與 `report.rs` 那個 match 分支留著（本分支已不會抵達），是為了讓這條分支之後還能和 main 對接。同意開關 `use_claude_login` 維持預設關閉。
@@ -303,7 +306,9 @@ claude-personal.cmd
 
 ### 7.4 尚未驗證
 
-`cargo test`（399 項）與建置由本機代替 CI（這個分支不該依賴 Actions 的 Claude 斷言）。12-04 第一次實機試說：辨識有出貨、文字正確，但**跨程式插入沒發生**（就是上面那條 fallback 要處理的），所以真實麥克風的一輪成功插入、快捷鍵、zh-TW 辨識品質、斷線分支與 macOS 都還沒驗。`64fedda` 帶進來的 TSF 待命提示需要新的 DLL 才會動，只蓋 `TingziFloat.exe` 時那條提示保持不出現（`Local\TingziProfileV1-*` 事件找不到即回 `false`），不影響錄音、貼入與注音。
+`cargo test`（400 項）與建置由本機代替 CI（這個分支不該依賴 Actions 的 Claude 斷言）。12-04 第一次實機試說：辨識有出貨、文字正確，但**跨程式插入沒發生**（就是上面那條 fallback 要處理的）、**放開之後要等一陣子才有反應**、**按下去看不到有沒有在錄音**。後兩項是這一節最後三列改動的目標，都還沒在實機上驗過：CI 只能證明協定與測試，無法證明浮窗真的動了。
+
+驗的時候看診斷報告的三行數字，不要再憑感覺：`Claude 可以說話：連線 {ms}`（12-01 實測 839～1,330 ms）、`Claude 定稿抵達：{ms}`（放開到結算，尾稿安定時應該在 1.2 秒上下）、`Claude 送出：插入 …`。若 `定稿抵達` 還是幾秒，代表服務在 CloseStream 之後仍連續送修訂，那就得改回較長的靜音窗口或調 `endpointing_ms`，有數字才知道是哪一種。真實麥克風的一輪成功插入、快捷鍵、zh-TW 辨識品質、斷線分支與 macOS 都還沒驗。`64fedda` 帶進來的 TSF 待命提示需要新的 DLL 才會動，只蓋 `TingziFloat.exe` 時那條提示保持不出現（`Local\TingziProfileV1-*` 事件找不到即回 `false`），不影響錄音、貼入與注音。
 
 ---
 
