@@ -149,3 +149,24 @@ const verify = String.raw`
 })();
 `;
 runDomSmoke('index.html', 'Voice overlay', preload, verify);
+
+const verifyReopen = String.raw`
+(async () => {
+  const output = document.querySelector('#smoke');
+  const turn = () => new Promise(resolve => setTimeout(resolve, 10));
+  try {
+    await turn(); registerVoice(); await turn();
+    deliverFacts({ state: 'done', message: '結果保留在預覽', text: '合成稿', layout: 'editor',
+      platform: 'windows', mode: '', shortcut: 'Ctrl+Alt+R', text_size: 20, appearance: 0,
+      side: { left: false, above: false }, streaming_preview: { version: 1, recording_id: null, sentences: [] } });
+    await turn(); byId('copy-all').click(); finishCopy(true); await turn();
+    emit('edit-requested', 'history');
+    await new Promise(resolve => setTimeout(resolve, 710));
+    if (calls.includes('hide_capsule') || document.activeElement !== byId('history')) {
+      throw Error('an older copy hid explicitly reopened history');
+    }
+    output.textContent = 'PASS 1';
+  } catch (error) { output.textContent = 'FAIL ' + error.message; }
+})();
+`;
+runDomSmoke('index.html', 'Explicit history after copy', preload, verifyReopen);

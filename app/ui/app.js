@@ -277,6 +277,10 @@ function focusRequestedEditor() {
   focusRequest = null;
 }
 function requestEditor(target) {
+  // An explicit re-open wins even when the shape was already Editor and a
+  // previous copy is still waiting before hiding it.
+  round++;
+  stopSettling();
   focusRequest = target;
   focusRequestedEditor();
 }
@@ -355,7 +359,6 @@ mic.addEventListener('contextmenu', event => { event.preventDefault(); invoke('a
 byId('copy').addEventListener('click', copyAndPutAway);
 byId('copy-all').addEventListener('click', copyAndPutAway);
 byId('edit').addEventListener('click', async () => {
-  round++;
   requestEditor(editor);
   try { await invoke('arrange', { shape: 'editor' }); }
   catch { focusRequest = null; }
