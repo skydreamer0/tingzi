@@ -122,7 +122,11 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
                             let cleaned = crate::clean(&confirmed.text, &here);
                             confirmed.text = crate::finish_voice_text(&cleaned, &here, rule.as_ref());
                             history_final = history.take().map(|permit| (permit, confirmed.text.clone()));
-                            if here.mode() == deliver::Mode::Insert {
+                            // A directed write needs an EDIT control proved at the original caret, so most
+                            // programs never anchor. Nothing was written then, so send it the way the other
+                            // engines do. A field that refused or timed out keeps its no-fallback promise.
+                            let unanchored = field.anchor.is_none() && field.typed.is_empty() && !field.unknown;
+                            if here.mode() == deliver::Mode::Insert && !unanchored {
                                 field.finish(confirmed.text, &valid, &control)
                             } else {
                                 let visible = confirmed.text.clone();
@@ -348,6 +352,7 @@ fn post_terminal(app: &AppHandle, id: NonZeroU64, control: &RoundControl, termin
         if kept && matches!(state, "idle" | "error") {
             message = format!("{message}・{KEPT_IN_FIELD}");
         }
+        crate::report::note(format!("Claude 送出：插入 {inserted}，{message}"));
         finish(app, state, message, text, expand, inserted);
     });
 }
@@ -460,8 +465,9 @@ mod tests {
         assert_eq!(worker.join().unwrap(), ["ready", "terminal"]);
     }
 
+    // Only the caller decides to fall back to a paste; finish itself never touches the desktop.
     #[test]
-    fn no_field_proof_keeps_the_complete_final_without_touching_the_desktop() {
+    fn finish_without_anchor_keeps_the_complete_final_without_touching_the_desktop() {
         let mut field = Field { anchor: None, typed: String::new(), unknown: false };
         let c = RoundControl::default();
         let result = field.finish("原輪定稿".into(), &|| panic!("no desktop probe"), &c);
