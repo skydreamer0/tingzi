@@ -72,7 +72,7 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
     std::thread::spawn(move || {
         let current = || app.state::<Session>().run.load(SeqCst) == id.get();
         let valid = || current() && !control.cancelled() && Desktop::new(target).confirmed_target_current();
-        let mut field = Field { anchor, typed: String::new(), unknown: false, attempted: false };
+        let mut field = Field { anchor, typed: String::new(), unknown: false };
         let slot = Arc::new(Mutex::new(None));
         receiver.drain(|update| {
             if !current() { return; }
@@ -136,12 +136,12 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
                             let cleaned = crate::clean(&confirmed.text, &here);
                             confirmed.text = crate::finish_voice_text(&cleaned, &here, rule.as_ref());
                             history_final = history.take().map(|permit| (permit, confirmed.text.clone()));
-                            if here.mode() == deliver::Mode::Insert && !field.can_paste_final() {
+                            if here.mode() == deliver::Mode::Insert {
                                 field.finish(confirmed.text, &valid, &control)
                             } else {
                                 let visible = confirmed.text.clone();
                                 let accepted =
-                                    confirmed.paste_unattempted(here.mode(), &mut Desktop::new(spot), || {
+                                    confirmed.deliver(here.mode(), &mut Desktop::new(spot), || {
                                         if control.cancelled() {
                                             0
                                         } else {
@@ -245,15 +245,10 @@ impl<T> Receiver<T> {
 
 /// Refusal/uncertainty permanently revokes writes for this recording. Never fall back to
 /// a paste or a second insertion: a timed-out operation might already have been applied.
-struct Field { anchor: Option<crate::sys::LiveField>, typed: String, unknown: bool, attempted: bool }
+struct Field { anchor: Option<crate::sys::LiveField>, typed: String, unknown: bool }
 impl Field {
-    fn can_paste_final(&self) -> bool {
-        self.anchor.is_none() && !self.attempted && self.typed.is_empty() && !self.unknown
-    }
-
     fn write(&mut self, text: &str, valid: &dyn Fn() -> bool) -> bool {
         let Some(a) = self.anchor.as_ref() else { return false };
-        self.attempted = true;
         match a.apply(&self.typed, text, valid) {
             deliver::ConfirmedWrite::Inserted => { self.typed.clear(); self.typed.push_str(text); true }
             why => { self.unknown = why == deliver::ConfirmedWrite::Unknown; self.anchor = None; false }
@@ -481,7 +476,7 @@ mod tests {
 
     #[test]
     fn no_field_proof_keeps_the_complete_final_without_touching_the_desktop() {
-        let mut field = Field { anchor: None, typed: String::new(), unknown: false, attempted: false };
+        let mut field = Field { anchor: None, typed: String::new(), unknown: false };
         let c = RoundControl::default();
         let result = field.finish("原輪定稿".into(), &|| panic!("no desktop probe"), &c);
         assert!(matches!(result, Terminal::Done { outcome, text } if outcome.expand && !outcome.inserted && !outcome.copied && text == "原輪定稿"));
@@ -490,17 +485,13 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_or_uncertain_write_permanently_disables_paste_fallback() {
-        let mut field = Field { anchor: None, typed: String::new(), unknown: false, attempted: false };
-        assert!(field.can_paste_final());
-        field.attempted = true;
-        assert!(!field.can_paste_final());
-        field.unknown = true;
-        assert!(!field.can_paste_final());
-        field.typed = "先前文字".into();
-        assert!(!field.can_paste_final());
-        let result = field.finish("完整定稿".into(), &|| panic!("no desktop retry"), &RoundControl::default());
-        assert!(matches!(result, Terminal::Done { outcome, text } if !outcome.inserted && !outcome.copied && outcome.expand && text == "完整定稿"));
+    fn a_shared_window_handle_without_an_editable_field_anchor_never_pastes() {
+        let shared = deliver::Spot { window: 10, process: 20, focus: 30 };
+        let same_handle_in_another_web_field = shared;
+        assert_eq!(shared, same_handle_in_another_web_field);
+        let mut field = Field { anchor: None, typed: String::new(), unknown: false };
+        let result = field.finish("保留完整定稿".into(), &|| true, &RoundControl::default());
+        assert!(matches!(result, Terminal::Done { outcome, text } if !outcome.inserted && !outcome.copied && outcome.expand && text == "保留完整定稿"));
     }
 
     #[test]
