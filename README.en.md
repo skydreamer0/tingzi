@@ -6,7 +6,7 @@
 
 # Tingzi｜聽字
 
-The recording overlay defaults to compact mode, with optional live captions in Settings → Voice, with a preview. It hides when idle; uninserted text can still be copied. After text is inserted, it hides in about one second. The microphone test only shows the local input level; it does not transcribe or upload audio.
+The recording overlay defaults to compact mode, with optional live captions in Settings → Voice, with a preview. It hides when idle and distinguishes inserted, copied, and preview-only text. After text is inserted, it hides in about one second. The microphone test only shows the local input level; it does not transcribe or upload audio.
 
 
 
