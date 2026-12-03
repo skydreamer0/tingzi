@@ -1283,6 +1283,10 @@ fn edit(app: &AppHandle) {
     }
 }
 
+fn profile_cue_allowed(state: &str, busy: bool, has_preview: bool, visible: bool) -> bool {
+    state == "idle" && !busy && !has_preview && !visible
+}
+
 /// Carries out a request from a second launch or from the Zhuyin text service.
 fn serve(app: &AppHandle, request: Request) {
     match request {
@@ -1290,6 +1294,19 @@ fn serve(app: &AppHandle, request: Request) {
         // TSF on focus only needs the service running. Do not resurrect a hidden idle
         // icon or yesterday's transcript, or change an active dictation's current layout.
         Request::WakeOnly => {}
+        Request::ProfileReady => {
+            let session = app.state::<Session>();
+            let phase = *session.state.lock().unwrap();
+            let busy = session.working.load(Ordering::SeqCst) || session.importing.load(Ordering::SeqCst)
+                || session.recorder.lock().unwrap().is_some() || session.claude_live.lock().unwrap().is_some();
+            let visible = app.get_webview_window("capsule").and_then(|w| w.is_visible().ok()).unwrap_or(true);
+            if profile_cue_allowed(phase, busy, text_pending(app), visible) {
+                // Passive native reveal preserves the saved position and focused application.
+                // The existing round guard prevents this timer from hiding later dictation.
+                layout::reshape(app, Layout::Compact);
+                layout::hide_after_insert(app);
+            }
+        }
         Request::Settings => panel::open(app),
         Request::Edit => edit(app),
         Request::OpenWav(file) => import(app, file),
@@ -1842,6 +1859,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_cue_never_replaces_work_or_a_preview() {
+        assert!(profile_cue_allowed("idle", false, false, false));
+        for phase in ["working", "recording", "done", "retry", "error"] {
+            assert!(!profile_cue_allowed(phase, false, false, false));
+        }
+        assert!(!profile_cue_allowed("idle", true, false, false));
+        assert!(!profile_cue_allowed("idle", false, true, false));
+        assert!(!profile_cue_allowed("idle", false, false, true));
+    }
 
     #[test]
     fn only_explicit_file_input_without_a_target_can_use_global_consent() {

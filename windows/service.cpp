@@ -142,9 +142,12 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
     static bool shift(WPARAM k){return k==VK_SHIFT || k==VK_LSHIFT || k==VK_RSHIFT;}
     bool canSwitch() const {return input && !input->selecting() && !otherModifier();}
     HANDLE launchingFloat=nullptr;
-    static void signalFloat(const wchar_t* name){
+    bool profileReadyPending=false;
+    static bool signalFloat(const wchar_t* name){
         auto event=OpenEventW(EVENT_MODIFY_STATE,FALSE,name);
-        if(event){SetEvent(event);CloseHandle(event);}
+        if(!event)return false;
+        const bool sent=SetEvent(event)!=FALSE;
+        CloseHandle(event);return sent;
     }
     void indicateMode(){
 #ifndef TINGZI_STANDALONE
@@ -165,7 +168,13 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
             && GetTokenInformation(token,TokenIsAppContainer,&container,sizeof(container),&bytes) && !container;
         CloseHandle(token);if(!normal)return;
         HANDLE running=OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\TingziFloat020");
-        if(running){CloseHandle(running);signalFloat(L"Local\\TingziFloatReveal");return;}
+        if(running){
+            CloseHandle(running);
+            if(profileReadyPending){
+                if(signalFloat(L"Local\\TingziFloatProfileReady"))profileReadyPending=false;
+            }else signalFloat(L"Local\\TingziFloatReveal");
+            return;
+        }
         if(GetLastError()!=ERROR_FILE_NOT_FOUND)return;
         if(launchingFloat){
             if(WaitForSingleObject(launchingFloat,0)!=WAIT_OBJECT_0)return;
@@ -173,9 +182,9 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
         }
         Text dir=folder(module)+L"TingziFloat";Text app=dir+L"\\TingziFloat.exe";
         STARTUPINFOW info{sizeof(info)}; PROCESS_INFORMATION proc{};
-        Text command=L"\""+app+L"\" --reveal";
+        Text command=L"\""+app+(profileReadyPending?L"\" --profile-ready":L"\" --reveal");
         if(CreateProcessW(app.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&info,&proc)){
-            CloseHandle(proc.hThread);launchingFloat=proc.hProcess;
+            CloseHandle(proc.hThread);launchingFloat=proc.hProcess;profileReadyPending=false;
         }
 #endif
     }
@@ -355,7 +364,7 @@ public:
         // The standalone keyboard has no voice window to fall back to.
         if(data.byCode.empty())return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
 #else
-        if(data.byCode.empty()){note(L"找不到注音詞庫，只開啟語音浮窗");startFloat();return S_OK;}
+        if(data.byCode.empty()){note(L"找不到注音詞庫，只開啟語音浮窗");profileReadyPending=true;startFloat();return S_OK;}
 #endif
         ComPtr<ITfKeystrokeMgr> keys;
         HRESULT hr=mgr->QueryInterface(IID_PPV_ARGS(&keys));if(FAILED(hr))return hr;
@@ -371,12 +380,16 @@ public:
             if(flags&TF_TMAE_SECUREMODE)mode+=L"，安全模式";
             if(flags&TF_TMAE_CONSOLE)mode+=L"，主控台";
             if(flags&TF_TMAE_COMLESS)mode+=L"，無 COM";
+            // ActivateEx may arrive while the Windows picker owns focus. Carry the
+            // cue to the first eligible foreground callback, not every focus change.
+            profileReadyPending=true;
             startFloat();
             noteOften(activations,L"啟用"+mode);
         } else note(L"無法接收按鍵 "+hex(hr));
         return hr;
     }
     STDMETHODIMP Deactivate() override {
+        profileReadyPending=false;
         endLater();detachLayout(); ComPtr<ITfKeystrokeMgr> keys;
         ComPtr<ITfSource> source;
         if(thread && focusCookie!=TF_INVALID_COOKIE && SUCCEEDED(thread.As(&source)))source->UnadviseSink(focusCookie);
@@ -391,6 +404,7 @@ public:
         return S_OK;
     }
     STDMETHODIMP OnSetFocus(ITfDocumentMgr* doc,ITfDocumentMgr*) override {
+        if(doc && profileReadyPending)startFloat();
         if(!composingIn)return S_OK;
         ComPtr<ITfContext> next;if(doc)doc->GetTop(&next);
         if(next.Get()!=composingIn.Get())endLater();

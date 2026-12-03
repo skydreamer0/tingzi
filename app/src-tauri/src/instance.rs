@@ -11,6 +11,8 @@ pub enum Request {
     Show,
     /// Compatibility signal from the input method. Being available is not a request to show UI.
     WakeOnly,
+    /// Visual acknowledgement for an eligible activation, not a recording request.
+    ProfileReady,
     Settings,
     Edit,
     /// Recognise this WAV file, or let the user pick one when None.
@@ -23,8 +25,9 @@ pub enum Request {
     HalfWidth,
 }
 
-const SIGNALS: [(&str, Request); 9] = [
+const SIGNALS: [(&str, Request); 10] = [
     ("TingziFloatReveal", Request::WakeOnly),
+    ("TingziFloatProfileReady", Request::ProfileReady),
     ("TingziFloatShow020", Request::Show),
     ("TingziVoiceSettings", Request::Settings),
     ("TingziEditPreview", Request::Edit),
@@ -58,6 +61,7 @@ pub fn parse(arguments: &[String]) -> Option<Option<Request>> {
     match arguments {
         [] => Some(None),
         [flag] if flag == "--reveal" => Some(Some(Request::WakeOnly)),
+        [flag] if flag == "--profile-ready" => Some(Some(Request::ProfileReady)),
         [flag] if flag == "--show" => Some(Some(Request::Show)),
         [flag] if flag == "--settings" => Some(Some(Request::Settings)),
         [flag] if flag == "--edit" => Some(Some(Request::Edit)),
@@ -122,10 +126,10 @@ mod tests {
 
     #[test]
     fn switching_input_method_never_becomes_an_explicit_show() {
-        // Cold process (--reveal) and already-running process (TSF signal) take the same no-UI route.
-        // --show and its forwarded signal remain the explicit recovery paths.
+        // Routine focus wakes only; activation is a temporary cue; --show still explicitly recovers the bar.
         let dir = tempfile::tempdir().unwrap();
-        for (flag, signal, request) in [("--reveal", "TingziFloatReveal", Request::WakeOnly), ("--show", "TingziFloatShow020", Request::Show)] {
+        for (flag, signal, request) in [("--reveal", "TingziFloatReveal", Request::WakeOnly),
+            ("--profile-ready", "TingziFloatProfileReady", Request::ProfileReady), ("--show", "TingziFloatShow020", Request::Show)] {
             assert_eq!(parse(&arguments(&[flag])), Some(Some(request.clone())));
             assert_eq!(prepare_signal(&request, dir.path()), Some(signal));
             let (_, delivered) = SIGNALS.iter().find(|(name, _)| *name == signal).unwrap();
