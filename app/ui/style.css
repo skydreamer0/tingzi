@@ -328,78 +328,37 @@ html, body { background: transparent; }
   100% { opacity: 0; }
 }
 
-/* The live status/confirmation never expands to the transcript card. */
+/* The live status/confirmation never expands to the transcript card. A slim pill: a small keycap and one short line. */
 .capsule[data-layout="compact"] .bar {
-  height: 44px;
+  height: 30px;
   flex-direction: row;
-  padding: 0 10px 0 5px;
-  gap: 5px;
+  padding: 0 9px 0 3px;
+  gap: 4px;
 }
-.capsule[data-layout="compact"] .bar::before { inset: 2px; }
-.capsule[data-layout="compact"] .mic { width: 32px; height: 32px; }
-.capsule[data-layout="compact"] .key { width: 29px; height: 29px; }
-.capsule[data-layout="compact"] .status { font-size: var(--font-sm); font-variant-numeric: tabular-nums; }
+.capsule[data-layout="compact"] .bar::before { inset: 1px; }
+.capsule[data-layout="compact"] .mic { width: 24px; height: 24px; border-radius: var(--radius-md); }
+.capsule[data-layout="compact"] .key { width: 22px; height: 22px; }
+.capsule[data-layout="compact"] .status { font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
 .capsule[data-layout="compact"] :is(.tools, .detail, .meter, .streaming-preview, .editor) { display: none; }
 /* The words sit beside the keycap, whichever edge the window was dragged to. */
 .capsule[data-layout="compact"] .body { text-align: left; }
 .capsule[data-layout="compact"][data-state="done"] .status { color: var(--accent-text); }
+/* A finished insertion marks the keycap with a small check. */
+.capsule[data-layout="compact"] .done-badge {
+  right: -2px;
+  bottom: -1px;
+  width: 11px;
+  height: 11px;
+  box-shadow: 0 0 0 1px var(--pill);
+}
+.capsule[data-layout="compact"] .done-badge .glyph { width: 8px; height: 8px; stroke-width: 3.2; }
+.capsule[data-layout="compact"][data-state="done"] .done-badge { display: grid; opacity: 1; animation: none; }
 
-/* The small pill grows out of its keycap when it appears, and folds back into it before it goes,
-   the way the large pill does. --tuck is the clip that leaves only the keycap showing. */
-.capsule[data-layout="compact"] {
-  --tuck: inset(2px calc(100% - 41px) 2px 2px round 20px);
-  --whole-compact: inset(2px 2px 2px 2px round 20px);
-}
-.capsule.compact-in .bar { animation: compact-in var(--motion-base) cubic-bezier(0.2, 0.8, 0.2, 1); }
-.capsule.compact-in .mic { animation: key-in var(--motion-fast) ease-out; }
-.capsule.compact-in .body { animation: words-in var(--motion-base) ease-out; }
-@keyframes compact-in {
-  from { clip-path: var(--tuck); }
-  to { clip-path: var(--whole-compact); }
-}
-@keyframes key-in { from { opacity: 0; transform: scale(0.8); } to { opacity: 1; transform: scale(1); } }
-@keyframes words-in { 0%, 40% { opacity: 0; } 100% { opacity: 1; } }
-/* Words go first, then the pill folds, then the keycap fades; layout.rs waits the same time. */
-.capsule.compact-out .bar {
-  animation: compact-out calc(var(--motion-base) + var(--motion-fast)) cubic-bezier(0.4, 0, 0.6, 1) forwards;
-}
-.capsule.compact-out .body { opacity: 0; transition: opacity var(--motion-fast) ease-in; }
-@keyframes compact-out {
-  0% { clip-path: var(--whole-compact); opacity: 1; transform: none; }
-  60% { clip-path: var(--tuck); opacity: 1; transform: none; }
-  100% { clip-path: var(--tuck); opacity: 0; transform: scale(0.9); }
-}
+/* The only motion of the small pill: it fades in when it appears and fades out before it goes
+   (layout.rs waits the same time). The keycap's bars still follow the voice while recording. */
+.capsule.compact-in .bar { animation: compact-fade-in var(--motion-fast) ease-out; }
+.capsule.compact-out .bar { animation: compact-fade-out var(--motion-fast) ease-in forwards; }
+@keyframes compact-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes compact-fade-out { from { opacity: 1; } to { opacity: 0; } }
 /* Hidden, the page holds an empty frame, so the next appearance never flashes the last one first. */
 .capsule.gone .bar { opacity: 0; }
-
-/* A finished insertion marks the keycap with a check that pops in and stays until the pill goes. */
-.capsule[data-layout="compact"] .done-badge {
-  right: -3px;
-  bottom: -1px;
-  width: 15px;
-  height: 15px;
-  box-shadow: 0 0 0 1.5px var(--pill);
-}
-.capsule[data-layout="compact"] .done-badge .glyph { width: 11px; height: 11px; stroke-width: 3; }
-.capsule[data-layout="compact"][data-state="done"] .done-badge {
-  display: grid;
-  animation: badge-pop var(--motion-base) cubic-bezier(0.3, 1.5, 0.6, 1) forwards;
-}
-@keyframes badge-pop {
-  from { opacity: 0; transform: scale(0.4); }
-  to { opacity: 1; transform: scale(1); }
-}
-
-/* A new state's words replace the old ones with a short rise, not a jump; the clock ticking does not. */
-.capsule[data-layout="compact"] .status.swap { animation: status-in var(--motion-fast) ease-out; }
-@keyframes status-in {
-  from { opacity: 0.2; transform: translateY(3px); }
-  to { opacity: 1; transform: none; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .capsule.compact-in :is(.bar, .mic, .body), .capsule[data-layout="compact"] .status.swap { animation: none; }
-  .capsule.compact-out .bar { animation-name: compact-fade; }
-  .capsule[data-layout="compact"][data-state="done"] .done-badge { animation: none; opacity: 1; }
-}
-@keyframes compact-fade { from { opacity: 1; } to { opacity: 0; } }

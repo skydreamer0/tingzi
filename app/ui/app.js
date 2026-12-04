@@ -110,7 +110,6 @@ function elapsed() {
   return `錄音中 ${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-let shownState = '';
 function render() {
   // The timer also runs when reduced motion disables animation frames.
   releaseStaleLevel();
@@ -130,13 +129,6 @@ function render() {
   status.title = textInBar ? text : state === 'recording' && substitute ? `${substitute}。${message}` : message;
   detail.textContent = textInBar ? message : state === 'recording' ? substitute : state === 'idle' && mode ? `注音輸入法：${mode}` : '';
   detail.title = state === 'recording' ? substitute : '';
-  // A changed state, not the ticking clock, plays the words' short rise in the small pill.
-  if (state !== shownState) {
-    shownState = state;
-    status.classList.remove('swap');
-    void status.offsetWidth;
-    status.classList.add('swap');
-  }
   mic.setAttribute('aria-pressed', String(state === 'recording'));
   mic.setAttribute('aria-label', micLabels[state] || '開始錄音');
   mic.title = mic.getAttribute('aria-label');
@@ -320,14 +312,14 @@ function requestEditor(target) {
   focusRequestedEditor();
 }
 
-// The small pill grows out of its keycap when it appears: from hidden, or from another shape.
+// The small pill fades in when it appears: from hidden, or from another shape.
 function compactIn() {
   capsule.classList.remove('gone', 'compact-out', 'compact-in');
   if (still.matches) return;
   void capsule.offsetWidth;
   capsule.classList.add('compact-in');
   clearTimeout(timers.compact);
-  timers.compact = setTimeout(() => capsule.classList.remove('compact-in'), PILL_MS + 60);
+  timers.compact = setTimeout(() => capsule.classList.remove('compact-in'), CARD_MS + 60);
 }
 
 // Rust hides the window once this has played (COMPACT_OUT_MS in layout.rs).

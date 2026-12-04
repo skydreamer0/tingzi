@@ -27,6 +27,8 @@ pub enum Layout {
 
 /// The height of the keycap's row, which every shape shares, in logical pixels.
 const ROW: f64 = 72.0;
+/// The slim status pill of a dictation: a small keycap and one short line of words.
+const COMPACT: (f64, f64) = (120.0, 30.0);
 const STREAMING_HEIGHT: f64 = 192.0;
 
 impl Layout {
@@ -34,7 +36,7 @@ impl Layout {
     fn size(self, short: bool) -> (f64, f64) {
         match self {
             Layout::Docked => (ROW, ROW),
-            Layout::Compact => (184.0, 44.0),
+            Layout::Compact => COMPACT,
             Layout::Bar if short => (240.0, ROW),
             Layout::Bar => (460.0, ROW),
             Layout::Editor => (460.0, 280.0),
@@ -94,7 +96,7 @@ impl Area {
 /// Where a window of `size` goes, and whether the editor opens above the keycap's row.
 /// The keycap's row stays where the user left it; the window is kept fully inside `area`.
 fn corner(layout: Layout, size: (i32, i32), area: Area, scale: f64, saved: &Saved) -> ((i32, i32), bool) {
-    let row = ((if layout == Layout::Compact { 44.0 } else { ROW }) * scale).round() as i32;
+    let row = ((if layout == Layout::Compact { COMPACT.1 } else { ROW }) * scale).round() as i32;
     let x = if layout == Layout::Compact && saved.dock_y.is_none() {
         area.left + (area.right - area.left - size.0) / 2
     } else if saved.dock_left { area.left } else { area.right - size.0 };
@@ -283,7 +285,7 @@ pub fn hide(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("capsule") {
         let _ = window.hide();
     }
-    // The page keeps its last frame while hidden; it clears it so the next small pill grows in afresh.
+    // The page keeps its last frame while hidden; it clears it so the next small pill fades in afresh.
     let _ = app.emit("hidden", ());
 }
 
@@ -318,7 +320,7 @@ pub fn hide_after_insert(app: &AppHandle) {
         if ROUND.load(Ordering::SeqCst) != round || current(&app) != Layout::Compact {
             return;
         }
-        // The page folds the small pill into its keycap and fades it, then the window goes.
+        // The page fades the small pill out, then the window goes.
         let _ = app.emit("compact-out", ());
         std::thread::sleep(Duration::from_millis(COMPACT_OUT_MS));
         let handle = app.clone();
@@ -330,9 +332,8 @@ pub fn hide_after_insert(app: &AppHandle) {
     });
 }
 
-/// How long the page takes to put the small pill away: the fold (`motion.base`) then the fade
-/// (`motion.fast`). style.css plays `compact-out` for the same time.
-const COMPACT_OUT_MS: u64 = FOLD_MS + CARD_MS;
+/// How long the page takes to fade the small pill away: `motion.fast`, as style.css plays `compact-out`.
+const COMPACT_OUT_MS: u64 = CARD_MS;
 
 fn work_layout(captions: bool) -> Layout {
     if captions { Layout::Bar } else { Layout::Compact }
@@ -564,9 +565,9 @@ mod tests {
 
     #[test]
     fn compact_centers_on_first_use_then_keeps_the_dragged_edge() {
-        let size = (184, 44);
-        assert_eq!(Layout::Compact.size(false), (184.0, 44.0));
-        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default()), ((868, 876), false));
+        let size = (120, 30);
+        assert_eq!(Layout::Compact.size(false), (120.0, 30.0));
+        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default()), ((900, 890), false));
         let saved = Saved { dock_y: Some(400), dock_left: true };
         assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &saved), ((0, 400), false));
     }
@@ -580,17 +581,17 @@ mod tests {
     #[test]
     fn repeating_a_frame_never_moves_or_resizes_the_capsule() {
         let at = (100, 200);
-        let size = (184, 44);
+        let size = (120, 30);
         let now = Some((at, size));
         assert_eq!(frame_changes(None, at, size), (true, true));
         assert_eq!(frame_changes(now, at, size), (false, false));
         assert_eq!(frame_changes(now, (0, 200), size), (true, false));
-        assert_eq!(frame_changes(now, at, (276, 66)), (false, true));
+        assert_eq!(frame_changes(now, at, (180, 45)), (false, true));
     }
 
     #[test]
     fn programmatic_position_does_not_become_a_drag_even_after_a_stale_move() {
-        for (scale, size) in [(1.0, (184, 44)), (1.5, (276, 66))] {
+        for (scale, size) in [(1.0, (120, 30)), (1.5, (180, 45))] {
             let mut place = Place { visibility: FloatVisibility::Brief, profile_here: false, passive: false, layout: Layout::Compact, saved: Saved::default(), positioned: None, unsaved: false, short: true, streaming_preview: false, above: false };
             let (center, _) = corner(place.layout, size, SCREEN, scale, &place.saved);
             place.positioned = Some(center);
