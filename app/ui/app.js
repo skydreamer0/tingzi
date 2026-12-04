@@ -110,6 +110,7 @@ function elapsed() {
   return `錄音中 ${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
+let shownState = '';
 function render() {
   // The timer also runs when reduced motion disables animation frames.
   releaseStaleLevel();
@@ -129,6 +130,13 @@ function render() {
   status.title = textInBar ? text : state === 'recording' && substitute ? `${substitute}。${message}` : message;
   detail.textContent = textInBar ? message : state === 'recording' ? substitute : state === 'idle' && mode ? `注音輸入法：${mode}` : '';
   detail.title = state === 'recording' ? substitute : '';
+  // A changed state, not the ticking clock, plays the words' short rise in the small pill.
+  if (state !== shownState) {
+    shownState = state;
+    status.classList.remove('swap');
+    void status.offsetWidth;
+    status.classList.add('swap');
+  }
   mic.setAttribute('aria-pressed', String(state === 'recording'));
   mic.setAttribute('aria-label', micLabels[state] || '開始錄音');
   mic.title = mic.getAttribute('aria-label');
@@ -225,7 +233,7 @@ function setSide(side) {
 // The window only shrinks once the fold has played. Both times come from tokens.css, which style.css
 // animates with too; layout.rs checks that its own copy of the pill's time matches.
 const wait = ms => new Promise(done => setTimeout(done, ms));
-const timers = { grow: 0, card: 0 };
+const timers = { grow: 0, card: 0, compact: 0 };
 // Counts the put-aways asked for; a newer one, a new dictation or typing makes an older one stand down.
 let round = 0;
 
@@ -312,10 +320,35 @@ function requestEditor(target) {
   focusRequestedEditor();
 }
 
+// The small pill grows out of its keycap when it appears: from hidden, or from another shape.
+function compactIn() {
+  capsule.classList.remove('gone', 'compact-out', 'compact-in');
+  if (still.matches) return;
+  void capsule.offsetWidth;
+  capsule.classList.add('compact-in');
+  clearTimeout(timers.compact);
+  timers.compact = setTimeout(() => capsule.classList.remove('compact-in'), PILL_MS + 60);
+}
+
+// Rust hides the window once this has played (COMPACT_OUT_MS in layout.rs).
+function compactOut() {
+  if (capsule.dataset.layout !== 'compact') return;
+  clearTimeout(timers.compact);
+  capsule.classList.remove('compact-in');
+  capsule.classList.add('compact-out');
+}
+
 function setLayout(shape) {
   const was = capsule.dataset.layout;
+  const appearing = capsule.classList.contains('gone') || capsule.classList.contains('compact-out');
   capsule.classList.remove('closing', 'card-closing');
-  if (shape === 'compact') capsule.classList.remove('opening', 'card-opening', 'shortening');
+  if (shape === 'compact') {
+    capsule.classList.remove('opening', 'card-opening', 'shortening');
+    if (was !== 'compact' || appearing) compactIn();
+  } else {
+    clearTimeout(timers.compact);
+    capsule.classList.remove('gone', 'compact-in', 'compact-out');
+  }
   // The card unrolls out of the pill, downwards or upwards, as it folds back in.
   if (shape === 'editor' && was !== 'editor' && !still.matches) {
     capsule.classList.add('card-opening');
@@ -402,6 +435,8 @@ listen('settle', event => { settleMs = Number(event.payload) * 1000; settleLater
 listen('notice', event => notice(event.payload));
 listen('microphone', event => { substitute = event.payload; render(); });
 listen('closing', () => fold('docked'));
+listen('compact-out', compactOut);
+listen('hidden', () => { clearTimeout(timers.compact); capsule.classList.remove('compact-in', 'compact-out'); capsule.classList.add('gone'); });
 listen('shorten', event => shorten(Number(event.payload)));
 // Square root keeps quiet speech visible on the meter.
 listen('level', event => {

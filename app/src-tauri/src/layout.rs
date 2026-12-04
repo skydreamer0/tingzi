@@ -283,6 +283,8 @@ pub fn hide(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("capsule") {
         let _ = window.hide();
     }
+    // The page keeps its last frame while hidden; it clears it so the next small pill grows in afresh.
+    let _ = app.emit("hidden", ());
 }
 
 /// Settle after cancellation, explicit dismissal or successful insertion.
@@ -313,6 +315,12 @@ pub fn hide_after_insert(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(1));
+        if ROUND.load(Ordering::SeqCst) != round || current(&app) != Layout::Compact {
+            return;
+        }
+        // The page folds the small pill into its keycap and fades it, then the window goes.
+        let _ = app.emit("compact-out", ());
+        std::thread::sleep(Duration::from_millis(COMPACT_OUT_MS));
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             if ROUND.load(Ordering::SeqCst) == round && current(&handle) == Layout::Compact {
@@ -321,6 +329,10 @@ pub fn hide_after_insert(app: &AppHandle) {
         });
     });
 }
+
+/// How long the page takes to put the small pill away: the fold (`motion.base`) then the fade
+/// (`motion.fast`). style.css plays `compact-out` for the same time.
+const COMPACT_OUT_MS: u64 = FOLD_MS + CARD_MS;
 
 fn work_layout(captions: bool) -> Layout {
     if captions { Layout::Bar } else { Layout::Compact }
