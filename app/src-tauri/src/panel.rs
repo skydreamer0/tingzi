@@ -114,7 +114,7 @@ pub fn load_settings(app: AppHandle) -> Panel {
     Panel {
         claude_product_available: crate::recognise::claude::product_available(),
         claude_problem: crate::recognise::problem(crate::settings::Engine::Claude, &prefs),
-        engine_busy: matches!(*app.state::<crate::Session>().state.lock().unwrap(), "recording" | "working"),
+        engine_busy: matches!(*app.state::<crate::Session>().state.lock().unwrap(), crate::Phase::Recording | crate::Phase::Working),
         zhuyin: Zhuyin::load(),
         startup: starts_at_login(),
         microphones: audio::microphones(),
@@ -273,10 +273,10 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
         } else {
             let state = *app.state::<crate::Session>().state.lock().unwrap();
             match state {
-                "recording" | "working" => crate::layout::open_for_work(&app),
-                "done" if crate::text_pending(&app) && crate::layout::current(&app) == crate::Layout::Editor =>
+                crate::Phase::Recording | crate::Phase::Working => crate::layout::open_for_work(&app),
+                crate::Phase::Done if crate::text_pending(&app) && crate::layout::current(&app) == crate::Layout::Editor =>
                     crate::layout::reshape(&app, crate::Layout::Editor),
-                "error" | "retry" => crate::layout::reshape(&app, crate::Layout::Bar),
+                crate::Phase::Error | crate::Phase::Retry => crate::layout::reshape(&app, crate::Layout::Bar),
                 _ => crate::layout::rest(&app),
             }
         }

@@ -1,6 +1,6 @@
 //! A user-initiated external-editor handoff, not a transcription client. Only Claude Code
 //! touches its microphone/account. Never send a key, submit a prompt, or watch other terminals.
-use crate::{show, sys, Session};
+use crate::{show, sys, Phase, Session};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
@@ -61,14 +61,14 @@ fn start_manual(app: &AppHandle) {
         return;
     }
     if let Some(reason) = manual_problem() {
-        return show(app, "error", reason, "", false);
+        return show(app, Phase::Error, reason, "", false);
     }
     let session = app.state::<Session>();
     let run = session.run.fetch_add(1, Ordering::SeqCst) + 1;
     session.working.store(true, Ordering::SeqCst);
     show(
         app,
-        "working",
+        Phase::Working,
         "請在 Claude Code 按住空白鍵說話，放開後按 Ctrl+G 交回；點浮窗取消。",
         "",
         false,
@@ -89,12 +89,12 @@ fn start_manual(app: &AppHandle) {
                 // Changing to the terminal moved the focus: preview/copy only, no automatic paste.
                 Ok(text) => show(
                     &ui,
-                    "done",
+                    Phase::Done,
                     "已從 Claude Code 取回草稿，可編輯後複製。",
                     text,
                     true,
                 ),
-                Err(why) => show(&ui, "error", why, "", false),
+                Err(why) => show(&ui, Phase::Error, why, "", false),
             }
         });
     });

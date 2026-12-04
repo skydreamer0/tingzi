@@ -25,7 +25,7 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
         Ok(candidate) => candidate,
         Err(reason) => {
             crate::claudio_hotkey::mark(app, crate::claudio_hotkey::error_mark(reason));
-            crate::show(app, "error", reason, "", false);
+            crate::show(app, crate::Phase::Error, reason, "", false);
             return false;
         }
     };
@@ -37,7 +37,7 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
         .run
         .fetch_update(SeqCst, SeqCst, |id| id.checked_add(1));
     let Some(id) = previous.ok().and_then(|id| NonZeroU64::new(id + 1)) else {
-        crate::show(app, "error", "無法開始新錄音，請重新啟動聽字。", "", false);
+        crate::show(app, crate::Phase::Error, "無法開始新錄音，請重新啟動聽字。", "", false);
         return false;
     };
     let mut history = crate::history::for_claude(prefs);
@@ -57,7 +57,7 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
     // Retained audio from an earlier engine is neither reused nor sent to Claude.
     crate::show(
         app,
-        "recording",
+        crate::Phase::Recording,
         "準備中…",
         "",
         false,
@@ -84,7 +84,7 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
                     post_live(&app, id, &control, move |app| {
                         if !ctl.stopping() {
                             app.state::<Session>().capturing.store(true, SeqCst);
-                            crate::show(app, "recording", "錄音中，等待 Claude 連線", "", false);
+                            crate::show(app, crate::Phase::Recording, "錄音中，等待 Claude 連線", "", false);
                         }
                     });
                 }
@@ -93,7 +93,7 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
                     let ready_control = control.clone();
                     post_live(&app, id, &control, move |app| {
                         if ready_control.recording() {
-                            crate::show(app, "recording", "Claude 可以說話", "", false);
+                            crate::show(app, crate::Phase::Recording, "Claude 可以說話", "", false);
                             if sound {
                                 crate::sys::play_cue(true);
                             }
@@ -106,7 +106,7 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
                         crate::sys::play_cue(false);
                     }
                     post_live(&app, id, &control, |app| {
-                        crate::show(app, "working", "Claude 定稿中・再點一下取消", "", false);
+                        crate::show(app, crate::Phase::Working, "Claude 定稿中・再點一下取消", "", false);
                     })
                 }
                 Update::Preview(value) => {
@@ -165,9 +165,9 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
                     // Claudio shows its warning icon for two seconds on a non-fatal service error.
                     // The service's own words are not shown or logged; recording continues.
                     let (state, warning, usual) = if control.recording() {
-                        ("recording", "Claude 回報辨識問題，繼續錄音", "Claude 錄音中")
+                        (crate::Phase::Recording, "Claude 回報辨識問題，繼續錄音", "Claude 錄音中")
                     } else {
-                        ("working", "Claude 回報辨識問題，仍在定稿", "Claude 定稿中・再點一下取消")
+                        (crate::Phase::Working, "Claude 回報辨識問題，仍在定稿", "Claude 定稿中・再點一下取消")
                     };
                     post_live(&app, id, &control, move |app| {
                         // Back to the recording mark if the round is still running then.
@@ -314,7 +314,7 @@ impl Terminal {
     // Recheck *at main-thread application*, not just posting. Escape may clear the
     // view after a completion/error was already queued. Report a confirmed earlier
     // side effect honestly, but do not reopen editable text or errors on cancel.
-    fn apply(self, control: &RoundControl) -> (&'static str, String, String, bool) {
+    fn apply(self, control: &RoundControl) -> (crate::Phase, String, String, bool) {
         if control.cancelled() {
             match self {
                 Self::Done { outcome, .. } if outcome.inserted || outcome.copied => {
@@ -323,14 +323,14 @@ impl Terminal {
                     } else {
                         outcome.message
                     };
-                    return ("done", message.into(), String::new(), false);
+                    return (crate::Phase::Done, message.into(), String::new(), false);
                 }
-                _ => return ("idle", "已取消".into(), String::new(), false),
+                _ => return (crate::Phase::Idle, "已取消".into(), String::new(), false),
             }
         }
         match self {
-            Self::Cancelled => ("idle", "已取消".into(), String::new(), false),
-            Self::Error(reason) => ("error", reason, String::new(), false),
+            Self::Cancelled => (crate::Phase::Idle, "已取消".into(), String::new(), false),
+            Self::Error(reason) => (crate::Phase::Error, reason, String::new(), false),
             Self::Recovered { draft, kept } => {
                 use crate::recognise::session::RecoveryReason;
                 let reason = match draft.reason {
@@ -339,9 +339,9 @@ impl Terminal {
                     RecoveryReason::PeerClosed => "連線中斷",
                 };
                 let suffix = if kept { format!("・{KEPT_IN_FIELD}") } else { String::new() };
-                ("done", format!("{reason}，僅保留回復稿{suffix}"), draft.text, true)
+                (crate::Phase::Done, format!("{reason}，僅保留回復稿{suffix}"), draft.text, true)
             }
-            Self::Done { outcome, text } => ("done", outcome.message.into(), text, outcome.expand),
+            Self::Done { outcome, text } => (crate::Phase::Done, outcome.message.into(), text, outcome.expand),
         }
     }
 }
@@ -360,7 +360,7 @@ fn post_terminal(app: &AppHandle, id: NonZeroU64, control: &RoundControl, termin
         }
         let (state, mut message, text, expand) = terminal.apply(&ctl);
         // Text typed while speaking is not taken back on cancel or failure, as in Claudio.
-        if kept && matches!(state, "idle" | "error") {
+        if kept && matches!(state, crate::Phase::Idle | crate::Phase::Error) {
             message = format!("{message}・{KEPT_IN_FIELD}");
         }
         finish(app, state, message, text, expand, inserted);
@@ -384,7 +384,7 @@ fn post_live(
 
 fn finish(
     app: &AppHandle,
-    state: &'static str,
+    state: crate::Phase,
     message: String,
     text: String,
     expand: bool,
@@ -394,7 +394,7 @@ fn finish(
     crate::claudio_hotkey::ended();
     crate::claudio_hotkey::mark(
         app,
-        if state == "error" { crate::claudio_hotkey::error_mark(&message) } else { crate::claudio_hotkey::Mark::Idle },
+        if state == crate::Phase::Error { crate::claudio_hotkey::error_mark(&message) } else { crate::claudio_hotkey::Mark::Idle },
     );
     deliver::end();
     crate::show_voice_terminal(app, state, message, text, expand, inserted);
@@ -428,12 +428,12 @@ mod tests {
         assert!(!recovered().inserted());
         assert!(!recovered().may_keep_final(&control));
         let (state, label, preview, expand) = recovered().apply(&control);
-        assert_eq!(state, "done");
+        assert_eq!(state, crate::Phase::Done);
         assert!(label.contains("回復稿") && label.contains(KEPT_IN_FIELD));
         assert_eq!(preview, "保留這份稿");
         assert!(expand);
         control.cancel();
-        assert_eq!(recovered().apply(&control), ("idle", "已取消".into(), String::new(), false));
+        assert_eq!(recovered().apply(&control), (crate::Phase::Idle, "已取消".into(), String::new(), false));
     }
 
     #[test]
@@ -541,7 +541,7 @@ mod tests {
         for update in [queued_final, queued_error] {
             assert_eq!(
                 update.apply(&control),
-                ("idle", "已取消".into(), String::new(), false)
+                (crate::Phase::Idle, "已取消".into(), String::new(), false)
             );
         }
     }
@@ -559,7 +559,7 @@ mod tests {
         assert_eq!(
             pending.apply(&control),
             (
-                "done",
+                crate::Phase::Done,
                 "已複製文字，已停止後續操作".into(),
                 String::new(),
                 false
@@ -575,7 +575,7 @@ mod tests {
             control.cancel();
             assert_eq!(
                 queued_final.apply(&control),
-                ("done", "完成".into(), String::new(), false)
+                (crate::Phase::Done, "完成".into(), String::new(), false)
             );
         }
     }
