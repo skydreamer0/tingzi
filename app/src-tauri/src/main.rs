@@ -309,18 +309,19 @@ fn change_streaming_preview(app: &AppHandle, change: impl FnOnce(&mut streaming_
     let resize = {
         let session = app.state::<Session>();
         let mut preview = session.streaming_preview.lock().unwrap();
-        let was_visible = preview.visible();
+        let had_text = preview.has_text();
         if !change(&mut preview) {
             return;
         }
         let _ = app.emit("voice-preview", &*preview);
-        preview.visible() != was_visible
+        preview.has_text() && !had_text
     };
+    // The first readable words of a dictation may open the slim pill; see layout::show_streaming_preview.
     if resize {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
-            let visible = handle.state::<Session>().streaming_preview.lock().unwrap().visible();
-            layout::show_streaming_preview(&handle, visible);
+            let has_text = handle.state::<Session>().streaming_preview.lock().unwrap().has_text();
+            layout::show_streaming_preview(&handle, has_text);
         });
     }
 }
@@ -483,7 +484,8 @@ fn show_voice_terminal(app: &AppHandle, state: Phase, message: String, text: Str
         show(app, state, message, text, expand);
         return;
     }
-    announce(app, Phase::Sent, "已輸入", text);
+    // The page shortens this to fit the slim pill and keeps the whole sentence for its tooltip and screen readers.
+    announce(app, Phase::Sent, if message.is_empty() { "已輸入".to_string() } else { message }, text);
     layout::shorten(app, false);
     layout::reshape(app, Layout::Compact);
     layout::hide_after_insert(app);

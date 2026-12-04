@@ -89,9 +89,14 @@ const verify = String.raw`
     emit('layout', 'compact');
     const show = (state, message, text = '') => emit('voice', { state, message, text });
     const current = () => document.getElementById('status').textContent;
-    for (const message of ['已輸入', '已複製文字・可手動貼上', '無法確認原欄位或游標，完整結果在預覽']) {
+    for (const [message, short] of [['已輸入', '已輸入'], ['已輸入文字', '已輸入'], ['已插入並複製文字', '已輸入並複製'],
+      ['已插入・剪貼簿忙碌，結果可取回', '已輸入'], ['已複製文字・可手動貼上', '已複製'],
+      ['辨識完成・可編輯後複製', '保留預覽'], ['剪貼簿忙碌・結果可取回', '保留預覽'],
+      ['無法確認已完整輸入，請先檢查欄位；不會自動重送', '未確認輸入'], ['無法確認原欄位或游標，完整結果在預覽', '未確認輸入'],
+      ['請點複製，再到草稿貼上', '請手動複製']]) {
       show('done', message, original);
-      check(current() === message, 'misstated terminal outcome in compact: ' + current());
+      check(current() === short && byId('status').title === message && byId('announcement').textContent === message,
+        'misstated terminal outcome in compact: ' + current());
     }
     show('done', '', original);
     check(current() === '辨識完成', 'an unclassified result must not claim delivery');
@@ -99,11 +104,15 @@ const verify = String.raw`
     check(current() === '準備中…', 'do not prompt speech before ready');
     show('recording', 'Claude 可以說話');
     check(current() === 'Claude 可以說話', 'ready cue lost');
-    show('recording', '錄音中，再按一次停止');
-    check(current().startsWith('錄音中 00:') && byId('announcement').textContent === '錄音中，再按一次停止', 'timer must not chatter into the live region');
+    emit('voice', { state: 'recording', capturing: true, message: '錄音中，再按一次停止', text: '' });
+    check(current().startsWith('錄音 00:') && byId('announcement').textContent === '錄音中，再按一次停止', 'timer must not chatter into the live region');
     const before = mic.getBoundingClientRect();
     emit('voice-preview', preview(7, 3, ['合成字幕']));
     check(getComputedStyle(list).display === 'none' && mic.getBoundingClientRect().x === before.x, 'compact caption update changed geometry');
+    emit('captions', true);
+    check(getComputedStyle(list).display === 'block' && mic.getBoundingClientRect().x === before.x, 'captions must open inside the same outline');
+    emit('captions', false);
+    check(getComputedStyle(list).display === 'none', 'the next dictation starts slim');
     show('working', '辨識中・再點一下取消');
     check(current() === '辨識中' && mic.getAttribute('aria-label') === '取消辨識', 'working phase or accessible action lost');
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
