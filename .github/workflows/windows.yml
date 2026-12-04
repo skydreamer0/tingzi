@@ -126,7 +126,7 @@ jobs:
 
   published-rollback:
     name: Published installer upgrade and rollback
-    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'claude/project-thread-rvrle5'  # TEMPORARY: remove before merging
+    if: github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: windows-latest
     steps:
