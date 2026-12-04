@@ -110,6 +110,17 @@ function elapsed() {
   return `錄音中 ${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
+// The slim window has room for about six characters, so each outcome there gets its own short name.
+// The whole sentence stays in the tooltip and is what a screen reader hears.
+function shortOutcome(message) {
+  if (/預覽|取回/.test(message)) return '保留預覽';
+  const typed = /插入|輸入/.test(message), copied = /複製/.test(message);
+  if (typed && copied) return '已輸入並複製';
+  if (typed) return '已輸入';
+  if (copied) return '已複製';
+  return message;
+}
+
 function render() {
   // The timer also runs when reduced motion disables animation frames.
   releaseStaleLevel();
@@ -123,10 +134,16 @@ function render() {
   const capturing = voice.capturing;
   // Layout and terminal events travel separately. A compact pill does not prove insertion.
   const result = said || (state === 'done' ? '辨識完成' : idleText);
-  say(status, textInBar ? text : state === 'recording' && capturing ? elapsed() : result);
+  const slim = capsule.dataset.layout === 'compact';
+  const shown = textInBar ? text
+    : state === 'recording' && capturing ? (slim ? elapsed().replace('錄音中', '錄音') : elapsed())
+    : slim && state === 'working' ? '辨識中'
+    : slim && state === 'done' && said ? shortOutcome(said)
+    : result;
+  say(status, shown);
   // A visible seconds counter is not a new announcement every half-second.
   say(announcement, state === 'recording' && capturing ? message || '錄音中' : result);
-  status.title = textInBar ? text : state === 'recording' && substitute ? `${substitute}。${message}` : message;
+  status.title = textInBar ? text : state === 'recording' && substitute ? `${substitute}。${message}` : message || (shown !== result ? result : '');
   detail.textContent = textInBar ? message : state === 'recording' ? substitute : state === 'idle' && mode ? `注音輸入法：${mode}` : '';
   detail.title = state === 'recording' ? substitute : '';
   mic.setAttribute('aria-pressed', String(state === 'recording'));
@@ -428,7 +445,12 @@ listen('notice', event => notice(event.payload));
 listen('microphone', event => { substitute = event.payload; render(); });
 listen('closing', () => fold('docked'));
 listen('compact-out', compactOut);
-listen('hidden', () => { clearTimeout(timers.compact); capsule.classList.remove('compact-in', 'compact-out'); capsule.classList.add('gone'); });
+// Captions open the slim window once there are words to read; layout.rs resizes the window around them.
+listen('captions', event => {
+  capsule.toggleAttribute('data-captions', Boolean(event.payload));
+  if (event.payload) streamingPreview.scrollTop = streamingPreview.scrollHeight;
+});
+listen('hidden', () => { clearTimeout(timers.compact); capsule.classList.remove('compact-in', 'compact-out'); capsule.removeAttribute('data-captions'); capsule.classList.add('gone'); });
 listen('shorten', event => shorten(Number(event.payload)));
 // Square root keeps quiet speech visible on the meter.
 listen('level', event => {
