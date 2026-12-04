@@ -2033,6 +2033,8 @@ mod tests {
 
     use super::*;
 
+    const PHASES: [Phase; 7] = [Phase::Idle, Phase::Recording, Phase::Working, Phase::Done, Phase::Sent, Phase::Retry, Phase::Error];
+
     #[test]
     fn profile_cue_never_replaces_work_or_a_preview() {
         assert!(profile_cue_allowed(Phase::Idle, false, false));
