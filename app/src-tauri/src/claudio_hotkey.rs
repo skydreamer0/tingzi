@@ -51,7 +51,7 @@ pub(crate) fn configure(app: &AppHandle) {
     // macOS keeps trying every 3 seconds until the accessibility permission is given (Claudio's
     // polling); Windows does not refuse a hook to an ordinary program.
     if wanted.is_some() && !WATCHING.swap(true, SeqCst) && !crate::sys::watch_keys(seen) {
-        crate::show(app, "error", "觸發鍵還不能使用；macOS 請在「隱私權與安全性」的「輔助使用」允許聽字。", "", false);
+        crate::show(app, crate::Phase::Error, "觸發鍵還不能使用；macOS 請在「隱私權與安全性」的「輔助使用」允許聽字。", "", false);
         // Claudio keeps its warning title until the permission arrives.
         if let Some(tray) = app.tray_by_id(crate::VOICE_TRAY_ID) {
             let _ = tray.set_title(Some("🎙⚠️"));
