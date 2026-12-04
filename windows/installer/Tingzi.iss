@@ -501,6 +501,52 @@ end;
 function LaunchPathAttributes(Name: String): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall';
 
+function OpenVoiceBusyMarker(Access: Cardinal; Inherit: Integer; Name: String): Cardinal;
+  external 'OpenEventW@kernel32.dll stdcall';
+
+function CloseVoiceBusyMarker(Handle: Cardinal): Integer;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+// 語音程式錄音或辨識時會持有這個名稱（見 app/src-tauri/src/main.rs 的 BUSY_MARKER）。
+function VoiceBusy: Boolean;
+var
+  Marker: Cardinal;
+begin
+  // SYNCHRONIZE is enough to see that the marker exists.
+  Marker := OpenVoiceBusyMarker($00100000, 0, 'Local\TingziVoiceBusyV1');
+  Result := Marker <> 0;
+  if Result then CloseVoiceBusyMarker(Marker);
+end;
+
+// 不在錄音或辨識途中結束語音程式。互動安裝讓使用者先完成這次語音；
+// 靜默安裝（自動更新）最多等兩分鐘，之後照常停止，避免更新永遠卡住。
+function WaitForVoiceIdle: Boolean;
+var
+  Waited: Integer;
+begin
+  Result := True;
+  Waited := 0;
+  while VoiceBusy do
+  begin
+    if WizardSilent then
+    begin
+      if Waited >= 120 then
+      begin
+        Log('The voice program was still recording or recognising after 120 seconds; stopping it anyway.');
+        exit;
+      end;
+      Sleep(1000);
+      Waited := Waited + 1;
+    end
+    else if MsgBox('聽字正在錄音或辨識。請先完成或取消這次語音，再按「重試」繼續安裝；按「取消」則不變更已安裝的程式。',
+                   mbInformation, MB_RETRYCANCEL) <> IDRETRY then
+    begin
+      Result := False;
+      exit;
+    end;
+  end;
+end;
+
 function KnownLegacyFloat(const Image: String): Boolean;
 var
   Directory, Root, Version: String;
@@ -622,6 +668,11 @@ begin
   Log('Verified staged component source ' + Manifest[1] + ' (' + Manifest[3] + ')');
   PriorDigest := '';
   if (PriorFloat <> '') and FileExists(PriorFloat) then PriorDigest := GetSHA256OfFile(PriorFloat);
+  if not WaitForVoiceIdle then
+  begin
+    Result := '聽字正在錄音或辨識，沒有變更已安裝程式。';
+    exit;
+  end;
   // Never replace the file named by the running image before confirming exit.
   StopCode := StopRegisteredFloat(PriorFloat);
   if (StopCode <> 0) and (StopCode <> 71) then

@@ -721,6 +721,9 @@ pub fn first_instance(name: &str) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// The installer that waits on this marker exists only on Windows.
+pub fn set_busy_marker(_name: &str, _busy: bool) {}
+
 /// Sends a named signal to the copy that is already running. False when it could not be reached.
 pub fn signal(name: &str) -> bool {
     let Some(socket) = SOCKET.get() else { return false };
