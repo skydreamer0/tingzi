@@ -1176,14 +1176,22 @@ fn stop_at_limit(app: AppHandle, run: u64) -> mpsc::Sender<()> {
 
 /// Drops whatever is in progress and any kept recording or text.
 fn discard(app: &AppHandle) {
+    let was_running = release_round(app);
+    idle(app, if was_running { "已取消" } else { "" });
+}
+
+/// Ends the round in progress and releases what it holds, without changing the window:
+/// the microphone, the deadline, streaming requests, live typing and the delivery target.
+/// Results that arrive later belong to an older round and are dropped. Returns whether a
+/// recording or recognition was running.
+fn release_round(app: &AppHandle) -> bool {
     let session = app.state::<Session>();
     if let Some(control) = claude_live::control(&session) {
         control.cancel();
         // Keep the worker's device reservation until its owner has actually stopped.
         // Any already queued preview sees the cancellation before applying.
         session.kept.lock().unwrap().take();
-        idle(app, "已取消");
-        return;
+        return true;
     }
     session.run.fetch_add(1, Ordering::SeqCst);
     // Disconnect the capture owner immediately; unlike stop, cancel must not drain its tail.
@@ -1193,7 +1201,7 @@ fn discard(app: &AppHandle) {
     session.kept.lock().unwrap().take();
     session.rewrite.lock().unwrap().take();
     deliver::end();
-    idle(app, if was_working || was_recording { "已取消" } else { "" });
+    was_working || was_recording
 }
 
 /// Held from before the file picker until the main thread accepts the prepared WAV.
@@ -1660,7 +1668,11 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "learn-on" => run_tool(app, "TingziLearning.exe", Some("on")),
             "learn-off" => run_tool(app, "TingziLearning.exe", Some("off")),
             "dock" => layout::arrange(app, Layout::Docked),
-            "quit" => app.exit(0),
+            // Quitting ends a running round first, so its resources go back the usual way.
+            "quit" => {
+                release_round(app);
+                app.exit(0);
+            }
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
@@ -1910,8 +1922,11 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("the voice window could not start")
-        .run(|_, event| {
-            if matches!(event, tauri::RunEvent::Exit) { recognise::close_local_jobs(); }
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                release_round(app);
+                recognise::close_local_jobs();
+            }
         });
 }
 
