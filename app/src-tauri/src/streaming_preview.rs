@@ -61,6 +61,12 @@ impl Preview {
         true
     }
 
+    /// Whether any caption can be read yet, as opposed to only "recognising…".
+    pub fn has_text(&self) -> bool {
+        self.sentences.iter().any(|sentence| !sentence.trim().is_empty())
+    }
+
+    #[allow(dead_code, reason = "The window now follows has_text; tests still check what a preview shows.")]
     pub fn visible(&self) -> bool {
         self.fallback || self.pending > 0 || !self.sentences.is_empty()
     }
