@@ -1,6 +1,6 @@
 ﻿# Installs, upgrades over, and removes the single installer on a disposable Windows machine, such as the
 # GitHub runner. It really registers the input method, so do not run it on a computer you use.
-param([Parameter(Mandatory)][string]$Installer, [switch]$LockProgramFiles, [string]$PreviousInstaller, [string]$PreviousSha256, [string]$CandidateManifest, [switch]$DisposableRollbackHost)
+param([Parameter(Mandatory)][string]$Installer, [switch]$LockProgramFiles, [string]$PreviousInstaller, [string]$PreviousSha256, [string]$CandidateManifest, [string]$CandidateZip, [switch]$DisposableRollbackHost)
 $ErrorActionPreference = 'Stop'
 $hostedRunner = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
 if ($PreviousInstaller -and !$DisposableRollbackHost -and !$hostedRunner) {
@@ -94,6 +94,36 @@ function RunPrevious($name) {
         $code = Run "$name-retry" $PreviousInstaller
     }
     return $code
+}
+
+# The installer holds an upgrade while it checks the new voice program, then confirms or reverts it
+# (G5 in docs/specs/lifecycle-architecture.md). A hosted runner cannot start the voice program as an
+# unelevated user, so drive the same package steps directly: the held upgrade, then each outcome.
+$payload = $null
+if ($CandidateZip) {
+    $payload = Join-Path (Split-Path $logs) 'held-upgrade-payload'
+    if (Test-Path -LiteralPath $payload) { Remove-Item -LiteralPath $payload -Recurse -Force }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $CandidateZip).Path, $payload)
+}
+function HeldUpgrade($name) {
+    $out = Join-Path $logs "$name.txt"
+    $process = Start-Process -FilePath (Join-Path $payload 'InstallTingzi.cmd') -ArgumentList '/quiet', '/original-user-shortcuts', '/hold-upgrade' `
+        -WorkingDirectory $payload -RedirectStandardOutput $out -Wait -PassThru -NoNewWindow
+    $text = Get-Content -LiteralPath $out -Raw
+    Write-Host $text
+    Check ($process.ExitCode -eq 0) "$name holds the upgrade (exit $($process.ExitCode))"
+    $match = [regex]::Match($text, 'Tingzi upgrade awaiting confirmation: (\.tingzi-upgrade-\{[0-9A-Fa-f-]{36}\})')
+    Check $match.Success "$name names the transaction it holds"
+    return $match.Groups[1].Value
+}
+function FinishHeld($action, $folder) {
+    & (Join-Path $payload 'TingziVersion.exe') $action $folder | Write-Host
+    return $LASTEXITCODE
+}
+function SameFile($path, $hash) {
+    if ($hash) { return (Test-Path -LiteralPath $path -PathType Leaf) -and (Get-FileHash -LiteralPath $path).Hash -ceq $hash }
+    return !(Test-Path -LiteralPath $path)
 }
 
 function Uninstall($name) {
@@ -202,12 +232,33 @@ if ($PreviousInstaller) {
         $before = FileHashes $data $files
         Receipt $stage @{data=$before}
 
+        if ($payload) {
+            # The new voice program did not start: the installer reverts the held upgrade.
+            $stage = 'held-upgrade-reverted'
+            $launcher = Join-Path $root 'TingziLauncher.exe'
+            $launcherBefore = if (Test-Path -LiteralPath $launcher) { (Get-FileHash -LiteralPath $launcher).Hash } else { $null }
+            $oldFloat = Join-Path $root "v$oldVersion\TingziFloat\TingziFloat.exe"
+            $held = HeldUpgrade $stage
+            Check ((Get-ItemProperty -LiteralPath $serviceKey).'(default)' -eq (Join-Path $root "v$($manifest.version)\TingziTextService64.dll")) 'the held upgrade registers the candidate'
+            Check (!(Test-Path -LiteralPath $oldFloat)) 'the held upgrade moves the 0.10.0 voice program aside, so 0.10.0 input hosts cannot start it'
+            $code = FinishHeld 'revert' $held
+            Check ($code -eq 8) "revert puts 0.10.0 back (exit $code)"
+            $reverted = InstalledBinaries $oldVersion
+            VerifyHashes $reverted $previous 'reverted official program'
+            Check (SameFile $launcher $launcherBefore) 'revert restores the launcher that 0.10.0 had'
+            Check (!(Test-Path -LiteralPath (Join-Path $root "v$($manifest.version)\$held"))) 'revert removes its recovery folder'
+            VerifyPersonalData 'after-held-revert'
+            VerifyLearnedRow $oldVersion 'held-revert'
+            Receipt $stage @{transaction=$held; result=$code}
+        }
+
         $stage = 'previous-to-candidate'
         Install $stage
         $candidate = InstalledBinaries $manifest.version
         CandidateIdentity $stage $manifest.version
         VerifyHashes $candidate $expected 'installed candidate program'
         Check (@($binaries | Where-Object { $candidate[$_] -ne $previous[$_] }).Count -gt 0) 'candidate binary set is not the baseline'
+        Check (!(Test-Path -LiteralPath (Join-Path $root "v$oldVersion\TingziFloat\TingziFloat.exe"))) 'the upgrade retires the 0.10.0 voice program'
         VerifyPersonalData 'after-upgrade'
         VerifyLearnedRow $manifest.version 'upgrade'
 
@@ -253,6 +304,43 @@ Check ((Get-ItemProperty $profileKey).IconFile -eq $dll) 'the Traditional Chines
 Check (Test-Path "$root\v$($entry.DisplayVersion)\TingziFloat\TingziFloat.exe") 'the voice window is installed'
 foreach ($name in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll') {
     Check (Test-Path "$root\v$($entry.DisplayVersion)\TingziFloat\$name") "the Visual C++ runtime for local Whisper is installed ($name)"
+}
+
+if ($payload) {
+    $active = Split-Path $dll
+    $readme = Join-Path $active 'README.md'
+    $shipped = (Get-FileHash -LiteralPath $readme).Hash
+    # Stands in for an earlier version folder whose DLL an open program may still hold.
+    $earlier = Join-Path $root 'v0.10.0\TingziFloat'
+    New-Item -ItemType Directory -Force $earlier | Out-Null
+    $earlierFloat = Join-Path $earlier 'TingziFloat.exe'
+    Set-Content -LiteralPath $earlierFloat -Value 'earlier voice program fixture'
+    $earlierHash = (Get-FileHash -LiteralPath $earlierFloat).Hash
+
+    Add-Content -LiteralPath $readme -Value 'held upgrade marker'
+    $marked = (Get-FileHash -LiteralPath $readme).Hash
+    $held = HeldUpgrade 'held-revert'
+    Check (SameFile $readme $shipped) 'the held upgrade places the packaged files'
+    Check (SameFile $earlierFloat $null) 'the held upgrade moves an earlier version''s voice program aside'
+    Check (Test-Path -LiteralPath (Join-Path $active "$held\recovery.txt")) 'the held upgrade keeps its recovery record'
+    $code = FinishHeld 'revert' $held
+    Check ($code -eq 8) "revert undoes the held upgrade (exit $code)"
+    Check (SameFile $readme $marked) 'revert restores the file the upgrade replaced'
+    Check (SameFile $earlierFloat $earlierHash) 'revert brings back the earlier voice program'
+    Check (!(Test-Path -LiteralPath (Join-Path $active $held))) 'revert removes its recovery folder'
+    Check ((Get-ItemProperty $serviceKey).'(default)' -eq $dll -and (Service32) -eq (Join-Path $active 'TingziTextService32.dll')) 'revert leaves both registrations on the active version'
+    $code = FinishHeld 'revert' $held
+    Check ($code -eq 3) "a finished transaction cannot be reverted again (exit $code)"
+    $code = FinishHeld 'revert' '..\..\Windows'
+    Check ($code -eq 1) "revert refuses a name that is not a transaction folder (exit $code)"
+
+    $held = HeldUpgrade 'held-confirm'
+    $code = FinishHeld 'confirm' $held
+    Check ($code -eq 0) "confirm keeps the held upgrade (exit $code)"
+    Check (SameFile $readme $shipped) 'confirm keeps the packaged files'
+    Check (SameFile $earlierFloat $null) 'confirm keeps the earlier voice program retired'
+    Check (!(Test-Path -LiteralPath (Join-Path $active $held))) 'confirm removes its recovery folder'
+    Remove-Item -LiteralPath (Join-Path $root 'v0.10.0') -Recurse -Force
 }
 
 # Personal data that must survive an upgrade and a removal that keeps data.
