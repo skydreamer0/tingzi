@@ -2092,7 +2092,7 @@ mod tests {
             assert_eq!(tooltip, format!("{}｜{label}", sys::TITLE));
             assert!(tooltip.encode_utf16().count() < 64);
         }
-        assert_eq!(tray_tooltip("error: unexpected transcript or account detail"), sys::TITLE);
+        // The tooltip takes a Phase, so a message or transcript cannot reach it at all.
     }
 
     #[test]
