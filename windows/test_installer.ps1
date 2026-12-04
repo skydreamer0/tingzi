@@ -52,6 +52,21 @@ function Install($name) {
     Check ($code -eq 0) "$name exits with 0 (got $code)"
 }
 
+# The published 0.10.0 Setup checks its new profile from a fresh process right after registering it.
+# On a machine that has never had Tingzi, that process cannot read the profile yet, so the first run
+# stops with code 7 (GetProfile 0x80004005) and rolls back. The profile it wrote stays behind, so the
+# same Setup succeeds when run again. #80 fixed this after 0.10.0; reproduce what a user of 0.10.0 sees.
+function RunPrevious($name) {
+    $code = Run $name $PreviousInstaller
+    $log = Join-Path $logs "$name.log"
+    if ($code -eq 7 -and (Select-String -LiteralPath $log -Pattern 'GetProfile: 0x80004005' -Quiet)) {
+        Write-Host "::warning::Official 0.10.0 Setup hit its known first-install TSF read-back failure at $name (exit 7); running it once more."
+        if (Get-Command Receipt -ErrorAction SilentlyContinue) { Receipt "$name-known-0.10.0-retry" @{exit=$code; log="$name.log"} }
+        $code = Run "$name-retry" $PreviousInstaller
+    }
+    return $code
+}
+
 function Uninstall($name) {
     $command = (Get-ItemProperty $uninstallKey).UninstallString.Trim('"')
     $process = Start-Process -FilePath $command -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + (Join-Path $logs "$name.log") + '"') -Wait -PassThru
@@ -149,7 +164,7 @@ if ($PreviousInstaller) {
     $stage = 'previous-install'
     try {
         Receipt 'inputs' @{previousSetup=$officialHash; candidateSetup=$candidateHash; candidateVersion=$manifest.version; manifest=(Get-FileHash -LiteralPath $CandidateManifest).Hash}
-        $code = Run $stage $PreviousInstaller
+        $code = RunPrevious $stage
         Check ($code -eq 0) "official 0.10.0 first installation (exit $code); upgrade and rollback have not run"
         $previous = InstalledBinaries $oldVersion
         $stage = 'seed-baseline'
@@ -173,7 +188,7 @@ if ($PreviousInstaller) {
         VerifyPersonalData 'after-uninstall-before-reinstall'
 
         $stage = 'rollback-previous'
-        $code = Run $stage $PreviousInstaller
+        $code = RunPrevious $stage
         Check ($code -eq 0) "official 0.10.0 reinstall (exit $code)"
         $restored = InstalledBinaries $oldVersion
         VerifyHashes $restored $previous 'restored official program'
