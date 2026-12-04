@@ -1048,6 +1048,26 @@ pub fn signal(name: &str) -> bool {
     }
 }
 
+/// Holds a named marker while a recording or recognition runs, so the installer can wait for it
+/// instead of stopping a dictation midway. Only its presence matters; it carries nothing.
+pub fn set_busy_marker(name: &str, busy: bool) {
+    static MARKER: std::sync::Mutex<Option<OwnedHandle>> = std::sync::Mutex::new(None);
+    let mut held = MARKER.lock().unwrap_or_else(|e| e.into_inner());
+    if !busy {
+        held.take();
+        return;
+    }
+    if held.is_some() {
+        return;
+    }
+    let name = local(name);
+    // SAFETY: the name is null-terminated. A successful create hands us one owned reference,
+    // closed when the marker is dropped or the process ends.
+    if let Ok(raw) = unsafe { CreateEventW(None, true, false, PCWSTR(name.as_ptr())) } {
+        *held = Some(unsafe { OwnedHandle::from_raw_handle(raw.0) });
+    }
+}
+
 /// Listens for the named signals for the life of the app, and calls `raised` with a signal's place in `names`.
 pub fn listen(names: Vec<String>, raised: impl Fn(usize) + Send + 'static) -> bool {
     let mut owners = Vec::with_capacity(names.len());

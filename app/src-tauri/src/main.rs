@@ -51,6 +51,10 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
+/// Present while a recording or recognition runs; the Windows installer waits for it to go.
+/// windows/installer/Tingzi.iss names the same marker.
+const BUSY_MARKER: &str = "TingziVoiceBusyV1";
+
 /// Where the voice session is. Every change goes through `announce`; see
 /// docs/specs/lifecycle-architecture.md for who owns what in each phase.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -261,6 +265,9 @@ fn announce(app: &AppHandle, state: Phase, message: impl Into<String>, text: imp
         report::note(format!("錄音狀態從 {before:?} 變成 {state:?}，不在預期的轉換內"));
     }
     let state_changed = before != state;
+    if before.active() != state.active() {
+        sys::set_busy_marker(BUSY_MARKER, state.active());
+    }
     *session.message.lock().unwrap() = message.clone();
     *session.preview.lock().unwrap() = text.clone();
     // Ctrl+Alt+V is taken only while there is text to paste, so other programs keep it otherwise.
