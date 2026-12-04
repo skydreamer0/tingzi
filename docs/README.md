@@ -14,5 +14,6 @@
 | 規劃一般用戶缺少的功能與介面改善 | [一般用戶體驗規格](specs/general-user-experience.md) |
 | 了解 AI 潤稿的做法與設定頁的約定 | [AI 潤稿規格](specs/ai-refine.md) |
 | 查看 Codex 錄音時逐句辨識、逐句打進游標所在欄位的設計 | [邊講邊出字規格](specs/streaming-asr.md) |
+| 查看 Claude 語音的移植完成度與服務接入評估 | [Claude 語音接入評估](specs/claude-service-access.md) |
 | 了解注音與語音浮窗共用的學習資料、從改字學詞的做法 | [本機學習資料規格](specs/learning-data.md) |
 | 核對語音、文字交付、TSF 與安裝的資源責任與改善順序 | [資源生命週期與開發路線](development/resource-lifecycle.md) |
