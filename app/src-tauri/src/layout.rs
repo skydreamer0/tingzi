@@ -212,7 +212,14 @@ pub fn reshape(app: &AppHandle, layout: Layout) {
 /// Shortens the pill while a dictation is recorded or recognised, and lengthens it again for the result.
 /// A dictation that starts while the pill or the editor is open folds them first; see `shrink_for_work`.
 pub fn shorten(app: &AppHandle, short: bool) {
-    let changed = app.state::<Mutex<Place>>().lock().ok().and_then(|mut place| (std::mem::replace(&mut place.short, short) != short).then_some(place.layout));
+    let mut closed_captions = false;
+    let changed = app.state::<Mutex<Place>>().lock().ok().and_then(|mut place| {
+        let changed = std::mem::replace(&mut place.short, short) != short;
+        // Captions open the slim pill for one dictation only; the next one starts slim again.
+        if changed { closed_captions = std::mem::replace(&mut place.streaming_preview, false); }
+        changed.then_some(place.layout)
+    });
+    if closed_captions { let _ = app.emit("captions", false); }
     let Some(layout) = changed else { return };
     // Any change stops a shrink that is still waiting for its fold.
     SHRINK.fetch_add(1, Ordering::SeqCst);
@@ -223,15 +230,23 @@ pub fn shorten(app: &AppHandle, short: bool) {
     }
 }
 
-pub fn show_streaming_preview(app: &AppHandle, visible: bool) {
-    let visible = visible && crate::Settings::load().float_captions;
-    let bar_changed = {
+/// With captions on, the slim pill opens only once the first words can be read, and stays open for the
+/// rest of that dictation even if the captions empty for a moment, so it never grows and shrinks again.
+pub fn show_streaming_preview(app: &AppHandle, has_text: bool) {
+    if !has_text || !crate::Settings::load().float_captions {
+        return;
+    }
+    let layout = {
         let state = app.state::<Mutex<Place>>();
-        let mut place = state.lock().unwrap();
-        std::mem::replace(&mut place.streaming_preview, visible) != visible && place.layout == Layout::Bar
+        let mut place = state.lock().unwrap_or_else(|e| e.into_inner());
+        if !place.short || place.streaming_preview { return; }
+        place.streaming_preview = true;
+        place.layout
     };
-    if bar_changed {
-        place_window(app, Layout::Bar, false);
+    let _ = app.emit("captions", true);
+    // A pill still folding from the editor takes the open size when it lands; see shrink_for_work.
+    if layout == Layout::Compact {
+        place_window(app, Layout::Compact, false);
     }
 }
 
@@ -335,8 +350,9 @@ pub fn hide_after_insert(app: &AppHandle) {
 /// How long the page takes to fade the small pill away: `motion.fast`, as style.css plays `compact-out`.
 const COMPACT_OUT_MS: u64 = CARD_MS;
 
-fn work_layout(captions: bool) -> Layout {
-    if captions { Layout::Bar } else { Layout::Compact }
+/// Every dictation starts in the slim pill; captions open it only once there are words to show.
+fn work_layout(_captions: bool) -> Layout {
+    Layout::Compact
 }
 
 pub fn open_for_work(app: &AppHandle) {
@@ -357,7 +373,7 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
         let state = app.state::<Mutex<Place>>();
         let mut place = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         place.layout = layout;
-        let (width, height) = if layout == Layout::Bar && place.streaming_preview {
+        let (width, height) = if matches!(layout, Layout::Bar | Layout::Compact) && place.streaming_preview {
             (Layout::Bar.size(false).0, STREAMING_HEIGHT)
         } else {
             layout.size(place.short)
@@ -418,7 +434,7 @@ impl Place {
     fn may_snap(&self, at: (i32, i32)) -> bool {
         self.positioned != Some(at)
             && self.layout != Layout::Editor
-            && !(self.layout == Layout::Bar && self.streaming_preview)
+            && !(matches!(self.layout, Layout::Bar | Layout::Compact) && self.streaming_preview)
     }
 
     // Only commit a drag after release, against the live window position. A
@@ -575,7 +591,7 @@ mod tests {
     #[test]
     fn quick_restart_and_editor_fold_use_the_same_caption_preference() {
         assert_eq!(work_layout(false), Layout::Compact);
-        assert_eq!(work_layout(true), Layout::Bar);
+        assert_eq!(work_layout(true), Layout::Compact);
     }
 
     #[test]
@@ -673,6 +689,17 @@ mod tests {
         let low = Saved { dock_y: Some(900), dock_left: false };
         assert_eq!(corner(Layout::Bar, size, SCREEN, 1.0, &high), ((1460, 100), false));
         assert_eq!(corner(Layout::Bar, size, SCREEN, 1.0, &low), ((1460, 780), true));
+    }
+
+    #[test]
+    fn captions_open_the_slim_pill_from_its_own_row() {
+        let size = (460, STREAMING_HEIGHT as i32);
+        // Near the bottom the words open above, and the slim row stays where it was (890..920).
+        let (at, above) = corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default());
+        assert!(above);
+        assert_eq!(at.1 + size.1, 920);
+        let high = Saved { dock_y: Some(100), dock_left: false };
+        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &high), ((1460, 100), false));
     }
 
     #[test]
