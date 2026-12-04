@@ -111,13 +111,14 @@ function elapsed() {
 }
 
 // The slim window has room for about six characters, so each outcome there gets its own short name.
-// The whole sentence stays in the tooltip and is what a screen reader hears.
+// The whole sentence stays in the tooltip and is what a screen reader hears. Only a sentence that
+// starts by saying the text went in counts as inserted; an unconfirmed write never does.
 function shortOutcome(message) {
-  if (/預覽|取回/.test(message)) return '保留預覽';
-  const typed = /插入|輸入/.test(message), copied = /複製/.test(message);
-  if (typed && copied) return '已輸入並複製';
-  if (typed) return '已輸入';
-  if (copied) return '已複製';
+  if (/無法確認/.test(message)) return '未確認輸入';
+  if (/^請點複製/.test(message)) return '請手動複製';
+  if (/^已(逐句|即時)?(插入|輸入)/.test(message)) return /並複製/.test(message) ? '已輸入並複製' : '已輸入';
+  if (/預覽|取回|可編輯/.test(message)) return '保留預覽';
+  if (/^已複製/.test(message)) return '已複製';
   return message;
 }
 
