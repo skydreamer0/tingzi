@@ -128,6 +128,34 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  resource-baseline:
+    name: Standby resource baseline
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tingzi-windows
+          path: .build/release
+      - name: Verify the downloaded installer checkout
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          $built = (Get-Content .build/release/checkout-sha.txt -Raw).Trim()
+          if ($actual -cne $env:SOURCE_SHA -or $built -cne $actual) { throw 'Installer provenance does not match this test checkout.' }
+      - name: Measure the installed voice window at rest in each float mode
+        run: windows/measure_idle_ci.ps1 -Installer (Get-ChildItem .build/release/*-Setup-*-x64.exe).FullName -Out .build/resources
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Tingzi-windows-resources
+          path: .build/resources
+          if-no-files-found: ignore
+          retention-days: 30
+
   published-rollback:
     name: Published installer upgrade and rollback
     if: github.event_name == 'workflow_dispatch'

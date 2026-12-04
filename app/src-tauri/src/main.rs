@@ -66,8 +66,15 @@ pub(crate) enum Phase {
     Recording,
     /// The recording has stopped; the round is being recognised, refined or delivered.
     Working,
-    /// The round has ended with text: inserted, or kept in the preview for the user.
+    /// The round has ended with text that is waiting for the user in the preview:
+    /// not inserted, recalled from history, or kept after a refused insertion.
     Done,
+    /// The round has ended and nothing waits for the user: the text was inserted, the
+    /// user put the preview away, or there was no text. The last text may still be kept
+    /// for the paste shortcut. This is standby, the same as `Idle`, for the input method.
+    /// The window draws it as `done`, so the page needs no new state name.
+    #[serde(rename = "done")]
+    Sent,
     /// Online recognition failed and the recording is kept so this computer can try.
     Retry,
     Error,
@@ -83,11 +90,23 @@ impl Phase {
             Phase::Recording => self != Phase::Working,
             Phase::Retry => matches!(self, Phase::Recording | Phase::Working | Phase::Retry),
             Phase::Working | Phase::Done => true,
+            // Text is only marked sent after a round or once pending text is put away.
+            Phase::Sent => matches!(self, Phase::Recording | Phase::Working | Phase::Done | Phase::Sent),
         }
     }
 
     fn active(self) -> bool {
         matches!(self, Phase::Recording | Phase::Working)
+    }
+
+    /// Nothing runs and nothing waits for the user, so the input method may show the standby cue.
+    fn standby(self) -> bool {
+        matches!(self, Phase::Idle | Phase::Sent)
+    }
+
+    /// A round that ends with no text has nothing waiting for the user.
+    fn settled(self, text: &str) -> Phase {
+        if self == Phase::Done && text.is_empty() { Phase::Sent } else { self }
     }
 }
 
@@ -255,6 +274,7 @@ fn last_keys() -> Shortcut {
 /// Tells the window what happened, without changing its shape.
 fn announce(app: &AppHandle, state: Phase, message: impl Into<String>, text: impl Into<String>) {
     let (message, text) = (message.into(), text.into());
+    let state = state.settled(&text);
     let session = app.state::<Session>();
     if !state.active() {
         change_streaming_preview(app, streaming_preview::Preview::clear);
@@ -271,7 +291,7 @@ fn announce(app: &AppHandle, state: Phase, message: impl Into<String>, text: imp
     *session.message.lock().unwrap() = message.clone();
     *session.preview.lock().unwrap() = text.clone();
     // Ctrl+Alt+V is taken only while there is text to paste, so other programs keep it otherwise.
-    let wanted = state == Phase::Done && !text.is_empty();
+    let wanted = matches!(state, Phase::Done | Phase::Sent) && !text.is_empty();
     if wanted != session.draft_shortcut.load(Ordering::SeqCst) {
         let shortcuts = app.global_shortcut();
         let changed = if wanted { shortcuts.register(draft_keys()).is_ok() } else { shortcuts.unregister(draft_keys()).is_ok() };
@@ -434,12 +454,13 @@ fn cancel_streaming(app: &AppHandle) {
 /// Announces a change and gives the window the shape that suits it.
 /// `expand` opens the editor so text that was not inserted is in front of the user.
 fn show(app: &AppHandle, state: Phase, message: impl Into<String>, text: impl Into<String>, _expand: bool) {
+    let text = text.into();
+    let state = state.settled(&text);
     announce(app, state, message, text);
     layout::shorten(app, state.active());
     let now = layout::current(app);
     match state {
-        Phase::Idle => { layout::rest(app); return; }
-        Phase::Done if !text_pending(app) => { layout::rest(app); return; }
+        Phase::Idle | Phase::Sent => { layout::rest(app); return; }
         Phase::Done => layout::reshape(app, Layout::Editor),
         // A dictation started from the keycap opens the pill for as long as it runs.
         Phase::Recording | Phase::Working if now != Layout::Editor => layout::open_for_work(app),
@@ -462,10 +483,19 @@ fn show_voice_terminal(app: &AppHandle, state: Phase, message: String, text: Str
         show(app, state, message, text, expand);
         return;
     }
-    announce(app, Phase::Done, "已輸入", text);
+    announce(app, Phase::Sent, "已輸入", text);
     layout::shorten(app, false);
     layout::reshape(app, Layout::Compact);
     layout::hide_after_insert(app);
+}
+
+/// The user has dealt with the text in the preview (copied it or folded the window), so
+/// nothing waits for them any more. The text stays for the paste shortcut.
+pub(crate) fn put_away(app: &AppHandle) {
+    let session = app.state::<Session>();
+    if *session.state.lock().unwrap() != Phase::Done { return; }
+    let (message, text) = (session.message.lock().unwrap().clone(), session.preview.lock().unwrap().clone());
+    announce(app, Phase::Sent, message, text);
 }
 
 fn idle(app: &AppHandle, message: &str) {
@@ -1320,6 +1350,7 @@ fn import(app: &AppHandle, chosen: Option<std::path::PathBuf>) {
 /// Ctrl+Alt+V: pastes the preview into Codex's message box, and nowhere else.
 fn paste_draft(app: &AppHandle) {
     let app = app.clone();
+    let run = app.state::<Session>().run.load(Ordering::SeqCst);
     std::thread::spawn(move || {
         let text = app.state::<Session>().preview.lock().unwrap().clone();
         if text.is_empty() {
@@ -1327,9 +1358,15 @@ fn paste_draft(app: &AppHandle) {
         }
         let here = Spot::current();
         let pasted = codex::in_message_box(here.process) && deliver::deliver(&text, Mode::Insert, &mut Desktop::here(here), &|| false).inserted;
-        if *app.state::<Session>().preview.lock().unwrap() == text {
-            announce(&app, Phase::Done, if pasted { "已送出貼上鍵" } else { "請點複製，再到草稿貼上" }, text);
-        }
+        // Report on the UI thread, and only if no round started meanwhile and the text is the same.
+        post_voice_round(&app, run, move |app| {
+            let session = app.state::<Session>();
+            let phase = *session.state.lock().unwrap();
+            if busy(app) || !matches!(phase, Phase::Done | Phase::Sent) || *session.preview.lock().unwrap() != text {
+                return;
+            }
+            announce(app, phase, if pasted { "已送出貼上鍵" } else { "請點複製，再到草稿貼上" }, text);
+        });
     });
 }
 
@@ -1381,16 +1418,20 @@ fn edit(app: &AppHandle) {
     }
 }
 
+/// Standby for the input method: no round runs and no text, error or retry waits for the
+/// user. Inserted text kept only for the paste shortcut is standby; the window's shape is not
+/// consulted, so the input method, the window and the tray read the same answer.
 fn profile_idle(app: &AppHandle) -> bool {
     let phase = *app.state::<Session>().state.lock().unwrap();
-    // Successful insertion can leave the last text available to the paste shortcut with
-    // phase Done. After its terminal pill has settled to Docked, that is still idle;
-    // do not reopen an uninserted editor or an error on a later App switch.
-    !busy(app) && (phase == Phase::Idle || (phase == Phase::Done && layout::current(app) == Layout::Docked))
+    standby(phase, busy(app))
 }
 
-fn profile_cue_allowed(state: Phase, busy: bool, has_preview: bool, visible: bool) -> bool {
-    state == Phase::Idle && !busy && !has_preview && !visible
+fn standby(state: Phase, busy: bool) -> bool {
+    state.standby() && !busy
+}
+
+fn profile_cue_allowed(state: Phase, busy: bool, visible: bool) -> bool {
+    standby(state, busy) && !visible
 }
 
 /// Carries out a request from a second launch or from the Zhuyin text service.
@@ -1401,12 +1442,9 @@ fn serve(app: &AppHandle, request: Request) {
         // icon or yesterday's transcript, or change an active dictation's current layout.
         Request::WakeOnly => {}
         Request::ProfileReady => {
-            let session = app.state::<Session>();
-            let phase = *session.state.lock().unwrap();
-            let busy = session.working.load(Ordering::SeqCst) || session.importing.load(Ordering::SeqCst)
-                || session.recorder.lock().unwrap().is_some() || session.claude_live.lock().unwrap().is_some();
+            let phase = *app.state::<Session>().state.lock().unwrap();
             let visible = app.get_webview_window("capsule").and_then(|w| w.is_visible().ok()).unwrap_or(true);
-            if profile_cue_allowed(phase, busy, text_pending(app), visible) {
+            if profile_cue_allowed(phase, busy(app), visible) {
                 // Passive native reveal preserves the saved position and focused application.
                 // The existing round guard prevents this timer from hiding later dictation.
                 layout::profile_ready(app);
@@ -1488,6 +1526,9 @@ fn discard_result(app: AppHandle) {
 
 #[tauri::command]
 fn arrange(app: AppHandle, shape: Layout) {
+    if shape == Layout::Docked && !busy(&app) {
+        put_away(&app);
+    }
     layout::arrange(&app, shape);
 }
 
@@ -1495,6 +1536,7 @@ fn arrange(app: AppHandle, shape: Layout) {
 #[tauri::command]
 fn hide_capsule(app: AppHandle) {
     if !busy(&app) {
+        put_away(&app);
         layout::rest(&app);
     }
 }
@@ -1623,6 +1665,7 @@ fn tray_tooltip(state: Phase) -> String {
         Phase::Recording => "錄音中",
         Phase::Working => "處理中",
         Phase::Done => "文字已就緒",
+        Phase::Sent => "待命",
         Phase::Retry => "等待重試",
         Phase::Error => "需要處理",
     };
@@ -1992,21 +2035,53 @@ mod tests {
 
     #[test]
     fn profile_cue_never_replaces_work_or_a_preview() {
-        assert!(profile_cue_allowed(Phase::Idle, false, false, false));
+        assert!(profile_cue_allowed(Phase::Idle, false, false));
+        // Inserted text kept for the paste shortcut does not hold the cue back.
+        assert!(profile_cue_allowed(Phase::Sent, false, false));
         for phase in [Phase::Working, Phase::Recording, Phase::Done, Phase::Retry, Phase::Error] {
-            assert!(!profile_cue_allowed(phase, false, false, false));
+            assert!(!profile_cue_allowed(phase, false, false), "{phase:?}");
         }
-        assert!(!profile_cue_allowed(Phase::Idle, true, false, false));
-        assert!(!profile_cue_allowed(Phase::Idle, false, true, false));
-        assert!(!profile_cue_allowed(Phase::Idle, false, false, true));
+        assert!(!profile_cue_allowed(Phase::Idle, true, false));
+        assert!(!profile_cue_allowed(Phase::Idle, false, true));
     }
 
-    const PHASES: [Phase; 6] = [Phase::Idle, Phase::Recording, Phase::Working, Phase::Done, Phase::Retry, Phase::Error];
+    #[test]
+    fn standby_means_nothing_runs_and_nothing_waits_for_the_user() {
+        let standby: Vec<Phase> = PHASES.into_iter().filter(|phase| super::standby(*phase, false)).collect();
+        assert_eq!(standby, [Phase::Idle, Phase::Sent]);
+        for phase in PHASES {
+            assert!(!super::standby(phase, true), "{phase:?} while busy");
+            // Standby and holding the round never overlap.
+            assert!(!(phase.standby() && phase.active()), "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn a_round_without_text_leaves_nothing_pending() {
+        assert_eq!(Phase::Done.settled(""), Phase::Sent);
+        assert_eq!(Phase::Done.settled("文字"), Phase::Done);
+        for phase in [Phase::Idle, Phase::Recording, Phase::Working, Phase::Sent, Phase::Retry, Phase::Error] {
+            assert_eq!(phase.settled(""), phase);
+        }
+    }
+
+    #[test]
+    fn sent_text_only_follows_a_round_or_pending_text() {
+        for from in [Phase::Recording, Phase::Working, Phase::Done, Phase::Sent] {
+            assert!(from.may_become(Phase::Sent), "{from:?} -> Sent");
+        }
+        for from in [Phase::Idle, Phase::Retry, Phase::Error] {
+            assert!(!from.may_become(Phase::Sent), "{from:?} -> Sent");
+        }
+        // A new recording may start while inserted text is kept for the paste shortcut.
+        assert!(Phase::Sent.may_become(Phase::Recording));
+    }
 
     #[test]
     fn the_window_receives_the_same_state_names_as_before() {
         let names: Vec<String> = PHASES.iter().map(|phase| serde_json::to_string(phase).unwrap()).collect();
-        assert_eq!(names, ["\"idle\"", "\"recording\"", "\"working\"", "\"done\"", "\"retry\"", "\"error\""]);
+        // Sent text is drawn like any finished round; only Rust tells pending text from sent text.
+        assert_eq!(names, ["\"idle\"", "\"recording\"", "\"working\"", "\"done\"", "\"done\"", "\"retry\"", "\"error\""]);
         assert_eq!(Phase::default(), Phase::Idle);
     }
 
@@ -2020,7 +2095,7 @@ mod tests {
 
     #[test]
     fn the_usual_round_is_allowed() {
-        let round = [Phase::Idle, Phase::Recording, Phase::Working, Phase::Done, Phase::Recording, Phase::Working, Phase::Retry, Phase::Working, Phase::Done, Phase::Idle];
+        let round = [Phase::Idle, Phase::Recording, Phase::Working, Phase::Done, Phase::Recording, Phase::Working, Phase::Retry, Phase::Working, Phase::Done, Phase::Sent, Phase::Recording, Phase::Working, Phase::Sent, Phase::Idle];
         for pair in round.windows(2) {
             assert!(pair[0].may_become(pair[1]), "{:?} -> {:?}", pair[0], pair[1]);
         }
@@ -2100,6 +2175,7 @@ mod tests {
             (Phase::Recording, "錄音中"),
             (Phase::Working, "處理中"),
             (Phase::Done, "文字已就緒"),
+            (Phase::Sent, "待命"),
             (Phase::Retry, "等待重試"),
             (Phase::Error, "需要處理"),
         ] {

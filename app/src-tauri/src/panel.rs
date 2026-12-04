@@ -277,7 +277,8 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
                 crate::Phase::Done if crate::text_pending(&app) && crate::layout::current(&app) == crate::Layout::Editor =>
                     crate::layout::reshape(&app, crate::Layout::Editor),
                 crate::Phase::Error | crate::Phase::Retry => crate::layout::reshape(&app, crate::Layout::Bar),
-                _ => crate::layout::rest(&app),
+                // Folding away text the editor was not showing puts it away, as the page's own button does.
+                _ => { crate::put_away(&app); crate::layout::rest(&app) }
             }
         }
     } else if before.float_captions != prefs.float_captions && !crate::busy(&app) && !crate::text_pending(&app) {
