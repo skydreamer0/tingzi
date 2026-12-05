@@ -85,6 +85,7 @@ var
   DeletePersonalData: Boolean;
   FloatWasRunning_: Boolean;
   VoiceStartupUnconfirmed: Boolean;
+  HeldUpgrade: String;
   UninstallRestartRequired: Boolean;
   UninstallHasUnscheduledFiles: Boolean;
   RegisteredUninstallVersion: String;
@@ -152,7 +153,9 @@ begin
     KnownVersion := Pos('|' + Name + '|',
       '|v0.6.0|v0.6.1|v0.6.2|v0.6.3|v0.6.4|v0.6.5|v0.6.6|v0.7.0|v0.7.1|' +
       'v0.7.2|v0.7.3|v0.7.4|v0.7.5|v0.7.6|v0.7.7|v0.8.0|v0.9.0|v0.10.0|v{#AppVersion}|') > 0;
-    Result := KnownVersion and FileExists(Path + '\TingziFloat\TingziFloat.exe') and
+    // An upgrade moves an earlier version's voice program aside (see upgrade.cpp), so its
+    // folder may hold no TingziFloat.exe; the folder itself is still that version's.
+    Result := KnownVersion and DirExists(Path + '\TingziFloat') and
       (UninstallFileAttributes(Path + '\TingziFloat') and $400 = 0);
   end;
   if Result then Log('Verified installed Tingzi version: ' + Path);
@@ -614,11 +617,61 @@ begin
   Result := Code;
 end;
 
+// Restarts the voice program that was running before this setup, only when the registration
+// points at it again and it is byte for byte the program that was stopped.
+procedure ResumePriorFloat(const PriorFloat, PriorDigest: String);
+var
+  ResumeCode: Integer;
+begin
+  if (PriorDigest <> '') and (CompareText(RegisteredFloat, PriorFloat) = 0) and FileExists(PriorFloat) and
+     (CompareText(GetSHA256OfFile(PriorFloat), PriorDigest) = 0) then
+  begin
+    if ExecAsOriginalUser(PriorFloat, '', '', SW_HIDE, ewNoWait, ResumeCode) then
+      Log('Requested the verified previous voice program after rollback.')
+    else
+      Log('Could not relaunch the previous voice program: ' + IntToStr(ResumeCode));
+  end;
+end;
+
+// The folder name TingziVersion.exe printed for an upgrade it holds for confirmation.
+function ReadHeldUpgrade(const Output: String): String;
+var
+  Lines: TArrayOfString;
+  I: Integer;
+  Prefix: String;
+begin
+  Result := '';
+  Prefix := 'Tingzi upgrade awaiting confirmation: ';
+  if LoadStringsFromFile(Output, Lines) then
+    for I := 0 to GetArrayLength(Lines) - 1 do
+      if Pos(Prefix, Lines[I]) = 1 then
+        Result := Trim(Copy(Lines[I], Length(Prefix) + 1, Length(Lines[I])));
+end;
+
+function FinishHeldUpgrade(const Payload, Action: String): Integer;
+var
+  Code: Integer;
+begin
+  if not Exec(Payload + '\TingziVersion.exe', Action + ' "' + HeldUpgrade + '"', Payload,
+              SW_HIDE, ewWaitUntilTerminated, Code) then
+    Code := -1;
+  Result := Code;
+  Log('TingziVersion.exe ' + Action + ' ' + HeldUpgrade + ' exit code ' + IntToStr(Result));
+end;
+
+// What --verify-setup-startup in voice_launcher.cpp proves did not start: the registration or
+// its files are wrong (2, 3), the program could not be created (5) or it ended before it
+// identified itself (7). Anything else (a timeout, another user's token, no answer) is unknown.
+function KnownStartupFailure(Code: Integer): Boolean;
+begin
+  Result := (Code = 2) or (Code = 3) or (Code = 5) or (Code = 7);
+end;
+
 // 完成程式檔複製與輸入法註冊後，才讓 Inno Setup 登記應用程式清單。
 function InstallPayload: String;
 var
-  Code, StopCode, ResumeCode: Integer;
-  Payload, Archive, Output, PriorFloat, PriorDigest: String;
+  Code, StopCode, VerifyCode, RevertCode: Integer;
+  Payload, Archive, Output, PriorFloat, PriorDigest, Hold: String;
   Manifest: TArrayOfString;
 begin
   Result := '';
@@ -681,8 +734,11 @@ begin
     exit;
   end;
   FloatWasRunning_ := StopCode = 71;
+  // When the voice program was running, keep what the upgrade replaced until the new one starts.
+  Hold := '';
+  if FloatWasRunning_ and WasInstalled then Hold := ' /hold-upgrade';
   ReportInstallStage('正在複製程式檔並註冊注音輸入法…');
-  if not Exec(ExpandConstant('{cmd}'), '/c ""' + Payload + '\InstallTingzi.cmd" /quiet /original-user-shortcuts > "' + Output + '" 2>&1"', Payload, SW_HIDE, ewWaitUntilTerminated, Code) then
+  if not Exec(ExpandConstant('{cmd}'), '/c ""' + Payload + '\InstallTingzi.cmd" /quiet /original-user-shortcuts' + Hold + ' > "' + Output + '" 2>&1"', Payload, SW_HIDE, ewWaitUntilTerminated, Code) then
   begin
     Result := '無法執行安裝腳本。';
     exit;
@@ -692,17 +748,62 @@ begin
   if Code <> 0 then
   begin
     Result := InstallFailure(Code);
-    if FloatWasRunning_ and (Code <> 11) and (PriorDigest <> '') and
-       (CompareText(RegisteredFloat, PriorFloat) = 0) and FileExists(PriorFloat) and
-       (CompareText(GetSHA256OfFile(PriorFloat), PriorDigest) = 0) then
-    begin
-      if ExecAsOriginalUser(PriorFloat, '', '', SW_HIDE, ewNoWait, ResumeCode) then
-        Log('Requested the verified previous voice program after rollback.')
-      else
-        Log('Could not relaunch the previous voice program: ' + IntToStr(ResumeCode));
-    end;
+    if FloatWasRunning_ and (Code <> 11) then ResumePriorFloat(PriorFloat, PriorDigest);
     exit;
   end;
+  HeldUpgrade := ReadHeldUpgrade(Output);
+  if Hold <> '' then Log('Held upgrade: ' + HeldUpgrade);
+  if FloatWasRunning_ then
+  begin
+    // Check the new voice program as the original, unelevated user before Inno Setup records
+    // this version in the apps list. A proven failure puts the previous version back.
+    ReportInstallStage('正在確認新版語音程式可以啟動…');
+    VerifyCode := -1;
+    try
+      if not ExecAsOriginalUser(ExpandConstant('{app}\TingziLauncher.exe'), '--verify-setup-startup', '',
+           SW_HIDE, ewWaitUntilTerminated, VerifyCode) then
+        VerifyCode := -1;
+    except
+      Log('Original-user verification could not be invoked: ' + GetExceptionMessage);
+      VerifyCode := -1;
+    end;
+    Log('Launcher --verify-setup-startup exit code ' + IntToStr(VerifyCode));
+    if VerifyCode = 0 then
+    begin
+      Log('The launcher verified the installed running voice build under the original, unelevated user.');
+      if (HeldUpgrade <> '') and (FinishHeldUpgrade(Payload, 'confirm') <> 0) then
+        Log('The verified upgrade stays installed; its recovery folder was not released: ' + HeldUpgrade);
+    end
+    else if (HeldUpgrade <> '') and KnownStartupFailure(VerifyCode) then
+    begin
+      Log('The new voice program did not start (launcher code ' + IntToStr(VerifyCode) + '); reverting the held upgrade.');
+      ReportInstallStage('新版語音程式無法啟動，正在還原原本的版本…');
+      RevertCode := FinishHeldUpgrade(Payload, 'revert');
+      if RevertCode = 8 then
+      begin
+        Log('Automatic rollback completed; the previous version is registered again.');
+        ResumePriorFloat(PriorFloat, PriorDigest);
+        Result := '新版語音程式無法啟動，已自動還原成原本安裝的版本。偏好、詞表、學習資料與模型都沒有變更。請保留安裝記錄並回報問題。（代碼 ' + IntToStr(VerifyCode) + '）';
+      end
+      else
+      begin
+        Log('Automatic rollback did not finish (code ' + IntToStr(RevertCode) + '); keeping ' + HeldUpgrade);
+        Result := InstallFailure(11);
+      end;
+      exit;
+    end
+    else
+    begin
+      // A bounded timeout, an inaccessible identity or a child that is still running is not
+      // proof that this generation failed. Keep the recovery folder rather than undo it.
+      VoiceStartupUnconfirmed := True;
+      Log('Voice startup not accepted; launcher code ' + IntToStr(VerifyCode) +
+          '. Program files were committed; launch not confirmed and no automatic rollback was attempted.' +
+          ' Recovery folder kept: ' + HeldUpgrade);
+    end;
+  end
+  else if HeldUpgrade <> '' then
+    FinishHeldUpgrade(Payload, 'confirm');
   ReportInstallStage('正在完成安裝準備…');
 end;
 
@@ -792,30 +893,8 @@ begin
           '-NoProfile -NonInteractive -File "' + ExpandConstant('{app}\VoiceShortcuts.ps1') + '"',
           '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
         Log('Could not update the launcher shortcuts for the original user: ' + IntToStr(Code));
-      if FloatWasRunning_ then
-      begin
-        VoiceStartupUnconfirmed := True;
-        Code := 6;
-        try
-          if ExecAsOriginalUser(ExpandConstant('{app}\TingziLauncher.exe'), '--verify-setup-startup', '',
-               SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
-            VoiceStartupUnconfirmed := False;
-        except
-          Log('Original-user verification could not be invoked: ' + GetExceptionMessage);
-        end;
-        if not VoiceStartupUnconfirmed then
-          Log('The launcher verified the installed running voice build under the original, unelevated user.')
-        else
-        begin
-          // A bounded timeout, an inaccessible identity or a child that exited
-          // is not proof that this generation could not already have executed.
-          // Do not attempt a destructive file swap on that evidence.
-          Log('Voice startup not accepted; launcher code ' + IntToStr(Code) +
-              '. Program files were committed; launch not confirmed and no automatic rollback was attempted.');
-          if not WizardSilent then
-            MsgBox('程式檔已更新，但未確認新版語音程式成功啟動，也未自動回退。請保留安裝記錄。', mbError, MB_OK);
-        end;
-      end;
+      if VoiceStartupUnconfirmed and not WizardSilent then
+        MsgBox('程式檔已更新，但無法確認新版語音程式已經啟動，所以沒有自動還原。請保留安裝記錄。', mbError, MB_OK);
     finally
       HideInstallProgress;
     end;

@@ -62,6 +62,87 @@ static void testRegistryRollback(const fs::path& root) {
         assert(!fs::exists(work));
     }
 }
+// An upgrade held for the installer's check: reload it from recovery.txt in a new process, then
+// confirm it or undo it. Retired files (an earlier version's voice program) come back on undo.
+static void testHeldUpgrade(const fs::path& root) {
+    const auto live=root/"held",old=root/"held-old",work=live/"transaction";
+    for(int scenario:{0,1,2,3}) {
+        fs::remove_all(live);fs::remove_all(old);
+        fs::create_directory(live);fs::create_directory(old);
+        put(live/"launcher","old launcher");put(old/"float","old float");
+        const auto next=root/"next-launcher";put(next,"new launcher");
+        const std::array<tingzi_upgrade::RegistryChange,2> changes{{
+            {64,"SOFTWARE\\Classes\\CLSID\\test","",fs::u8path(u8"C:\\舊版\\a.dll"),"C:\\new\\a.dll"},
+            {32,"SOFTWARE\\Classes\\CLSID\\test","","C:\\old\\b.dll","C:\\new\\b.dll"},
+        }};
+        std::array<fs::path,2> values{changes[0].previous,changes[1].previous};
+        {
+            tingzi_upgrade::FileBatch files(work);assert(files.begin());
+            assert(files.stage(next,live/"launcher"));
+            assert(!files.retire(old/"absent"));
+            assert(files.retire(old/"float"));
+            const int status=tingzi_upgrade::installStaged(files,changes,[&](size_t i,const fs::path& value){
+                values[i]=value;return true;
+            },true);
+            assert(status==0);
+        }
+        // Held: new files in place, the earlier program moved aside, the transaction kept.
+        assert(read(live/"launcher")=="new launcher" && !fs::exists(old/"float"));
+        assert(fs::is_regular_file(work/"recovery.txt") && read(work/"launcher.previous")=="old launcher");
+        tingzi_upgrade::FileBatch resumed(work);
+        std::vector<tingzi_upgrade::RegistryChange> bindings;
+        assert(resumed.resume(bindings) && bindings.size()==2);
+        assert(bindings[0].bits==64 && bindings[0].previous==changes[0].previous && bindings[0].replacement==changes[0].replacement);
+        assert(bindings[1].key==changes[1].key && bindings[1].name.empty());
+        int seen=0;
+        assert(resumed.paths([&](const fs::path& l,const fs::path& n,const fs::path& o){
+            ++seen;
+            if(n.empty())return l==old/"float" && o.parent_path()==work;
+            return l==live/"launcher" && n==work/"launcher" && o==work/"launcher.previous";
+        }) && seen==2);
+        auto readValue=[&](const tingzi_upgrade::RegistryChange& b,fs::path& current){
+            current=values[b.bits==64?0:1];return true;
+        };
+        if(scenario==0) {
+            resumed.cleanup(); // confirmed
+            assert(read(live/"launcher")=="new launcher" && !fs::exists(old/"float") && !fs::exists(work));
+            assert(values[0]==changes[0].replacement);
+        } else if(scenario==1) {
+            const int status=tingzi_upgrade::revertHeld(resumed,bindings,readValue,[&](const tingzi_upgrade::RegistryChange& b,const fs::path& value){
+                values[b.bits==64?0:1]=value;return true;
+            });
+            assert(status==8);
+            assert(read(live/"launcher")=="old launcher" && read(old/"float")=="old float" && !fs::exists(work));
+            assert(values[0]==changes[0].previous && values[1]==changes[1].previous);
+        } else if(scenario==2) {
+            values[1]="C:\\someone\\else.dll"; // changed since the upgrade: touch nothing
+            const int status=tingzi_upgrade::revertHeld(resumed,bindings,readValue,[&](const tingzi_upgrade::RegistryChange&,const fs::path&){
+                assert(false);return false;
+            });
+            assert(status==12 && read(live/"launcher")=="new launcher" && fs::is_regular_file(work/"recovery.txt"));
+            fs::remove_all(work);
+        } else {
+            const int status=tingzi_upgrade::revertHeld(resumed,bindings,readValue,[&](const tingzi_upgrade::RegistryChange& b,const fs::path&){
+                return b.bits!=32; // the first write, in reverse order, fails
+            });
+            assert(status==11 && read(live/"launcher")=="new launcher" && fs::is_regular_file(work/"recovery.txt"));
+            fs::remove_all(work);
+        }
+    }
+    // A damaged recovery file is refused rather than half read.
+    fs::create_directory(work);
+    put(work/"recovery.txt","Tingzi upgrade recovery v1 (x)\nFILE\tyes\tbad\\q\tx\ty\n");
+    {
+        tingzi_upgrade::FileBatch files(work);std::vector<tingzi_upgrade::RegistryChange> b;
+        assert(!files.resume(b));
+    }
+    put(work/"recovery.txt","Tingzi upgrade recovery v1 (x)\nFILE\tno\tlive\t\told\n");
+    {
+        tingzi_upgrade::FileBatch files(work);std::vector<tingzi_upgrade::RegistryChange> b;
+        assert(!files.resume(b)); // a retired file must have existed
+    }
+    fs::remove_all(work);fs::remove_all(live);fs::remove_all(old);fs::remove(root/"next-launcher");
+}
 int main(int argc,char** argv) {
     if(argc!=2||!fs::create_directory(argv[1]))return 2;
     const auto root=fs::path(argv[1]),src=root/"src",dest=root/"dest",work=dest/"transaction";
@@ -96,5 +177,6 @@ int main(int argc,char** argv) {
         assert(!f.rollback());assert(read(work/"a.previous")=="new");assert(read(work/"a")=="collision");
     }
     testRegistryRollback(root);
-    fs::remove_all(root);std::cout<<"file and registry cohort: 7 file cases and 5 binding cases passed\n";
+    testHeldUpgrade(root);
+    fs::remove_all(root);std::cout<<"file and registry cohort: 7 file cases, 5 binding cases and 4 held-upgrade cases passed\n";
 }

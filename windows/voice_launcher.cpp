@@ -195,7 +195,9 @@ int run(std::wstring_view arg) {
     do{
         if(existingInSession(child.dwProcessId,session,process.h,target)&&attested(process.h,child.dwProcessId,target,build))
             return !verifying || sameUnelevatedUser(process.h) ? 0 : 8;
-        if(WaitForSingleObject(process.h,50)!=WAIT_TIMEOUT)return 6;
+        // The new program ended before it identified itself: a known failure the installer may
+        // undo. A program still running without an answer (6) is not proof either way.
+        if(WaitForSingleObject(process.h,50)!=WAIT_TIMEOUT)return 7;
     }while(GetTickCount64()<until);
     return 6;
 }
