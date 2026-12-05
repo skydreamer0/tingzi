@@ -1,6 +1,6 @@
 [package]
 name = "tingzi-app"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 # Tauri 2.12.6 in Cargo.lock requires at least 1.90.
 rust-version = "1.90"
@@ -16,6 +16,8 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# Wait-free, preallocated native-frame handoff; no transitive dependencies.
+rtrb = "=0.4.1"
 # Transparent windows on macOS need the private API; the feature does nothing on Windows.
 tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-global-shortcut = "2"
@@ -24,11 +26,24 @@ codex-asr = { version = "0.1.2", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls"] }
 # Already built for the crates above; checks downloaded models.
 sha2 = "0.10"
-cpal = "0.15"
 arboard = "3"
+# Already locked transitive dependencies (one-use local editor handoff).
+getrandom = "0.2"
+tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rustfft = "6.4.1"
+# Claude dictation's WebSocket (the port of Claudio's cloud helper). The same tungstenite the
+# loopback QA crate pins; TLS reuses the rustls, ring and webpki-roots reqwest already builds.
+tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+url = "2"
+# Already locked through tao; counts characters the way the user sees them for live typing.
+unicode-segmentation = "1"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+cpal = "0.15"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
@@ -38,17 +53,26 @@ windows = { version = "0.58", features = [
     "Win32_Security",
     "Win32_Security_Credentials",
     "Win32_Storage_Packaging_Appx",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_System_JobObjects",
     "Win32_System_DataExchange",
+    "Win32_Media_Audio",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# CPAL 0.15.3 retains a non-default CoreAudio stream in its disconnect listener.
+# Pin the same-series upstream fix PR #869; do not change Windows capture dependencies.
+cpal_coreaudio = { package = "cpal", git = "https://github.com/RustAudio/cpal.git", rev = "02b454c02cc42910192739db03de7b384f50b9cf" }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSPasteboard", "NSRunningApplication", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }

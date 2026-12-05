@@ -1,14 +1,15 @@
-//! The voice window's three shapes and where each one sits on screen.
+//! The voice window's shapes and where each one sits on screen.
 //!
 //! The keycap is the anchor. Docked, the window is only the keycap, against the left or right edge.
 //! Opened, a pill grows from the keycap towards the middle of the screen, and the editor hangs
 //! below the pill, or above it when there is no room below, so the keycap never moves.
 //! While a dictation is recorded or recognised the pill is short, since it only shows a clock.
 
+use crate::settings::FloatVisibility;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -16,6 +17,8 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition}
 pub enum Layout {
     /// The keycap alone, at the left or right edge of the screen.
     Docked,
+    /// Small status pill for a dictation or a successful insertion.
+    Compact,
     /// The keycap with a pill beside it holding the status and the recognised text.
     Bar,
     /// The pill with the recognised text open for editing on a card beside it.
@@ -24,6 +27,8 @@ pub enum Layout {
 
 /// The height of the keycap's row, which every shape shares, in logical pixels.
 const ROW: f64 = 72.0;
+/// The slim status pill of a dictation: a small keycap and one short line of words.
+const COMPACT: (f64, f64) = (120.0, 30.0);
 const STREAMING_HEIGHT: f64 = 192.0;
 
 impl Layout {
@@ -31,6 +36,7 @@ impl Layout {
     fn size(self, short: bool) -> (f64, f64) {
         match self {
             Layout::Docked => (ROW, ROW),
+            Layout::Compact => COMPACT,
             Layout::Bar if short => (240.0, ROW),
             Layout::Bar => (460.0, ROW),
             Layout::Editor => (460.0, 280.0),
@@ -49,11 +55,16 @@ struct Saved {
 }
 
 pub struct Place {
+    visibility: FloatVisibility,
+    /// Set only by verified foreground ownership, never by the legacy ready/wake event.
+    profile_here: bool,
+    /// Explicit tray/editor access must remain usable, even when the capsule takes focus.
+    passive: bool,
     pub layout: Layout,
     saved: Saved,
+    // Programmatic placement also raises Moved. It must not become a user drag.
+    positioned: Option<(i32, i32)>,
     unsaved: bool,
-    /// The shape the user last chose, docked or the pill; the window returns to it after a dictation.
-    home: Layout,
     /// Whether a dictation is being recorded or recognised, which shortens the pill.
     short: bool,
     streaming_preview: bool,
@@ -85,8 +96,10 @@ impl Area {
 /// Where a window of `size` goes, and whether the editor opens above the keycap's row.
 /// The keycap's row stays where the user left it; the window is kept fully inside `area`.
 fn corner(layout: Layout, size: (i32, i32), area: Area, scale: f64, saved: &Saved) -> ((i32, i32), bool) {
-    let row = (ROW * scale).round() as i32;
-    let x = if saved.dock_left { area.left } else { area.right - size.0 };
+    let row = ((if layout == Layout::Compact { COMPACT.1 } else { ROW }) * scale).round() as i32;
+    let x = if layout == Layout::Compact && saved.dock_y.is_none() {
+        area.left + (area.right - area.left - size.0) / 2
+    } else if saved.dock_left { area.left } else { area.right - size.0 };
     let top = saved.dock_y.unwrap_or(area.bottom - row - (120.0 * scale).round() as i32).min(area.bottom - row).max(area.top);
     let above = layout != Layout::Docked && size.1 > row && top + size.1 > area.bottom;
     let y = if above { top + row - size.1 } else { top };
@@ -108,7 +121,57 @@ pub fn start() -> Mutex<Place> {
     let mut saved: Saved = std::fs::read_to_string(file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     // Earlier versions could save the parked position of a minimised window.
     saved.dock_y = saved.dock_y.filter(|y| *y > -30000);
-    Mutex::new(Place { layout: Layout::Docked, saved, unsaved: false, home: Layout::Docked, short: false, streaming_preview: false, above: false })
+    Mutex::new(Place { visibility: crate::Settings::load().float_visibility, profile_here: false, passive: false, layout: Layout::Docked, saved, positioned: None, unsaved: false, short: false, streaming_preview: false, above: false })
+}
+
+fn effective_visibility(value: FloatVisibility, platform: &str) -> FloatVisibility {
+    if value == FloatVisibility::Follow && platform != "windows" { FloatVisibility::Brief } else { value }
+}
+
+pub fn visibility(app: &AppHandle) -> FloatVisibility {
+    let value = app.state::<Mutex<Place>>().lock().unwrap_or_else(|e| e.into_inner()).visibility;
+    effective_visibility(value, crate::sys::PLATFORM)
+}
+
+fn permits_automatic(mode: FloatVisibility, profile_here: bool) -> bool {
+    match mode {
+        FloatVisibility::Hidden => false,
+        FloatVisibility::Follow => profile_here,
+        FloatVisibility::Always | FloatVisibility::Brief => true,
+    }
+}
+
+fn automatic_voice(app: &AppHandle) -> bool {
+    visibility(app) != FloatVisibility::Hidden
+}
+
+/// Present only from a foreground-verified observation. Transport owners must filter stale loss
+/// events before calling this, and invalidate the observation when the foreground owner changes.
+pub fn refresh_profile_presence(app: &AppHandle) {
+    let here = visibility(app) == FloatVisibility::Follow && crate::sys::tingzi_profile_at_focus();
+    set_profile_presence(app, here, crate::profile_idle(app));
+}
+
+fn set_profile_presence(app: &AppHandle, here: bool, idle: bool) {
+    let (changed, passive) = {
+        let state = app.state::<Mutex<Place>>();
+        let mut place = state.lock().unwrap_or_else(|e| e.into_inner());
+        (std::mem::replace(&mut place.profile_here, here) != here, place.passive)
+    };
+    if !changed || visibility(app) != FloatVisibility::Follow { return; }
+    if !here {
+        // The preference governs the idle presence; active voice, errors and
+        // explicit recovery are not affected by a TSF lifecycle notification.
+        if passive && current(app) == Layout::Docked { hide(app); }
+    } else if idle && !app.get_webview_window("capsule").and_then(|w| w.is_visible().ok()).unwrap_or(true) {
+        rest(app);
+    }
+}
+
+pub fn set_visibility(app: &AppHandle, value: FloatVisibility) {
+    app.state::<Mutex<Place>>().lock().unwrap_or_else(|e| e.into_inner()).visibility = value;
+    ROUND.fetch_add(1, Ordering::SeqCst);
+    SHRINK.fetch_add(1, Ordering::SeqCst);
 }
 
 pub fn current(app: &AppHandle) -> Layout {
@@ -120,49 +183,70 @@ pub fn side(app: &AppHandle) -> Side {
     app.state::<Mutex<Place>>().lock().map(|place| Side { left: place.saved.dock_left, above: place.above }).unwrap_or(Side { left: false, above: false })
 }
 
-/// The shape the window goes back to once a dictation and its text are dealt with.
-pub fn home(app: &AppHandle) -> Layout {
-    app.state::<Mutex<Place>>().lock().map(|place| place.home).unwrap_or(Layout::Docked)
-}
-
-/// Gives the window the shape `layout` and moves it to that shape's place.
-/// The user chose this shape, so the keycap or the pill becomes where the window returns to.
+/// Gives the window a shape the user explicitly requested, invalidating an old auto-hide.
 pub fn arrange(app: &AppHandle, layout: Layout) {
-    if layout != Layout::Editor {
-        if let Ok(mut place) = app.state::<Mutex<Place>>().lock() {
-            place.home = layout;
-        }
-    }
+    ROUND.fetch_add(1, Ordering::SeqCst);
+    app.state::<Mutex<Place>>().lock().unwrap_or_else(|e| e.into_inner()).passive = false;
     place(app, layout);
 }
 
 /// Gives the window a shape for what is happening, without changing where it returns to.
 pub fn reshape(app: &AppHandle, layout: Layout) {
-    place(app, layout);
+    // A shrink from a previous observation must not make a lost profile visible again.
+    let show = {
+        let state = app.state::<Mutex<Place>>();
+        let mut place = state.lock().unwrap_or_else(|e| e.into_inner());
+        place.passive = true;
+        let mode = effective_visibility(place.visibility, crate::sys::PLATFORM);
+        let show = if layout == Layout::Docked {
+            permits_automatic(mode, place.profile_here && (mode != FloatVisibility::Follow || crate::sys::tingzi_profile_at_focus()))
+        } else {
+            mode != FloatVisibility::Hidden
+        };
+        if !show { place.layout = layout; }
+        show
+    };
+    if show { place(app, layout); } else { hide(app); }
 }
 
 /// Shortens the pill while a dictation is recorded or recognised, and lengthens it again for the result.
 /// A dictation that starts while the pill or the editor is open folds them first; see `shrink_for_work`.
 pub fn shorten(app: &AppHandle, short: bool) {
-    let changed = app.state::<Mutex<Place>>().lock().ok().and_then(|mut place| (std::mem::replace(&mut place.short, short) != short).then_some(place.layout));
+    let mut closed_captions = false;
+    let changed = app.state::<Mutex<Place>>().lock().ok().and_then(|mut place| {
+        let changed = std::mem::replace(&mut place.short, short) != short;
+        // Captions open the slim pill for one dictation only; the next one starts slim again.
+        if changed { closed_captions = std::mem::replace(&mut place.streaming_preview, false); }
+        changed.then_some(place.layout)
+    });
+    if closed_captions { let _ = app.emit("captions", false); }
     let Some(layout) = changed else { return };
     // Any change stops a shrink that is still waiting for its fold.
     SHRINK.fetch_add(1, Ordering::SeqCst);
-    match layout {
-        Layout::Bar | Layout::Editor if short => shrink_for_work(app, layout),
-        Layout::Bar => place(app, Layout::Bar),
-        _ => {}
+    // A terminal or cancellation chooses its own layout (or hides) immediately.
+    // Do not flash a full-width bar on the way to that destination.
+    if short && automatic_voice(app) && matches!(layout, Layout::Bar | Layout::Editor) {
+        shrink_for_work(app, layout);
     }
 }
 
-pub fn show_streaming_preview(app: &AppHandle, visible: bool) {
-    let bar_changed = {
+/// With captions on, the slim pill opens only once the first words can be read, and stays open for the
+/// rest of that dictation even if the captions empty for a moment, so it never grows and shrinks again.
+pub fn show_streaming_preview(app: &AppHandle, has_text: bool) {
+    if !has_text || !crate::Settings::load().float_captions {
+        return;
+    }
+    let layout = {
         let state = app.state::<Mutex<Place>>();
-        let mut place = state.lock().unwrap();
-        std::mem::replace(&mut place.streaming_preview, visible) != visible && place.layout == Layout::Bar
+        let mut place = state.lock().unwrap_or_else(|e| e.into_inner());
+        if !place.short || place.streaming_preview { return; }
+        place.streaming_preview = true;
+        place.layout
     };
-    if bar_changed {
-        place_window(app, Layout::Bar, false);
+    let _ = app.emit("captions", true);
+    // A pill still folding from the editor takes the open size when it lands; see shrink_for_work.
+    if layout == Layout::Compact {
+        place_window(app, Layout::Compact, false);
     }
 }
 
@@ -187,7 +271,8 @@ fn shrink_for_work(app: &AppHandle, from: Layout) {
     let round = SHRINK.fetch_add(1, Ordering::SeqCst) + 1;
     PENDING.store(round, Ordering::SeqCst);
     let wait = if from == Layout::Editor { CARD_MS + FOLD_MS } else { FOLD_MS };
-    let _ = app.emit("shorten", Layout::Bar.size(true).0);
+    let wanted = work_layout(crate::Settings::load().float_captions);
+    let _ = app.emit("shorten", wanted.size(true).0);
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(wait));
@@ -196,15 +281,10 @@ fn shrink_for_work(app: &AppHandle, from: Layout) {
             let _ = PENDING.compare_exchange(round, 0, Ordering::SeqCst, Ordering::SeqCst);
             let still = handle.state::<Mutex<Place>>().lock().map(|place| place.short && place.layout == from).unwrap_or(false);
             if still && SHRINK.load(Ordering::SeqCst) == round {
-                place(&handle, Layout::Bar);
+                reshape(&handle, wanted);
             }
         });
     });
-}
-
-/// Whether the pill is open only for a dictation from the keycap, and so folds back by itself.
-fn borrowed(app: &AppHandle) -> bool {
-    app.state::<Mutex<Place>>().lock().map(|place| place.layout == Layout::Bar && place.home == Layout::Docked).unwrap_or(false)
 }
 
 /// How long the page takes to fold the pill into the keycap: `motion.base` in assets/design/tokens.json,
@@ -214,37 +294,70 @@ const FOLD_MS: u64 = 200;
 /// Counts the folds asked for; a newer dictation or fold makes an older one stand down.
 static ROUND: AtomicU64 = AtomicU64::new(0);
 
-/// Opens the pill for a dictation started from the docked keycap; `close_soon` folds it back.
-/// A dictation started while a fold is waiting cancels the fold.
-pub fn open_for_work(app: &AppHandle) {
+/// Hides the floating window without closing the recorder, settings or tray.
+pub fn hide(app: &AppHandle) {
     ROUND.fetch_add(1, Ordering::SeqCst);
-    if current(app) == Layout::Docked {
-        place(app, Layout::Bar);
+    if let Some(window) = app.get_webview_window("capsule") {
+        let _ = window.hide();
+    }
+    // The page keeps its last frame while hidden; it clears it so the next small pill fades in afresh.
+    let _ = app.emit("hidden", ());
+}
+
+/// Settle after cancellation, explicit dismissal or successful insertion.
+pub fn rest(app: &AppHandle) {
+    match visibility(app) {
+        FloatVisibility::Always | FloatVisibility::Follow => {
+            ROUND.fetch_add(1, Ordering::SeqCst);
+            reshape(app, Layout::Docked);
+        }
+        FloatVisibility::Hidden | FloatVisibility::Brief => hide(app),
     }
 }
 
-/// Folds a pill that opened by itself back into the keycap, after the result has been seen.
-pub fn close_soon(app: &AppHandle) {
-    if !borrowed(app) {
-        return;
+pub fn profile_ready(app: &AppHandle) {
+    match visibility(app) {
+        FloatVisibility::Hidden | FloatVisibility::Follow => {}
+        FloatVisibility::Always => rest(app),
+        FloatVisibility::Brief => {
+            reshape(app, Layout::Compact);
+            hide_after_insert(app);
+        }
     }
+}
+
+pub fn hide_after_insert(app: &AppHandle) {
+    if !automatic_voice(app) { return; }
     let round = ROUND.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(2600));
-        if !borrowed(&app) || ROUND.load(Ordering::SeqCst) != round {
+        std::thread::sleep(Duration::from_secs(1));
+        if ROUND.load(Ordering::SeqCst) != round || current(&app) != Layout::Compact {
             return;
         }
-        // The page folds the pill into the keycap, then the window shrinks behind it.
-        let _ = app.emit("closing", ());
-        std::thread::sleep(Duration::from_millis(FOLD_MS));
+        // The page fades the small pill out, then the window goes.
+        let _ = app.emit("compact-out", ());
+        std::thread::sleep(Duration::from_millis(COMPACT_OUT_MS));
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
-            if borrowed(&handle) && ROUND.load(Ordering::SeqCst) == round {
-                place(&handle, Layout::Docked);
+            if ROUND.load(Ordering::SeqCst) == round && current(&handle) == Layout::Compact {
+                rest(&handle);
             }
         });
     });
+}
+
+/// How long the page takes to fade the small pill away: `motion.fast`, as style.css plays `compact-out`.
+const COMPACT_OUT_MS: u64 = CARD_MS;
+
+/// Every dictation starts in the slim pill; captions open it only once there are words to show.
+fn work_layout(_captions: bool) -> Layout {
+    Layout::Compact
+}
+
+pub fn open_for_work(app: &AppHandle) {
+    ROUND.fetch_add(1, Ordering::SeqCst);
+    reshape(app, work_layout(crate::Settings::load().float_captions));
 }
 
 fn place(app: &AppHandle, layout: Layout) {
@@ -260,7 +373,7 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
         let state = app.state::<Mutex<Place>>();
         let mut place = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         place.layout = layout;
-        let (width, height) = if layout == Layout::Bar && place.streaming_preview {
+        let (width, height) = if matches!(layout, Layout::Bar | Layout::Compact) && place.streaming_preview {
             (Layout::Bar.size(false).0, STREAMING_HEIGHT)
         } else {
             layout.size(place.short)
@@ -268,24 +381,23 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
         let size = ((width * scale).round() as i32, (height * scale).round() as i32);
         let (at, above) = corner(layout, size, Area::of(&monitor), scale, &place.saved);
         place.above = above;
+        place.positioned = Some(at);
         ((width, height), at, above, place.saved.dock_left)
     };
     let size = ((width * scale).round() as i32, (height * scale).round() as i32);
+    // Restore via the passive system path before measuring. On Windows a generic
+    // unminimize uses SW_RESTORE and can activate the capsule before reveal.
+    let minimized = reveal && window.is_minimized().unwrap_or(false);
+    if minimized { crate::sys::reveal(&window); }
     let now = window.outer_position().ok().zip(window.outer_size().ok()).map(|(at, size)| ((at.x, at.y), (size.width as i32, size.height as i32)));
-    // Show-desktop and similar commands can minimise the window; bring it back first.
+    // Ready, progress, or a repeated shape must not move/resize an unchanged native window.
+    let (move_window, resize_window) = frame_changes(now, (x, y), size);
+    let first = move_first(now, (x, y), size);
+    if move_window && first { let _ = window.set_position(PhysicalPosition::new(x, y)); }
+    if resize_window { let _ = window.set_size(LogicalSize::new(width, height)); }
+    if move_window && !first { let _ = window.set_position(PhysicalPosition::new(x, y)); }
     if reveal {
-        let _ = window.unminimize();
-    }
-    // Size and place are two steps, so the frame between them should show nothing rather than a keycap out of place.
-    if move_first(now, (x, y), size) {
-        let _ = window.set_position(PhysicalPosition::new(x, y));
-        let _ = window.set_size(LogicalSize::new(width, height));
-    } else {
-        let _ = window.set_size(LogicalSize::new(width, height));
-        let _ = window.set_position(PhysicalPosition::new(x, y));
-    }
-    if reveal {
-        let _ = window.show();
+        if !minimized && !window.is_visible().unwrap_or(false) { crate::sys::reveal(&window); }
         crate::sys::keep_on_top(&window);
     }
     let _ = app.emit("side", Side { left, above });
@@ -311,17 +423,33 @@ pub fn recover(app: &AppHandle) {
 /// Remembers where the user dragged the keycap, and settles it against the nearer edge
 /// once the mouse button is let go.
 pub fn moved(app: &AppHandle, to: PhysicalPosition<i32>) {
-    {
-        let state = app.state::<Mutex<Place>>();
-        let Ok(mut place) = state.lock() else { return };
-        // An open panel may sit above the keycap's row, so its top is not the row's.
-        if place.layout == Layout::Editor || (place.layout == Layout::Bar && place.streaming_preview) {
-            return;
-        }
-        place.saved.dock_y = Some(to.y);
-        place.unsaved = true;
-    }
+    let state = app.state::<Mutex<Place>>();
+    let Ok(place) = state.lock() else { return };
+    if !place.may_snap((to.x, to.y)) { return; }
+    drop(place);
     settle(app.clone());
+}
+
+impl Place {
+    fn may_snap(&self, at: (i32, i32)) -> bool {
+        self.positioned != Some(at)
+            && self.layout != Layout::Editor
+            && !(matches!(self.layout, Layout::Bar | Layout::Compact) && self.streaming_preview)
+    }
+
+    // Only commit a drag after release, against the live window position. A
+    // queued Moved from an earlier shape may arrive after automatic placement.
+    fn finish_drag(&mut self, at: (i32, i32), size: (i32, i32), area: Area, scale: f64) -> Option<((i32, i32), Option<bool>)> {
+        if !self.may_snap(at) { return None; }
+        let left = nearer_left(at.0 + size.0 / 2, area);
+        let changed_side = self.saved.dock_left != left;
+        self.saved.dock_left = left;
+        self.saved.dock_y = Some(at.1);
+        self.unsaved = true;
+        let (target, _) = corner(self.layout, size, area, scale, &self.saved);
+        self.positioned = Some(target);
+        Some((target, changed_side.then_some(left)))
+    }
 }
 
 /// Waits for the drag to end, then puts the window against the nearer side of its screen.
@@ -349,31 +477,24 @@ fn snap(app: &AppHandle) {
     }
     let (Ok(at), Ok(size), Ok(Some(monitor))) = (window.outer_position(), window.outer_size(), window.current_monitor()) else { return };
     let area = Area::of(&monitor);
-    let left = nearer_left(at.x + size.width as i32 / 2, area);
-    let (layout, changed_side) = {
+    let end = {
         let state = app.state::<Mutex<Place>>();
         let mut place = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if place.layout == Layout::Editor || (place.layout == Layout::Bar && place.streaming_preview) {
-            return;
-        }
-        let changed_side = place.saved.dock_left != left;
-        place.saved.dock_left = left;
-        place.saved.dock_y = Some(at.y);
-        place.unsaved = true;
-        (place.layout, changed_side)
+        place.finish_drag((at.x, at.y), (size.width as i32, size.height as i32), area, monitor.scale_factor())
     };
-    let (target, _) = {
-        let state = app.state::<Mutex<Place>>();
-        let place = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        corner(layout, (size.width as i32, size.height as i32), area, monitor.scale_factor(), &place.saved)
-    };
+    let Some((target, changed_side)) = end else { return };
     // Moving to where it already is would only start another round.
     if (at.x, at.y) != target {
         let _ = window.set_position(PhysicalPosition::new(target.0, target.1));
     }
-    if changed_side {
+    if let Some(left) = changed_side {
         let _ = app.emit("side", Side { left, above: false });
     }
+}
+
+/// Compare in physical pixels so moving between displays still honors the new scale.
+fn frame_changes(now: Option<((i32, i32), (i32, i32))>, to: (i32, i32), size: (i32, i32)) -> (bool, bool) {
+    now.map_or((true, true), |(at, was)| (at != to, was != size))
 }
 
 /// Whether to move the window before resizing it. Resizing keeps the top-left corner, so a window
@@ -396,15 +517,27 @@ pub fn parked(to: PhysicalPosition<i32>) -> bool {
 /// Writes the position to disk a little after the window stops moving,
 /// and keeps the window above other windows if another program has pushed it down.
 pub fn keep(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(2));
-        if let Some(window) = app.get_webview_window("capsule") {
-            crate::sys::keep_on_top(&window);
-        }
-        let pending = app.state::<Mutex<Place>>().lock().ok().and_then(|mut place| std::mem::take(&mut place.unsaved).then_some(place.saved));
-        if let Some(saved) = pending {
-            let _ = std::fs::create_dir_all(crate::paths::data());
-            let _ = serde_json::to_string(&saved).map(|text| std::fs::write(file(), text));
+    std::thread::spawn(move || {
+        let mut maintenance = Instant::now();
+        loop {
+            let following = visibility(&app) == FloatVisibility::Follow;
+            std::thread::sleep(if following { Duration::from_millis(125) } else { Duration::from_secs(2) });
+            let here = visibility(&app) == FloatVisibility::Follow && crate::sys::tingzi_profile_at_focus();
+            let displayed = app.state::<Mutex<Place>>().lock().map(|place| place.profile_here).unwrap_or(false);
+            if here != displayed {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || refresh_profile_presence(&handle));
+            }
+            if maintenance.elapsed() < Duration::from_secs(2) { continue; }
+            maintenance = Instant::now();
+            if let Some(window) = app.get_webview_window("capsule").filter(|w| w.is_visible().unwrap_or(false)) {
+                crate::sys::keep_on_top(&window);
+            }
+            let pending = app.state::<Mutex<Place>>().lock().ok().and_then(|mut place| std::mem::take(&mut place.unsaved).then_some(place.saved));
+            if let Some(saved) = pending {
+                let _ = std::fs::create_dir_all(crate::paths::data());
+                let _ = serde_json::to_string(&saved).map(|text| std::fs::write(file(), text));
+            }
         }
     });
 }
@@ -414,6 +547,18 @@ mod tests {
     use super::*;
 
     const SCREEN: Area = Area { left: 0, top: 0, right: 1920, bottom: 1040 };
+
+    #[test]
+    fn distinguish_legacy_brief_quiet_global_and_verified_ime() {
+        for here in [false, true] {
+            assert!(permits_automatic(FloatVisibility::Brief, here));
+            assert!(permits_automatic(FloatVisibility::Always, here));
+            assert!(!permits_automatic(FloatVisibility::Hidden, here));
+            assert_eq!(permits_automatic(FloatVisibility::Follow, here), here);
+        }
+        assert_eq!(effective_visibility(FloatVisibility::Follow, "macos"), FloatVisibility::Brief);
+        assert_eq!(effective_visibility(FloatVisibility::Follow, "windows"), FloatVisibility::Follow);
+    }
 
     #[test]
     fn the_fold_takes_as_long_as_the_page_plays_it() {
@@ -432,6 +577,51 @@ mod tests {
         assert_eq!(corner(Layout::Docked, (72, 72), SCREEN, 1.0, &Saved::default()), ((1848, 848), false));
         let dragged = Saved { dock_y: Some(5000), ..Saved::default() };
         assert_eq!(corner(Layout::Docked, (72, 72), SCREEN, 1.0, &dragged), ((1848, 968), false));
+    }
+
+    #[test]
+    fn compact_centers_on_first_use_then_keeps_the_dragged_edge() {
+        let size = (120, 30);
+        assert_eq!(Layout::Compact.size(false), (120.0, 30.0));
+        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default()), ((900, 890), false));
+        let saved = Saved { dock_y: Some(400), dock_left: true };
+        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &saved), ((0, 400), false));
+    }
+
+    #[test]
+    fn quick_restart_and_editor_fold_use_the_same_caption_preference() {
+        assert_eq!(work_layout(false), Layout::Compact);
+        assert_eq!(work_layout(true), Layout::Compact);
+    }
+
+    #[test]
+    fn repeating_a_frame_never_moves_or_resizes_the_capsule() {
+        let at = (100, 200);
+        let size = (120, 30);
+        let now = Some((at, size));
+        assert_eq!(frame_changes(None, at, size), (true, true));
+        assert_eq!(frame_changes(now, at, size), (false, false));
+        assert_eq!(frame_changes(now, (0, 200), size), (true, false));
+        assert_eq!(frame_changes(now, at, (180, 45)), (false, true));
+    }
+
+    #[test]
+    fn programmatic_position_does_not_become_a_drag_even_after_a_stale_move() {
+        for (scale, size) in [(1.0, (120, 30)), (1.5, (180, 45))] {
+            let mut place = Place { visibility: FloatVisibility::Brief, profile_here: false, passive: false, layout: Layout::Compact, saved: Saved::default(), positioned: None, unsaved: false, short: true, streaming_preview: false, above: false };
+            let (center, _) = corner(place.layout, size, SCREEN, scale, &place.saved);
+            place.positioned = Some(center);
+            assert!(!place.may_snap(center)); // native echo of set_position
+            assert!(place.may_snap((100, 200))); // queued old event: recheck live position
+            assert_eq!(place.finish_drag(center, size, SCREEN, scale), None);
+            assert_eq!(place.saved, Saved::default());
+            assert!(!place.unsaved);
+            assert_eq!(place.finish_drag((100, 200), size, SCREEN, scale), Some(((0, 200), Some(true))));
+            assert_eq!(place.saved, Saved { dock_y: Some(200), dock_left: true });
+            assert!(place.unsaved);
+            assert_eq!(place.finish_drag((0, 200), size, SCREEN, scale), None); // snap echo
+            assert_eq!(place.finish_drag((1700, 400), size, SCREEN, scale), Some(((SCREEN.right - size.0, 400), Some(false))));
+        }
     }
 
     #[test]
@@ -499,6 +689,17 @@ mod tests {
         let low = Saved { dock_y: Some(900), dock_left: false };
         assert_eq!(corner(Layout::Bar, size, SCREEN, 1.0, &high), ((1460, 100), false));
         assert_eq!(corner(Layout::Bar, size, SCREEN, 1.0, &low), ((1460, 780), true));
+    }
+
+    #[test]
+    fn captions_open_the_slim_pill_from_its_own_row() {
+        let size = (460, STREAMING_HEIGHT as i32);
+        // Near the bottom the words open above, and the slim row stays where it was (890..920).
+        let (at, above) = corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default());
+        assert!(above);
+        assert_eq!(at.1 + size.1, 920);
+        let high = Saved { dock_y: Some(100), dock_left: false };
+        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &high), ((1460, 100), false));
     }
 
     #[test]

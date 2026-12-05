@@ -36,6 +36,8 @@ pub const LAST: Hotkey = Hotkey { modifiers: ALT | SHIFT, key: 0x5A };
 pub const REWRITE: Hotkey = Hotkey { modifiers: CONTROL | ALT, key: 0x45 };
 /// What a new user gets: Ctrl+Alt+R.
 pub const DEFAULT: Hotkey = Hotkey { modifiers: CONTROL | ALT, key: 0x52 };
+/// Optional Windows next-round voice script switch, Ctrl+Shift+F12.
+pub(crate) const NEXT_SCRIPT: Hotkey = Hotkey { modifiers: CONTROL | SHIFT, key: FIRST_FUNCTION + 11 };
 /// What the page suggests when the chosen keys are taken, in this order.
 const SUGGESTIONS: [Hotkey; 6] = [
     Hotkey { modifiers: 0, key: FIRST_FUNCTION + 8 },

@@ -14,6 +14,8 @@
 
 ## 架構
 
+資源的持有、交接和退出責任，見[資源生命週期與開發路線](../development/resource-lifecycle.md)。
+
 | 位置 | 職責 |
 | --- | --- |
 | `app/src-tauri/src/hotkey.rs` | 錄音快捷鍵的規則：可用的鍵（字母、數字搭配輔助鍵，或 F1 到 F24）、顯示名稱、與草稿貼入和貼上上一則的衝突，以及被占用時建議的替代組合。舊版設定檔的 `Modifiers`、`RecordKey` 照常讀取；新組合存在 `Hotkey`，舊版讀不懂的組合在舊欄位寫成 Ctrl+Alt+R。 |
@@ -103,6 +105,8 @@ cargo build --release
 - 設定環境變數 `TINGZI_RECORD_KEY` 為一個字母（例如 `T`）再啟動開發版，它會改用該字母當錄音鍵，並使用另一組執行個體名稱，可以和已安裝的版本同時執行。
 - 程式執行中時，再執行一次並加上 `--show`、`--settings`、`--edit` 或 `--open-wav 音檔.wav`，要求會交給執行中的那一份。
 - `Tingzi.exe --transcribe 音檔.wav` 不開視窗，直接用 Codex 線上辨識；在音檔前加上 `--local` 改用本機辨識，`--api` 改用設定裡的自選線上服務，`--codex` 明確指定 Codex。
+- 正式候選的 `--claudio-check login`、`connect`、`keys` 一律以代碼 2 拒絕，不讀取登入、不開連線、也不裝 Claude 觸發鍵掛鉤。授權未確認，不開放正式接入。
+- `Tingzi.exe --claudio-check typing [說明] [程式]` 是保留的本機隔離文字欄位測試，不錄音、不連網。只在明確要驗收時，讓指定的空白測試欄位成為前景；不要在日用檔案或聊天欄位執行。
 
 ## 已知限制
 

@@ -169,6 +169,7 @@ fn merged(records: &[String], count: usize) -> Vec<String> {
 
 fn engine_name(engine: Engine) -> &'static str {
     match engine {
+        Engine::Claude => "Claude",
         Engine::Local => "本機 Whisper",
         Engine::Codex => "Codex 線上辨識",
         Engine::Api => "自選雲端服務",
@@ -188,6 +189,24 @@ fn choices(prefs: &Settings) -> Vec<String> {
     let usual = |url: &str| if url.trim_end_matches('/') == crate::settings::DEFAULT_API_URL { "OpenAI" } else { "自訂網址" };
     let mut lines = vec![format!("辨識方式：{}", engine_name(prefs.engine()))];
     match prefs.engine() {
+        Engine::Claude => {
+            // Say which gate stopped it without including an account or path.
+            let state = match crate::recognise::problem(Engine::Claude, prefs) {
+                None => "可用".to_string(),
+                Some(reason) if reason == crate::recognise::claude::PRODUCT_UNAVAILABLE =>
+                    "此版本未開放".to_string(),
+                Some(reason) if reason == crate::recognise::claude::NEEDS_OPT_IN =>
+                    "未開啟非官方整合".to_string(),
+                Some(reason) => reason,
+            };
+            lines.push(format!("Claude 辨識：{state}"));
+            // Claudio's bug report names the trigger the same way: mode and key.
+            let claude = &prefs.claude_dictation;
+            lines.push(match claude.trigger_key {
+                Some(key) => format!("Claude 觸發鍵：{:?}・{:?}・{} ms・提示音：{}", claude.trigger_mode, key, claude.hold_delay_ms, on(claude.sound)),
+                None => format!("Claude 觸發鍵：錄音快捷鍵・提示音：{}", on(claude.sound)),
+            });
+        }
         Engine::Local => {
             lines.push(format!("本機模型：{}・顯示卡加速：{}", prefs.local_model.as_deref().unwrap_or("預設"), on(prefs.gpu)))
         }
@@ -269,6 +288,19 @@ pub fn version_line() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_report_names_the_gate_without_a_terminal_instruction() {
+        let prefs = Settings { engine: Some(Engine::Claude), ..Settings::default() };
+        let lines = choices(&prefs);
+        assert_eq!(lines[0], "辨識方式：Claude");
+        // A fresh install never consented, and that is what the report says, in the settings page's
+        // own words rather than as something to type in a terminal.
+        assert_eq!(lines[1], "Claude 辨識：此版本未開放");
+        assert!(lines
+            .iter()
+            .all(|line| !line.contains("claude auth") && !line.contains("--claudio")));
+    }
 
     #[test]
     fn stamps_read_as_dates() {

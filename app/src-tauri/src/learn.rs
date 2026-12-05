@@ -8,6 +8,8 @@
 //! the list used to correct recognised speech. Words typed anywhere else are not learned.
 
 use crate::history::Item;
+use crate::paths::storage;
+use std::io;
 use crate::words::{self, Entry, Lexicon};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -69,6 +71,7 @@ pub fn study(now: u64, fixes: &[Fix], dictations: &[Item], seen: &Seen, known: &
             // The word would change a dictation made shortly before it was typed.
             dictations
                 .iter()
+                .filter(|item| !item.history_only)
                 .take(REACH_ITEMS)
                 .filter(|item| item.inserted && item.at <= fix.at && item.at + REACH_SECONDS >= fix.at)
                 .any(|item| words::correct(&item.text, one, lexicon) != item.text)
@@ -91,13 +94,12 @@ fn seen_file() -> PathBuf {
     crate::paths::data().join("voice-learning.json")
 }
 
-fn load_seen() -> Seen {
-    std::fs::read_to_string(seen_file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+fn load_seen(path: &std::path::Path) -> io::Result<Seen> {
+    storage::missing_default(storage::read(path, storage::USER_DATA).and_then(|bytes| Ok(serde_json::from_slice(&bytes)?)))
 }
 
-fn store_seen(seen: &Seen) {
-    let _ = std::fs::create_dir_all(crate::paths::data());
-    let _ = serde_json::to_string(seen).map(|text| std::fs::write(seen_file(), text));
+fn store_seen(path: &std::path::Path, seen: &Seen) -> io::Result<()> {
+    storage::replace(path, storage::USER_DATA, |out| Ok(serde_json::to_writer(out, seen)?))
 }
 
 /// The words learned from fixes, in the order they were learned.
@@ -117,9 +119,14 @@ pub fn catch_up() {
     let (Some(fixes), Some(lexicon)) = (crate::sys::typed_fixes(), words::lexicon()) else { return };
     let Ok(_one) = STUDYING.lock() else { return };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
-    let mut kept = learned();
-    let known: Vec<Entry> = words::load(&words::own_file(false), false).into_iter().chain(kept.iter().cloned()).collect();
-    let (next, fresh) = study(now, &fixes, &crate::history::load(), &load_seen(), &known, lexicon);
+    // A default is fine for read-only display, but not for advancing the checkpoint or
+    // rebuilding a learned list: keep every source intact until all inputs can be read.
+    let (Ok(mut kept), Ok(own), Ok(history), Ok(seen)) = (
+        words::editable(&learned_file(), false), words::editable(&words::own_file(false), false),
+        crate::history::checked(), load_seen(&seen_file()),
+    ) else { return };
+    let known: Vec<Entry> = own.into_iter().chain(kept.iter().cloned()).collect();
+    let (next, fresh) = study(now, &fixes, &history, &seen, &known, lexicon);
     if !fresh.is_empty() {
         kept.extend(fresh.iter().cloned());
         if words::save(&learned_file(), &kept, false).is_err() {
@@ -130,7 +137,7 @@ pub fn catch_up() {
             told.extend(fresh.into_iter().map(|entry| entry.word));
         }
     }
-    store_seen(&next);
+    let _ = store_seen(&seen_file(), &next);
 }
 
 /// The words learned since this was last asked, to mention when a dictation finishes.
@@ -150,19 +157,23 @@ pub fn apply(text: &str) -> String {
 /// Takes a word off the list for good: it is not learned again however often it is typed.
 pub fn forget(reading: &str, word: &str) -> bool {
     let Ok(_one) = STUDYING.lock() else { return false };
-    let mut kept = learned();
+    forget_at(&learned_file(), &seen_file(), reading, word)
+}
+
+fn forget_at(list: &std::path::Path, checkpoint: &std::path::Path, reading: &str, word: &str) -> bool {
+    let (Ok(mut kept), Ok(mut seen)) = (words::editable(list, false), load_seen(checkpoint)) else { return false };
     let before = kept.len();
     kept.retain(|entry| !(entry.reading == reading && entry.word == word));
-    if kept.len() == before || words::save(&learned_file(), &kept, false).is_err() {
+    if kept.len() == before {
         return false;
     }
-    let mut seen = load_seen();
     let refused = key(reading, word);
     if !seen.refused.contains(&refused) {
         seen.refused.push(refused);
     }
-    store_seen(&seen);
-    true
+    // Write the refusal first: if replacing the word list fails, retrying is safe and
+    // the original word is still visible. Never report a failed write as a success.
+    store_seen(checkpoint, &seen).is_ok() && words::save(list, &kept, false).is_ok()
 }
 
 /// Forgets every learned word, and which ones were refused. False when a file could not be removed.
@@ -177,6 +188,22 @@ pub fn clear() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn r05_damaged_checkpoint_cannot_erase_learned_words() {
+        let d = tempfile::tempdir().unwrap();
+        let list = d.path().join("learned.txt");
+        let seen = d.path().join("learning.json");
+        words::save(&list, &[name()], false).unwrap();
+        std::fs::write(&seen, b"corrupt").unwrap();
+        assert!(!forget_at(&list, &seen, NAME, "李曉明"));
+        assert_eq!(words::editable(&list, false).unwrap(), [name()]);
+        assert_eq!(std::fs::read(&seen).unwrap(), b"corrupt");
+        std::fs::remove_file(&seen).unwrap();
+        assert!(forget_at(&list, &seen, NAME, "李曉明"));
+        assert!(words::editable(&list, false).unwrap().is_empty());
+        assert_eq!(load_seen(&seen).unwrap().refused, [key(NAME, "李曉明")]);
+    }
 
     fn sounds() -> Lexicon {
         let dir = std::env::temp_dir().join(format!("tingzi-learn-{}-{:?}", std::process::id(), std::thread::current().id()));
@@ -195,7 +222,7 @@ mod tests {
     }
 
     fn said(text: &str, at: u64) -> Item {
-        Item { at, text: text.into(), before: None, inserted: true }
+        Item { at, text: text.into(), before: None, inserted: true, history_only: false, newer_fields: false }
     }
 
     fn looked(at: u64) -> Seen {
@@ -204,6 +231,12 @@ mod tests {
 
     fn name() -> Entry {
         Entry { reading: NAME.into(), word: "李曉明".into() }
+    }
+
+    #[test]
+    fn claude_history_is_not_a_learning_source() {
+        let item = Item { history_only: true, ..said("理小名", 1090) };
+        assert!(study(1200, &[fix(1100, "", "李曉明")], &[item], &looked(1000), &[], &sounds()).1.is_empty());
     }
 
     #[test]

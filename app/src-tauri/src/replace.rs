@@ -3,6 +3,7 @@
 //! Recognisers often get English names and mixed Chinese-English terms wrong in the same way every time,
 //! such as "github" for "GitHub". A rule fixes that one spelling without touching anything else.
 
+use crate::tidy::word_character;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -48,11 +49,6 @@ pub fn save(file: &Path, rules: &[Replacement]) -> std::io::Result<()> {
     })
 }
 
-/// Letters and digits only, so a Chinese character next to an English word still counts as a boundary.
-fn word_character(c: char) -> bool {
-    c.is_ascii_alphanumeric()
-}
-
 /// Where a match of `heard` starting at `at` ends, if it matches there.
 /// ASCII letters match in either case; a space in `heard` matches any run of whitespace, or none.
 fn match_at(text: &[char], at: usize, heard: &[char]) -> Option<usize> {
@@ -70,7 +66,7 @@ fn match_at(text: &[char], at: usize, heard: &[char]) -> Option<usize> {
         }
         here += 1;
     }
-    // A rule for "git" must not fire inside "github" or "digit".
+    // A rule for "git" must not fire inside "github", "digit" or a Unicode word like "égit".
     let starts_word = heard.first().is_some_and(|c| word_character(*c));
     let ends_word = heard.last().is_some_and(|c| word_character(*c));
     let cut_before = starts_word && at > 0 && word_character(text[at - 1]);
@@ -139,6 +135,16 @@ mod tests {
         assert_eq!(replace("github", &rules), "github");
         assert_eq!(replace("digit", &rules), "digit");
         assert_eq!(replace("git2", &rules), "git2");
+    }
+
+    #[test]
+    fn replacement_keeps_non_ascii_word_boundaries_and_han_adjacency() {
+        let rules = [rule("git", "Git"), rule("β blocker", "β 阻斷劑")];
+        let text = "用gIT推上去；égit、gitβ、cafe\u{301}git、αβ blocker；改寫β blocker。";
+        assert_eq!(
+            replace(text, &rules),
+            "用Git推上去；égit、gitβ、cafe\u{301}git、αβ blocker；改寫β 阻斷劑。"
+        );
     }
 
     #[test]

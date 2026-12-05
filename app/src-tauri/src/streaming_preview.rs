@@ -11,6 +11,25 @@ pub struct Preview {
 }
 
 impl Preview {
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Publish a worker-owned snapshot without copying its per-round version.
+    /// The webview orders this stream across all engines, not just across one recording.
+    #[allow(
+        dead_code,
+        reason = "Only the installed desktop publishes its global preview."
+    )]
+    pub fn adopt(&mut self, recording_id: u64, mut view: Self) -> bool {
+        if view.recording_id != Some(recording_id) {
+            return false;
+        }
+        view.version = self.version + 1;
+        *self = view;
+        true
+    }
+
     pub fn begin(&mut self, recording_id: u64) {
         *self = Self {
             recording_id: Some(recording_id),
@@ -42,6 +61,12 @@ impl Preview {
         true
     }
 
+    /// Whether any caption can be read yet, as opposed to only "recognising…".
+    pub fn has_text(&self) -> bool {
+        self.sentences.iter().any(|sentence| !sentence.trim().is_empty())
+    }
+
+    #[allow(dead_code, reason = "The window now follows has_text; tests still check what a preview shows.")]
     pub fn visible(&self) -> bool {
         self.fallback || self.pending > 0 || !self.sentences.is_empty()
     }
@@ -52,6 +77,36 @@ mod tests {
     use super::*;
     use serde_json::{json, to_value};
     use std::sync::mpsc;
+
+    #[test]
+    fn worker_preview_and_final_clear_are_newer_than_previous_engine_output() {
+        let mut screen = Preview::default();
+        screen.begin(12);
+        for _ in 0..12 {
+            screen.update(12, |preview| {
+                preview.sentences.push("前一輪".into());
+                true
+            });
+        }
+        let old = screen.version();
+        let mut ready = Preview::default();
+        ready.begin(15);
+        ready.update(15, |preview| {
+            preview.sentences.push("新稿".into());
+            true
+        });
+        assert!(ready.version() < old);
+        assert!(!screen.adopt(14, ready.clone()));
+        assert_eq!(screen.version(), old);
+        assert!(screen.adopt(15, ready));
+        assert_eq!(
+            (screen.version(), screen.sentences.first().unwrap().as_str()),
+            (old + 1, "新稿")
+        );
+        assert!(screen.clear_recording(15));
+        assert_eq!(screen.version(), old + 2);
+        assert!(!screen.visible());
+    }
 
     #[test]
     fn delayed_sentences_update_only_the_current_recordings_preview() {

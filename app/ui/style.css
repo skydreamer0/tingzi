@@ -129,6 +129,7 @@ html, body { background: transparent; }
   text-overflow: ellipsis;
 }
 .detail:empty { display: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .status {
   margin: 0;
   white-space: nowrap;
@@ -326,3 +327,64 @@ html, body { background: transparent; }
   0%, 83% { opacity: 1; }
   100% { opacity: 0; }
 }
+
+/* The small window: one rounded outline holds the mark and its words. The mark drops its own keycap
+   (base and face) and keeps its strokes, which still follow the voice. Captions open the same outline. */
+.capsule[data-layout="compact"] {
+  gap: 0;
+  border: 1px solid var(--pill-edge);
+  border-radius: 15px;
+  background: var(--pill);
+  overflow: hidden;
+}
+.capsule[data-layout="compact"] .bar {
+  height: 28px;
+  flex-direction: row;
+  padding: 0 10px 0 6px;
+  gap: 5px;
+}
+.capsule[data-layout="compact"] .bar::before { display: none; }
+.capsule[data-layout="compact"] .mic { width: 24px; height: 24px; border-radius: var(--radius-md); }
+/* Without its keycap the strokes fill less of the box, so the box is drawn larger than the button. */
+.capsule[data-layout="compact"] .key { width: 30px; height: 30px; margin: -2px 0 0 -2px; --key-ink: var(--accent-text); }
+.capsule:is([data-layout="compact"], [data-layout="docked"]) :is(.key-base, .key-top) { display: none; }
+.capsule[data-layout="compact"] .status { font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
+.capsule[data-layout="compact"] :is(.tools, .detail, .meter, .streaming-preview, .editor) { display: none; }
+/* The words sit beside the mark, whichever edge the window was dragged to. */
+.capsule[data-layout="compact"] .body { text-align: left; }
+.capsule[data-layout="compact"][data-state="done"] .status { color: var(--accent-text); }
+.capsule[data-layout="compact"][data-captions] .streaming-preview:not([hidden]) {
+  display: block;
+  margin: 0;
+  padding: 2px 12px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  animation: compact-fade-in var(--motion-fast) ease-out;
+}
+.capsule[data-layout="compact"][data-above="true"] .streaming-preview { padding: 10px 12px 2px; }
+/* A finished insertion marks the mark with a small check. */
+.capsule[data-layout="compact"] .done-badge {
+  right: -2px;
+  bottom: -1px;
+  width: 11px;
+  height: 11px;
+  box-shadow: 0 0 0 1px var(--pill);
+}
+.capsule[data-layout="compact"] .done-badge .glyph { width: 8px; height: 8px; stroke-width: 3.2; }
+.capsule[data-layout="compact"][data-state="done"] .done-badge { display: grid; opacity: 1; animation: none; }
+
+/* The mark alone sits in the middle of the same kind of outline. */
+[data-layout="docked"] .bar { justify-content: center; }
+[data-layout="docked"] .bar::before { display: block; inset: 10px; border-radius: 50%; }
+[data-layout="docked"] .key { width: 52px; height: 52px; margin-left: 4px; --key-ink: var(--accent-text); }
+[data-layout="docked"] .done-badge { right: 10px; bottom: 10px; box-shadow: 0 0 0 2px var(--pill); }
+
+/* The only motion of the small window: it fades in when it appears and fades out before it goes
+   (layout.rs waits the same time). The mark's strokes still follow the voice while recording. */
+.capsule.compact-in { animation: compact-fade-in var(--motion-fast) ease-out; }
+.capsule.compact-out { animation: compact-fade-out var(--motion-fast) ease-in forwards; }
+@keyframes compact-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes compact-fade-out { from { opacity: 1; } to { opacity: 0; } }
+/* Hidden, the page holds an empty frame, so the next appearance never flashes the last one first. */
+.capsule.gone { opacity: 0; }

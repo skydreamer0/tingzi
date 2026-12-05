@@ -172,8 +172,6 @@ struct Dictionary {
     // become a syllable, whatever order the rest arrive in, when they are one of these.
     std::unordered_set<Text> shapes;
     bool reachable(const Text& ordered) const {return !ordered.empty() && shapes.count(ordered)!=0;}
-    struct Applied { Text reading, text; std::optional<double> previous; };
-    std::vector<Applied> userLayer;
     // Words that occur together more often than chance: for each second word, the first words that favour it
     // and by how many powers of ten. Words are kept as hashes; the table is loaded into every application.
     using Followers=std::vector<std::pair<unsigned long long,float>>;
@@ -268,15 +266,15 @@ struct Dictionary {
         return words;
     }
     void loadUser(const Text& file) { for (const auto& word : readUser(file)) addUser(word.reading, word.text, word.score); }
-    static void insertTerm(std::vector<Term>& bucket, const Text& text, double score) {
+    static void replaceTerm(std::vector<Term>& bucket, const Text& text, double score) {
+        bucket.erase(std::remove_if(bucket.begin(), bucket.end(), [&](const Term& term){ return term.text == text; }), bucket.end());
         auto place = std::find_if(bucket.begin(), bucket.end(), [&](const Term& term){ return term.score < score; });
         bucket.insert(place, {text, score});
     }
+    static size_t syllableCount(const Text& reading) { return 1 + std::count(reading.begin(), reading.end(), L'-'); }
     void addUser(const Text& reading, const Text& text, double score = userPhraseScore) {
-        auto& bucket = phrases[reading];
-        bucket.erase(std::remove_if(bucket.begin(), bucket.end(), [&](const Term& term){ return term.text == text; }), bucket.end());
-        insertTerm(bucket, text, score);
-        longestPhrase = (std::max)(longestPhrase, size_t(1 + std::count(reading.begin(), reading.end(), L'-')));
+        replaceTerm(phrases[reading], text, score);
+        longestPhrase = (std::max)(longestPhrase, syllableCount(reading));
     }
     // "reading<TAB>text": typing the reading offers the text in the candidate list, never automatically.
     static std::vector<UserWord> readTemplates(const Text& file) {
@@ -293,26 +291,26 @@ struct Dictionary {
         return words;
     }
     void loadTemplates(const Text& file) { for (const auto& word : readTemplates(file)) addUser(word.reading, word.text, word.score); }
-    // Replaces the words given here last time with these, restoring any bundled word one of them
-    // displaced, so words the user adds or removes take effect in programs that are already open.
-    void setUserWords(const std::vector<UserWord>& words) {
-        for (auto it = userLayer.rbegin(); it != userLayer.rend(); ++it) {
-            auto found = phrases.find(it->reading);
-            if (found == phrases.end()) continue;
-            auto& bucket = found->second;
-            bucket.erase(std::remove_if(bucket.begin(), bucket.end(), [&](const Term& term){ return term.text == it->text; }), bucket.end());
-            if (it->previous) insertTerm(bucket, it->text, *it->previous);
-            if (bucket.empty()) phrases.erase(found);
-        }
-        userLayer.clear();
+    // Sparse, immutable after publication: keep only the bundled buckets that were overridden.
+    // In-flight compositions retain their old snapshot when another service refreshes its words.
+    struct UserPhrases {
+        std::map<Text, std::vector<Term>> buckets;
+        size_t longest = 1;
+    };
+    std::shared_ptr<const UserPhrases> withUserWords(const std::vector<UserWord>& words) const {
+        if (words.empty()) return {};
+        auto layer = std::make_shared<UserPhrases>();
+        layer->longest = longestPhrase;
         for (const auto& word : words) {
-            std::optional<double> previous;
-            auto found = phrases.find(word.reading);
-            if (found != phrases.end())
-                for (const auto& term : found->second) if (term.text == word.text) { previous = term.score; break; }
-            userLayer.push_back({word.reading, word.text, previous});
-            addUser(word.reading, word.text, word.score);
+            auto [it, first] = layer->buckets.try_emplace(word.reading);
+            if (first) {
+                auto bundled = phrases.find(word.reading);
+                if (bundled != phrases.end()) it->second = bundled->second;
+            }
+            replaceTerm(it->second, word.text, word.score);
+            layer->longest = (std::max)(layer->longest, syllableCount(word.reading));
         }
+        return layer;
     }
     Text reading(const Text& code) const {
         Text result;
@@ -510,6 +508,16 @@ class Input {
     // One piece of the converted sentence.
     struct Span { Text text; size_t count; };
     const Dictionary& dict;
+    std::shared_ptr<const Dictionary::UserPhrases> userWords;
+    const std::vector<Term>* termsFor(const Text& reading) const {
+        if (userWords) {
+            auto it = userWords->buckets.find(reading);
+            if (it != userWords->buckets.end()) return &it->second;
+        }
+        auto it = dict.phrases.find(reading);
+        return it == dict.phrases.end() ? nullptr : &it->second;
+    }
+    size_t longestPhrase() const { return userWords ? userWords->longest : dict.longestPhrase; }
     std::vector<Text> syllables;
     std::vector<Segment> settled; // ordered by position, never overlapping
     Text raw;
@@ -521,6 +529,8 @@ class Input {
     bool recallMode=false;
     std::shared_ptr<const std::vector<Sentence>> sentences;
     std::optional<Sentence> committed;
+    std::shared_ptr<const std::vector<Text>> recentSymbols;
+    std::optional<Text> symbolPick;
     size_t symbolGroup=0;
     // Replacing a punctuation mark still in this composition, not text in the host document.
     std::optional<size_t> symbolTarget;
@@ -664,7 +674,7 @@ class Input {
         std::vector<Choice> result;
         if(literalSyllable(syllables[pos]))return {{syllables[pos].substr(1),1,0.0}};
         Text reading;
-        for(size_t end=pos; end<syllables.size() && end-pos<dict.longestPhrase; ++end) {
+        for(size_t end=pos; end<syllables.size() && end-pos<longestPhrase(); ++end) {
             if(literalSyllable(syllables[end]))break;
             if (end!=pos) reading+=L"-";
             reading+=dict.reading(syllables[end]);
@@ -672,8 +682,7 @@ class Input {
                 auto it=dict.byCode.find(syllables[pos]);
                 if(it!=dict.byCode.end()) for(const auto& text:it->second) result.push_back({text,1,dict.scoreOf(reading,text)});
             } else {
-                auto it=dict.phrases.find(reading);
-                if(it!=dict.phrases.end()) for(const auto& term:it->second) result.push_back({term.text,end-pos+1,term.score});
+                if(const auto* terms=termsFor(reading)) for(const auto& term:*terms) result.push_back({term.text,end-pos+1,term.score});
             }
         }
         return result;
@@ -812,7 +821,7 @@ class Input {
                 cursor=word.at+word.count;
             }
         };
-        settle(4,(std::max)(size_t(4),dict.longestPhrase));
+        settle(4,(std::max)(size_t(4),longestPhrase()));
         settle(2,3);
         settle(1,1);
         std::vector<Span> result;
@@ -973,16 +982,20 @@ class Input {
     }
 public:
     explicit Input(const Dictionary& d):dict(d){}
+    void setUserWords(std::shared_ptr<const Dictionary::UserPhrases> words){userWords=std::move(words);}
     void setPreferences(std::shared_ptr<const Preferences> p){preferences=std::move(p);}
     void setFavorites(std::shared_ptr<const Favorites> f){favorites=std::move(f);}
     void setSentences(std::shared_ptr<const std::vector<Sentence>> list){sentences=std::move(list);}
+    void setRecentSymbols(std::shared_ptr<const std::vector<Text>> list){recentSymbols=std::move(list);}
+    bool inSymbolTable() const {return symbolMode && !similarGroup;}
+    const std::optional<Text>& pickedSymbol() const {return symbolPick;}
     // The sentence the last key committed, for the caller to remember; unset for short or symbol-only text.
     std::optional<Sentence> committedSentence() const {return committed;}
     void setSegmenter(Segmenter mode){segmenter=mode;}
     void setLayout(KeyLayout keys){layout=keys;}
     // Unset follows the user setting each time text is committed.
     void setSimplifiedOutput(std::optional<bool> mode){simplifiedOutput=mode;}
-    bool learningActive() const {return bool(preferences);}
+    bool learningActive() const {return inSymbolTable()?bool(recentSymbols):bool(preferences);}
     std::vector<Correction> corrections() const {
         if(hasLetters())return {};
         std::vector<Correction> edits;for(const auto& seg:settled)if(seg.correction)edits.push_back(*seg.correction);
@@ -1034,7 +1047,12 @@ public:
                 for(const auto other:*similarGroup)
                     if(other!=mark)result.push_back({Text(other),0});
             }else{
-                for(const wchar_t* mark:symbolGroups[symbolGroup].marks)result.push_back({mark,0});
+                const auto* recent=symbolGroup==0?recentSymbols.get():nullptr;
+                if(recent)for(const auto& mark:*recent)result.push_back({mark,0});
+                for(const wchar_t* mark:symbolGroups[symbolGroup].marks){
+                    if(!recent || std::find(recent->begin(),recent->end(),mark)==recent->end())
+                        result.push_back({mark,0});
+                }
             }
             return result;
         }
@@ -1049,9 +1067,9 @@ public:
             auto partOfWord=[&](const Text& code,const Text& text){
                 double best=-100;
                 auto look=[&](const Text& reading,const Text& word){
-                    auto found=dict.phrases.find(reading);
-                    if(found==dict.phrases.end())return;
-                    for(const auto& term:found->second)if(term.text==word)best=(std::max)(best,term.score);
+                    const auto* found=termsFor(reading);
+                    if(!found)return;
+                    for(const auto& term:*found)if(term.text==word)best=(std::max)(best,term.score);
                 };
                 const Text sound=dict.reading(code);
                 if(pos && !before.empty() && !literalSyllable(syllables[pos-1]))look(dict.reading(syllables[pos-1])+L"-"+sound,before.substr(before.size()-1)+text);
@@ -1127,8 +1145,8 @@ public:
         Text reading,text;size_t run=0,next=0;
         auto flush=[&]{
             if(run>=2 && run<=4){
-                auto known=dict.phrases.find(reading);
-                if(known==dict.phrases.end() || std::none_of(known->second.begin(),known->second.end(),[&](const Term& term){return term.text==text;}))
+                const auto* known=termsFor(reading);
+                if(!known || std::none_of(known->begin(),known->end(),[&](const Term& term){return term.text==text;}))
                     found.push_back({reading,text});
             }
             reading.clear();text.clear();run=0;
@@ -1170,7 +1188,7 @@ public:
     }
     // Returns committed text separately from the remaining preedit.
     Text press(WPARAM key) {
-        added.reset();committed.reset();typed.reset();
+        added.reset();committed.reset();typed.reset();symbolPick.reset();
         loose=implied;implied=0;owed=lent;lent.reset();held=spare;spare.reset();
         if(!wants(key)) return {};
         if(key&literalKey)return Text(1,wchar_t(key&0xffff));
@@ -1241,6 +1259,7 @@ public:
                 }
                 if(symbolMode){
                     const auto replace=symbolTarget;
+                    if(inSymbolTable() && (replace || syllables.size()<128))symbolPick=picked.text;
                     leavePicking();
                     if(replace){
                         syllables[*replace]=Text(1,symbolMark)+picked.text;

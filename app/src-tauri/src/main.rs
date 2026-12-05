@@ -2,7 +2,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod native_draft;
 mod apps;
+mod claude_live;
+mod claudio_check;
+mod claudio_hotkey;
+mod claudio_trigger;
 mod audio;
 mod codex;
 mod deliver;
@@ -14,12 +19,16 @@ mod instance;
 mod layout;
 mod learn;
 mod live;
+mod live_diff;
 mod panel;
 mod paths;
 mod recognise;
+mod record_gesture;
 mod refine;
 mod replace;
 mod report;
+#[cfg(any(windows, test))]
+mod runtime_identity;
 mod secret;
 mod settings;
 mod streaming_asr;
@@ -34,18 +43,79 @@ use instance::Request;
 use layout::Layout;
 use serde::Serialize;
 use settings::{Engine, Settings};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
+/// Present while a recording or recognition runs; the Windows installer waits for it to go.
+/// windows/installer/Tingzi.iss names the same marker.
+const BUSY_MARKER: &str = "TingziVoiceBusyV1";
+
+/// Where the voice session is. Every change goes through `announce`; see
+/// docs/specs/lifecycle-architecture.md for who owns what in each phase.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Phase {
+    #[default]
+    Idle,
+    /// The microphone is open for the current round.
+    Recording,
+    /// The recording has stopped; the round is being recognised, refined or delivered.
+    Working,
+    /// The round has ended with text that is waiting for the user in the preview:
+    /// not inserted, recalled from history, or kept after a refused insertion.
+    Done,
+    /// The round has ended and nothing waits for the user: the text was inserted, the
+    /// user put the preview away, or there was no text. The last text may still be kept
+    /// for the paste shortcut. This is standby, the same as `Idle`, for the input method.
+    /// The window draws it as `done`, so the page needs no new state name.
+    #[serde(rename = "done")]
+    Sent,
+    /// Online recognition failed and the recording is kept so this computer can try.
+    Retry,
+    Error,
+}
+
+impl Phase {
+    /// Whether the session may go from `self` to `next`. Cancelling, failing and
+    /// returning to idle are always allowed. A new recording never starts on top of a
+    /// round that is still being recognised; a kept recording only follows a round.
+    pub(crate) fn may_become(self, next: Phase) -> bool {
+        match next {
+            Phase::Idle | Phase::Error => true,
+            Phase::Recording => self != Phase::Working,
+            Phase::Retry => matches!(self, Phase::Recording | Phase::Working | Phase::Retry),
+            Phase::Working | Phase::Done => true,
+            // Text is only marked sent after a round or once pending text is put away.
+            Phase::Sent => matches!(self, Phase::Recording | Phase::Working | Phase::Done | Phase::Sent),
+        }
+    }
+
+    fn active(self) -> bool {
+        matches!(self, Phase::Recording | Phase::Working)
+    }
+
+    /// Nothing runs and nothing waits for the user, so the input method may show the standby cue.
+    fn standby(self) -> bool {
+        matches!(self, Phase::Idle | Phase::Sent)
+    }
+
+    /// A round that ends with no text has nothing waiting for the user.
+    fn settled(self, text: &str) -> Phase {
+        if self == Phase::Done && text.is_empty() { Phase::Sent } else { self }
+    }
+}
+
 /// What the window shows. `state` is idle, recording, working, done, retry or error.
 #[derive(Clone, Serialize)]
 struct Voice {
-    state: &'static str,
+    recording_id: u64,
+    capturing: bool,
+    state: Phase,
     message: String,
     /// The recognised text, kept so the user can edit, copy or paste it.
     text: String,
@@ -53,7 +123,9 @@ struct Voice {
 
 #[derive(Default)]
 struct Session {
+    capturing: AtomicBool,
     recorder: Mutex<Option<Recording>>,
+    claude_live: Mutex<Option<recognise::claude::RoundControl>>,
     streaming: Mutex<Option<Arc<streaming_asr::Requests>>>,
     streaming_preview: Mutex<streaming_preview::Preview>,
     /// Set while a recording's sentences are typed where the user was as they are recognised.
@@ -61,11 +133,12 @@ struct Session {
     /// Goes up whenever work starts or is cancelled; a result from an older run is dropped.
     run: AtomicU64,
     working: AtomicBool,
-    state: Mutex<&'static str>,
+    importing: Arc<AtomicBool>,
+    state: Mutex<Phase>,
     message: Mutex<String>,
     preview: Mutex<String>,
     /// A recording kept after online recognition failed, so this computer can recognise it instead.
-    kept: Mutex<Option<Vec<u8>>>,
+    kept: Mutex<Option<(Vec<u8>, RoundChoices)>>,
     draft_shortcut: AtomicBool,
     /// Whether the Zhuyin input method is typing Chinese or English, once it has said so.
     mode: Mutex<&'static str>,
@@ -73,6 +146,12 @@ struct Session {
     full_width: AtomicBool,
     /// When the shortcut went down to start a recording, while it may still be held.
     held_since: Mutex<Option<Instant>>,
+    next_script_bound: AtomicBool,
+    script_held: AtomicBool,
+    // Queued right-Alt taps must not survive a user switching this option off and on.
+    right_alt_visit: AtomicU64,
+    right_alt_bound: AtomicBool,
+    voice_script: Mutex<record_gesture::ScriptOverride<(u32, u64)>>,
     /// The selected text the running recording is a command for, after Ctrl+Alt+E.
     rewrite: Mutex<Option<deliver::Selection>>,
 }
@@ -115,22 +194,104 @@ pub fn rewrite_follows(app: &AppHandle, prefs: &Settings) -> bool {
 }
 
 /// Alt+Shift+Z pastes the most recent dictation again, wherever the keyboard is now.
+pub(crate) fn extra_shortcuts_follow(app: &AppHandle, prefs: &Settings) -> Result<(), String> {
+    if sys::PLATFORM != "windows" { return Ok(()); }
+    let session = app.state::<Session>();
+    let app_handle = app.clone();
+    if prefs.right_alt_tap != session.right_alt_bound.load(Ordering::SeqCst) {
+        session.right_alt_visit.fetch_add(1, Ordering::SeqCst);
+        if !sys::set_right_alt_tap(prefs.right_alt_tap, move || {
+            // The low-level hook never runs UIA or starts a microphone.
+            let point = Spot::current();
+            let Some(visit) = foreground_visit(point) else { return };
+            let session = app_handle.state::<Session>();
+            let config = session.right_alt_visit.load(Ordering::SeqCst);
+            let run = session.run.load(Ordering::SeqCst);
+            let handle = app_handle.clone();
+            let _ = app_handle.run_on_main_thread(move || {
+                let session = handle.state::<Session>();
+                if session.right_alt_visit.load(Ordering::SeqCst) != config
+                    || session.run.load(Ordering::SeqCst) != run || point != Spot::current()
+                    || foreground_visit(point) != Some(visit) || !sys::right_alt_target_ready()
+                    || point != Spot::current() || foreground_visit(point) != Some(visit)
+                {
+                    return;
+                }
+                note_trigger(&handle, "右 Alt 單點錄音");
+                session.held_since.lock().unwrap().take();
+                toggle_with(&handle, true);
+            });
+        }) {
+            return Err("無法啟用右 Alt 錄音，原錄音鍵仍可使用。".into());
+        }
+        session.right_alt_bound.store(prefs.right_alt_tap, Ordering::SeqCst);
+    }
+    let state = &session.next_script_bound;
+    let shortcuts = app.global_shortcut();
+    let chord = script_keys();
+    match (prefs.next_voice_script, state.load(Ordering::SeqCst)) {
+        (true, false) => {
+            if !sys::watch_foreground() || shortcuts.register(chord).is_err() {
+                return Err("語音繁簡快切無法啟用；Ctrl+Shift+F12 可能已被其他程式使用。".into());
+            }
+            state.store(true, Ordering::SeqCst);
+        }
+        (false, true) => {
+            shortcuts.unregister(chord).map_err(|_| "無法解除繁簡快切快捷鍵。".to_string())?;
+            state.store(false, Ordering::SeqCst);
+            session.script_held.store(false, Ordering::SeqCst);
+            session.voice_script.lock().unwrap().clear();
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn script_keys() -> Shortcut { hotkey::NEXT_SCRIPT.shortcut_unchecked() }
+
+fn foreground_visit(point: Spot) -> Option<(u32, u64)> {
+    if point.window == 0 || point.process == 0 || point.ours() { return None; }
+    let visit = sys::foreground_generation();
+    (visit != 0 && Spot::current().process == point.process).then_some((point.process, visit))
+}
+
+fn switch_voice_script(app: &AppHandle) {
+    let point = Spot::current();
+    let Some(visit) = foreground_visit(point) else { return };
+    let fallback = apps::effective(&Settings::load(), rule_for(Some(point)).as_ref()).simplified;
+    if foreground_visit(point) != Some(visit) { return; }
+    let next = app.state::<Session>().voice_script.lock().unwrap().toggle(visit, fallback);
+    // Keep any active caption/preview alone; display the transient choice in the tray tooltip.
+    if let Some(tray) = app.tray_by_id(VOICE_TRAY_ID) {
+        let _ = tray.set_tooltip(Some(if next { "聽字：這個程式的下一輪語音用簡體" } else { "聽字：這個程式的下一輪語音用繁體" }));
+    }
+}
+
 fn last_keys() -> Shortcut {
     Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyZ)
 }
 
 /// Tells the window what happened, without changing its shape.
-fn announce(app: &AppHandle, state: &'static str, message: impl Into<String>, text: impl Into<String>) {
+fn announce(app: &AppHandle, state: Phase, message: impl Into<String>, text: impl Into<String>) {
     let (message, text) = (message.into(), text.into());
+    let state = state.settled(&text);
     let session = app.state::<Session>();
-    if !matches!(state, "recording" | "working") {
+    if !state.active() {
         change_streaming_preview(app, streaming_preview::Preview::clear);
     }
-    *session.state.lock().unwrap() = state;
+    if state != Phase::Recording { session.capturing.store(false, Ordering::SeqCst); }
+    let before = std::mem::replace(&mut *session.state.lock().unwrap(), state);
+    if !before.may_become(state) {
+        report::note(format!("錄音狀態從 {before:?} 變成 {state:?}，不在預期的轉換內"));
+    }
+    let state_changed = before != state;
+    if before.active() != state.active() {
+        sys::set_busy_marker(BUSY_MARKER, state.active());
+    }
     *session.message.lock().unwrap() = message.clone();
     *session.preview.lock().unwrap() = text.clone();
     // Ctrl+Alt+V is taken only while there is text to paste, so other programs keep it otherwise.
-    let wanted = state == "done" && !text.is_empty();
+    let wanted = matches!(state, Phase::Done | Phase::Sent) && !text.is_empty();
     if wanted != session.draft_shortcut.load(Ordering::SeqCst) {
         let shortcuts = app.global_shortcut();
         let changed = if wanted { shortcuts.register(draft_keys()).is_ok() } else { shortcuts.unregister(draft_keys()).is_ok() };
@@ -138,25 +299,29 @@ fn announce(app: &AppHandle, state: &'static str, message: impl Into<String>, te
             session.draft_shortcut.store(wanted, Ordering::SeqCst);
         }
     }
-    let _ = app.emit("voice", Voice { state, message, text });
+    let _ = app.emit("voice", Voice { recording_id: session.run.load(Ordering::SeqCst), capturing: session.capturing.load(Ordering::SeqCst), state, message, text });
+    if state_changed {
+        refresh_tray_tooltip(app);
+    }
 }
 
 fn change_streaming_preview(app: &AppHandle, change: impl FnOnce(&mut streaming_preview::Preview) -> bool) {
     let resize = {
         let session = app.state::<Session>();
         let mut preview = session.streaming_preview.lock().unwrap();
-        let was_visible = preview.visible();
+        let had_text = preview.has_text();
         if !change(&mut preview) {
             return;
         }
         let _ = app.emit("voice-preview", &*preview);
-        preview.visible() != was_visible
+        preview.has_text() && !had_text
     };
+    // The first readable words of a dictation may open the slim pill; see layout::show_streaming_preview.
     if resize {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
-            let visible = handle.state::<Session>().streaming_preview.lock().unwrap().visible();
-            layout::show_streaming_preview(&handle, visible);
+            let has_text = handle.state::<Session>().streaming_preview.lock().unwrap().has_text();
+            layout::show_streaming_preview(&handle, has_text);
         });
     }
 }
@@ -166,6 +331,7 @@ struct Live {
     target: Spot,
     /// The choices for the program being dictated into, which finish each sentence.
     prefs: Settings,
+    words: Arc<RoundWords>,
     typing: Mutex<live::Typing>,
     /// Held for as long as a sentence is being typed, so the end of the recording waits for it. Keeps when
     /// the paste keys were last pressed.
@@ -183,19 +349,22 @@ fn wait_for_paste(pasted: Option<Instant>) {
 
 /// Finishes a sentence recognised while recording and types it, with any sentence still waiting before it.
 /// Sentences come here one at a time, in order, on the thread that recognises them.
-fn type_sentence(live: &Live, heard: &str, end: usize, cancelled: &dyn Fn() -> bool) {
+fn type_sentence(live: &Live, heard: &str, end: usize, requests: &streaming_asr::Requests, replaced: &dyn Fn() -> bool) {
+    let prepared = correct(&clean(heard, &live.prefs), &live.prefs, live.words.entries());
     let mut pasted = live.pasted.lock().unwrap();
-    let next = {
+    // A late reply must not advance the recognised sample boundary after fallback.
+    let next = requests.commit_live(|| {
         let mut typing = live.typing.lock().unwrap();
-        if typing.ended() {
-            return;
+        if replaced() || typing.ended() {
+            return None;
         }
-        typing.add(&correct(&clean(heard, &live.prefs), &live.prefs), end);
+        typing.add(&prepared, end);
         typing.next()
-    };
+    }).flatten();
     let Some(next) = next else { return };
     wait_for_paste(*pasted);
-    match deliver::type_now(&next, &mut Desktop::new(live.target), cancelled) {
+    let cancelled = || replaced() || !requests.active();
+    match deliver::type_now(&next, &mut Desktop::new(live.target), &cancelled) {
         Typed::Inserted => {
             live.typing.lock().unwrap().note_typed(&next);
             *pasted = Some(Instant::now());
@@ -249,6 +418,7 @@ fn segment_listener(app: &AppHandle, run: u64, prefs: Settings, requests: Arc<st
                 let prefs = prefs.clone();
                 let audio = audio.clone();
                 let live = live.clone();
+                let queue = requests.clone();
                 requests.submit(segment.sequence, segment.start..segment.end, move |range, abandoned| {
                     let replaced = || handle.state::<Session>().run.load(Ordering::SeqCst) != run;
                     let cancelled = || abandoned() || replaced();
@@ -258,8 +428,8 @@ fn segment_listener(app: &AppHandle, run: u64, prefs: Settings, requests: Arc<st
                     let began = Instant::now();
                     let heard = recognise::run(Engine::Codex, &prefs, audio.encode(range)?, &cancelled)?;
                     report::note(format!("逐句辨識：語音 {length} ms，辨識 {} ms，{} 字", began.elapsed().as_millis(), heard.chars().count()));
-                    if let Some(live) = live.as_deref().filter(|_| !heard.trim().is_empty() && !replaced()) {
-                        type_sentence(live, &heard, end, &replaced);
+                    if let Some(live) = live.as_deref().filter(|_| !heard.trim().is_empty() && !cancelled()) {
+                        type_sentence(live, &heard, end, &queue, &replaced);
                     }
                     Ok(heard)
                 }, publish);
@@ -284,35 +454,54 @@ fn cancel_streaming(app: &AppHandle) {
 
 /// Announces a change and gives the window the shape that suits it.
 /// `expand` opens the editor so text that was not inserted is in front of the user.
-fn show(app: &AppHandle, state: &'static str, message: impl Into<String>, text: impl Into<String>, expand: bool) {
+fn show(app: &AppHandle, state: Phase, message: impl Into<String>, text: impl Into<String>, _expand: bool) {
+    let text = text.into();
+    let state = state.settled(&text);
     announce(app, state, message, text);
-    layout::shorten(app, matches!(state, "recording" | "working"));
+    layout::shorten(app, state.active());
     let now = layout::current(app);
     match state {
-        "done" if expand => layout::reshape(app, Layout::Editor),
+        Phase::Idle | Phase::Sent => { layout::rest(app); return; }
+        Phase::Done => layout::reshape(app, Layout::Editor),
         // A dictation started from the keycap opens the pill for as long as it runs.
-        "recording" | "working" if now != Layout::Editor => layout::open_for_work(app),
+        Phase::Recording | Phase::Working if now != Layout::Editor => layout::open_for_work(app),
         // The editor rolls up into the short pill first; the window shrinks once that has played.
-        "recording" | "working" if layout::shrinking() => {}
+        Phase::Recording | Phase::Working if layout::shrinking() => {}
         // A problem keeps the pill open until the user deals with it.
-        "error" | "retry" if now != Layout::Editor => layout::reshape(app, Layout::Bar),
+        Phase::Error | Phase::Retry if now != Layout::Editor => layout::reshape(app, Layout::Bar),
         _ if now == Layout::Editor => layout::reshape(app, Layout::Bar),
         _ => {}
     }
-    if matches!(state, "done" | "idle") && !expand {
-        layout::close_soon(app);
+}
+
+fn text_pending(app: &AppHandle) -> bool {
+    !app.state::<Session>().preview.lock().unwrap().is_empty()
+}
+
+/// Present a terminal after the engine has released its own round resources.
+fn show_voice_terminal(app: &AppHandle, state: Phase, message: String, text: String, expand: bool, inserted: bool) {
+    if !inserted {
+        show(app, state, message, text, expand);
+        return;
     }
+    // The page shortens this to fit the slim pill and keeps the whole sentence for its tooltip and screen readers.
+    announce(app, Phase::Sent, if message.is_empty() { "已輸入".to_string() } else { message }, text);
+    layout::shorten(app, false);
+    layout::reshape(app, Layout::Compact);
+    layout::hide_after_insert(app);
+}
+
+/// The user has dealt with the text in the preview (copied it or folded the window), so
+/// nothing waits for them any more. The text stays for the paste shortcut.
+pub(crate) fn put_away(app: &AppHandle) {
+    let session = app.state::<Session>();
+    if *session.state.lock().unwrap() != Phase::Done { return; }
+    let (message, text) = (session.message.lock().unwrap().clone(), session.preview.lock().unwrap().clone());
+    announce(app, Phase::Sent, message, text);
 }
 
 fn idle(app: &AppHandle, message: &str) {
-    show(app, "idle", message, "", false);
-}
-
-/// Traditional first, so the user's own words and replacement rules can be matched, then the script the user chose.
-/// A dictation runs the same two halves with refinement between them; see `refined`.
-#[cfg(test)]
-fn polish(heard: &str, prefs: &Settings) -> String {
-    correct(&clean(heard, prefs), prefs)
+    show(app, Phase::Idle, message, "", false);
 }
 
 /// The steps before refinement: Traditional characters, then tidied speech.
@@ -323,57 +512,152 @@ fn clean(heard: &str, prefs: &Settings) -> String {
 
 /// The steps after refinement, so the user's own words, words learned from fixes and replacement rules undo
 /// any spelling the model changed; then the script the user chose.
-fn correct(text: &str, prefs: &Settings) -> String {
-    let corrected = if prefs.use_phrases { words::apply(text) } else { text.to_string() };
+fn correct(text: &str, prefs: &Settings, entries: &[words::Entry]) -> String {
+    let corrected = if prefs.use_phrases { words::apply_selected(text, entries) } else { text.to_string() };
     let corrected = if prefs.learn_fixes { learn::apply(&corrected) } else { corrected };
     let replaced = if prefs.use_replacements { replace::apply(&corrected) } else { corrected };
     deliver::convert_script(&replaced, prefs.simplified)
+}
+
+/// Complete ordinary or confirmed live dictation with the captured app's rules.
+/// Call after cleaning, or after the batch engine's optional refinement. Live drafts and
+/// recovery text do not go through this step.
+fn finish_voice_text(text: &str, prefs: &Settings, rule: Option<&apps::AppRule>) -> String {
+    let words = if prefs.use_phrases { words::selected(rule.and_then(|rule| rule.voice_word_categories.as_deref())) } else { Vec::new() };
+    finish_voice_snapshot(text, prefs, rule, &words)
+}
+
+fn finish_voice_snapshot(text: &str, prefs: &Settings, rule: Option<&apps::AppRule>, words: &[words::Entry]) -> String {
+    apps::finish(&correct(text, prefs, words), rule)
 }
 
 /// Tidies cleaned speech into written text with the user's service, when this dictation is refined. `chosen` says
 /// Refine is on in the main settings. A failure keeps the text as it was and says why, so the dictation still goes
 /// through; the status is None only when Refine is off everywhere, so there is nothing to tell.
 /// Blocks; call it on the dictation's own thread.
-fn refined(app: &AppHandle, run: u64, cleaned: String, prefs: &Settings, chosen: bool) -> (String, Option<refine::Status>) {
+fn refined(app: &AppHandle, run: u64, cleaned: String, choices: &RoundChoices) -> (String, Option<refine::Status>) {
+    let prefs = &choices.prefs;
+    let chosen = choices.refine_chosen;
     // Nothing is read from the key store, and nothing is sent, while refinement is off.
     if !prefs.refine {
         return (cleaned, chosen.then_some(refine::Status::OffHere));
     }
+    let current_rule = choices.application.read_rule();
+    let hint = choices.words.outbound_hint(current_rule.as_ref().ok().and_then(|rule| rule.as_ref()));
+    // Separate the capture of a Prompt and data rules from the authorization
+    // to send. An opt-out or destination change during speech or before a
+    // retry must stop text from leaving, without switching to another service.
+    let Ok(rule) = current_rule else { return (cleaned, Some(refine::Status::NotSetUp)); };
+    let Ok(now) = Settings::load_for_edit() else { return (cleaned, Some(refine::Status::NotSetUp)); };
+    if !apps::permits_text_request(prefs, &now, rule.as_ref(), false) {
+        return (cleaned, Some(refine::Status::OffHere));
+    }
     if let Some(skipped) = refine::skipped(prefs, chosen, secret::refine_exists(), &cleaned) {
         return (cleaned, Some(skipped));
     }
+    if app.state::<Session>().run.load(Ordering::SeqCst) != run {
+        return (cleaned, None);
+    }
     working(app, run, refine::WORKING);
     let started = std::time::Instant::now();
-    match refine::refine(&cleaned, &prefs.refine_url, &prefs.refine_model, &refine::Ask::of(prefs)) {
+    match refine::refine_with_hint(&cleaned, &prefs.refine_url, &prefs.refine_model, &refine::Ask::of(prefs), Some(&hint)) {
         // The model may answer in Simplified characters; the user's words are matched in Traditional.
         Ok(text) => (deliver::convert_script(&text, false), Some(refine::Status::Refined(started.elapsed()))),
         Err(failure) => (cleaned, Some(refine::Status::Failed(failure))),
     }
 }
 
-/// Changes what the window says while a dictation is worked on, unless the user has cancelled it by now.
-/// It runs on the main thread, as cancelling does, so a cancelled dictation never shows as working again.
-fn working(app: &AppHandle, run: u64, message: &'static str) {
+/// Queue voice UI work on the same thread as user cancellation, and reject work from
+/// a superseded app round at execution time, not only when it was queued.
+fn post_voice_round(app: &AppHandle, run: u64, update: impl FnOnce(&AppHandle) + Send + 'static) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let session = handle.state::<Session>();
-        if session.run.load(Ordering::SeqCst) == run && session.working.load(Ordering::SeqCst) {
-            show(&handle, "working", message, "", false);
+        if handle.state::<Session>().run.load(Ordering::SeqCst) == run {
+            update(&handle);
+        }
+    });
+}
+
+#[derive(Default)]
+struct PendingPeak(AtomicU32);
+
+impl PendingPeak {
+    fn record(&self, peak: f32) -> bool {
+        // Nonnegative float bits sort by loudness. Reserve zero for an empty slot so
+        // a genuine silence sample can still wake the UI.
+        let peak = if peak.is_finite() && peak > 0.0 { peak.min(1.0) } else { 0.0 };
+        let sample = peak.to_bits() + 1;
+        self.0.fetch_max(sample, Ordering::Relaxed) == 0
+    }
+
+    fn take(&self) -> f32 {
+        f32::from_bits(self.0.swap(0, Ordering::Relaxed).saturating_sub(1))
+    }
+}
+
+/// A stalled UI keeps at most one pending meter callback per recording.
+fn recording_meter(app: &AppHandle, run: u64) -> impl Fn(f32) + Send + 'static {
+    let app = app.clone();
+    let pending = Arc::new(PendingPeak::default());
+    move |peak| {
+        if pending.record(peak) {
+            let slot = Arc::clone(&pending);
+            post_voice_round(&app, run, move |app| {
+                let peak = slot.take();
+                if app.state::<Session>().capturing.load(Ordering::SeqCst) {
+                    #[derive(Clone, Serialize)]
+                    struct Level { recording_id: u64, peak: f32 }
+                    let _ = app.emit("level", Level { recording_id: run, peak });
+                }
+            });
+        }
+    }
+}
+
+/// A batch recogniser can also leave the working phase without starting a new round.
+fn working(app: &AppHandle, run: u64, message: &'static str) {
+    post_voice_round(app, run, move |app| {
+        if app.state::<Session>().working.load(Ordering::SeqCst) {
+            show(app, Phase::Working, message, "", false);
         }
     });
 }
 
 /// The user's rule for the program they were typing in; None when there is no such place or no rule for it.
 fn rule_for(target: Option<Spot>) -> Option<apps::AppRule> {
-    let spot = target.filter(|spot| spot.process != 0 && !spot.ours())?;
-    let program = apps::program(spot.process)?;
-    apps::find(&apps::load(&apps::own_file()), &program).cloned()
+    RoundApp::capture(target).read_rule().ok().flatten()
+}
+
+enum RoundApp {
+    /// An explicit request to transcribe a file, not a foreground app.
+    Global,
+    Named(String),
+    Unknown,
+}
+
+impl RoundApp {
+    fn capture(target: Option<Spot>) -> Self {
+        let Some(spot) = target else { return Self::Global };
+        if spot.process == 0 || spot.ours() { return Self::Unknown; }
+        apps::program(spot.process).filter(|name| !name.trim().is_empty())
+            .map_or(Self::Unknown, Self::Named)
+    }
+
+    fn read_rule(&self) -> std::io::Result<Option<apps::AppRule>> {
+        match self {
+            Self::Global => Ok(None),
+            Self::Unknown => Err(std::io::Error::other("dictation's target program was not verified")),
+            Self::Named(name) => Ok(apps::find(&apps::editable(&apps::own_file())?, name).cloned()),
+        }
+    }
 }
 
 /// Notes what the user pressed and what that does now, so a report says how each dictation began and ended.
 fn note_trigger(app: &AppHandle, source: &str) {
     let session = app.state::<Session>();
-    let doing = if session.working.load(Ordering::SeqCst) {
+    let doing = if let Some(control) = claude_live::control(&session) {
+        if control.recording() { "停止錄音" } else { "取消辨識" }
+    } else if session.working.load(Ordering::SeqCst) {
         "取消辨識"
     } else if session.recorder.lock().unwrap().is_some() {
         "停止錄音"
@@ -388,6 +672,7 @@ fn note_trigger(app: &AppHandle, source: &str) {
 /// The recogniser's name in the problem report's record.
 fn report_engine(engine: Engine) -> &'static str {
     match engine {
+        Engine::Claude => "Claude 語音直連",
         Engine::Local => "本機辨識",
         Engine::Codex => "Codex 辨識",
         Engine::Api => "雲端辨識",
@@ -430,14 +715,79 @@ fn microphone_result(message: String, failed: bool) -> String {
     }
 }
 
+/// Per-round choices are captured against the original app. Updating settings
+/// or changing focus while speech is running does not change delivery policy.
+struct RoundChoices {
+    prefs: Settings,
+    refine_chosen: bool,
+    rule: Option<apps::AppRule>,
+    words: Arc<RoundWords>,
+    application: RoundApp,
+}
+
+struct RoundWords {
+    profiles: Option<words::WordCategories>,
+    category_ids: Option<Vec<String>>,
+    chosen: OnceLock<Vec<words::Entry>>,
+}
+
+impl RoundWords {
+    // Open the old (potentially large) word file only on the recognition
+    // worker, not between pressing the recording key and acquiring audio.
+    fn entries(&self) -> &[words::Entry] {
+        let Some(profiles) = &self.profiles else { return &[]; };
+        self.chosen.get_or_init(|| words::selected_at(profiles, self.category_ids.as_deref()))
+    }
+
+    fn outbound_hint(&self, current_rule: Option<&apps::AppRule>) -> String {
+        let allowed = current_rule.and_then(|rule| rule.voice_word_categories.as_deref());
+        let current = words::categories().ok();
+        let entries = current.map_or_else(Vec::new, |profiles| words::filter_existing(self.entries(), allowed, &profiles));
+        recognise::hint_for_words(&entries)
+    }
+}
+
+fn round_asr_hint(choices: &RoundChoices, engine: Engine) -> Option<String> {
+    (engine == Engine::Api).then(|| match choices.application.read_rule() {
+        Ok(rule) => choices.words.outbound_hint(rule.as_ref()),
+        Err(_) => recognise::hint_for_words(&[]),
+    })
+}
+
+impl RoundChoices {
+    fn capture(app: &AppHandle, main: &Settings, target: Option<Spot>, rewriting: bool) -> Self {
+        let application = RoundApp::capture(target);
+        let loaded = application.read_rule();
+        let unknown = loaded.is_err();
+        let rule = loaded.ok().flatten();
+        // Selection rewrite intentionally keeps its existing settings and instructions.
+        let mut prefs = if rewriting { main.clone() } else { apps::effective(main, rule.as_ref()) };
+        if !rewriting {
+            if let Some(token) = target.and_then(|spot| foreground_visit(spot)) {
+                prefs.simplified = app.state::<Session>().voice_script.lock().unwrap()
+                    .resolve(token, prefs.simplified);
+            }
+        }
+        let sends_hint = prefs.engine() == Engine::Api || prefs.refine || rewriting;
+        let category_ids = rule.as_ref().and_then(|rule| rule.voice_word_categories.clone());
+        // Snapshot classifications at round start (bounded, separate from the
+        // much larger legacy word file). The startup worker selects once.
+        let profiles = if !unknown && (prefs.use_phrases || sends_hint) { words::categories().ok() } else { None };
+        let vocabulary = RoundWords { profiles, category_ids, chosen: OnceLock::new() };
+        Self { prefs, refine_chosen: main.refine, rule, words: Arc::new(vocabulary), application }
+    }
+}
+
 struct Recording {
     recorder: audio::Recorder,
     engine: Engine,
+    deadline: mpsc::Sender<()>,
+    choices: RoundChoices,
 }
 
 /// Recognises `sound` in the background and delivers the text.
 /// `target` is where the user was typing; None shows the text without inserting it.
-fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>) {
+fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>, choices: Option<RoundChoices>) {
     let session = app.state::<Session>();
     let streaming = if matches!(&sound, Sound::Recording(_)) {
         session.streaming.lock().unwrap().clone()
@@ -453,25 +803,27 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
     };
     session.working.store(true, Ordering::SeqCst);
     let rewrite = session.rewrite.lock().unwrap().take();
+    let choices = choices.unwrap_or_else(|| RoundChoices::capture(app, &Settings::load(), target, rewrite.is_some()));
     let label = if matches!(&sound, Sound::Recording(recorder) if recorder.failed()) {
         RECOVER_RECORDING
     } else if streaming.is_some() {
         "逐句辨識中・再點一下取消"
     } else {
-        recognise::working_label(engine, &Settings::load())
+        recognise::working_label(engine, &choices.prefs)
     };
-    show(app, "working", label, "", false);
+    show(app, Phase::Working, label, "", false);
     let app = app.clone();
     std::thread::spawn(move || {
         let session = app.state::<Session>();
         let cancelled = || session.run.load(Ordering::SeqCst) != run;
+        if cancelled() { return; }
         if let Some(selection) = rewrite {
-            return rewrite_with(&app, run, sound, engine, target, selection);
+            return rewrite_with(&app, run, sound, engine, target, selection, choices);
         }
-        // The program being dictated into may change how the text is finished and delivered.
-        let rule = rule_for(target);
-        let main = Settings::load();
-        let prefs = apps::effective(&main, rule.as_ref());
+        let prefs = &choices.prefs;
+        let rule = choices.rule.as_ref();
+        let captured_hint = round_asr_hint(&choices, engine);
+        let hint = captured_hint.as_deref();
         let (wav, failed) = sound.finish();
         if failed && wav.is_ok() && label != RECOVER_RECORDING {
             working(&app, run, RECOVER_RECORDING);
@@ -516,9 +868,9 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                     let from = live.typing.lock().unwrap().heard_to();
                     let audio = live.audio.lock().unwrap().clone();
                     let rest = audio.ok_or_else(|| "錄音資料損毀".to_string()).and_then(|audio| audio.encode_from(from));
-                    match rest.and_then(|rest| rest.map(|rest| recognise::run(engine, &prefs, rest, &cancelled)).transpose()) {
+                    match rest.and_then(|rest| rest.map(|rest| recognise::run_with_hint(engine, prefs, rest, hint, &cancelled)).transpose()) {
                         Ok(Some(rest)) if !rest.trim().is_empty() => {
-                            live.typing.lock().unwrap().add(&correct(&clean(&rest, &live.prefs), &live.prefs), usize::MAX);
+                            live.typing.lock().unwrap().add(&correct(&clean(&rest, &live.prefs), &live.prefs, live.words.entries()), usize::MAX);
                         }
                         Ok(_) => {}
                         Err(reason) => {
@@ -535,7 +887,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                 if !failed && transcript == Some(streaming_asr::Transcript::FullRecording) {
                     working(&app, run, "整段辨識中・再點一下取消");
                 }
-                recognise::run(engine, &prefs, wav.clone(), &cancelled)
+                recognise::run_with_hint(engine, prefs, wav.clone(), hint, &cancelled)
             }
         };
         if cancelled() {
@@ -550,26 +902,25 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
         let (mut refinement, mut before) = (None, None);
         // Text typed sentence by sentence is finished already, each sentence by itself, and is never refined.
         let text = if live.is_some() { heard } else { heard.map(|heard| {
-            let finish = |text: &str| apps::finish(&correct(text, &prefs), rule.as_ref());
-            let cleaned = clean(&heard, &prefs);
-            let (text, status) = refined(&app, run, cleaned.clone(), &prefs, main.refine);
+            let cleaned = clean(&heard, prefs);
+            let (text, status) = refined(&app, run, cleaned.clone(), &choices);
             if matches!(status, Some(refine::Status::Refined(_))) {
-                before = Some(finish(&cleaned));
+                before = Some(finish_voice_snapshot(&cleaned, prefs, rule, choices.words.entries()));
             }
             if let Some(status) = &status {
                 report::note(format!("潤稿結果{}", status.suffix()));
             }
             refinement = status;
-            finish(&text)
+            finish_voice_snapshot(&text, prefs, rule, choices.words.entries())
         }) };
         // A request cannot be stopped once sent, so a cancel while refining is honoured when it returns.
         if cancelled() {
             return;
         }
         // An online failure keeps the recording so it can be tried on this computer.
-        let can_retry = engine != Engine::Local && recognise::problem(Engine::Local, &prefs).is_none();
+        let can_retry = matches!(engine, Engine::Codex | Engine::Api) && recognise::problem(Engine::Local, &prefs).is_none();
         let mut kept = None;
-        let (state, message, text, expand, settles) = match (text, wav) {
+        let (state, message, text, expand, inserted) = match (text, wav) {
             (Ok(text), _) if !text.is_empty() => {
                 // What the window shows when only the first sentences reached the user's window: the rest.
                 let mut left = None;
@@ -595,7 +946,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                 if outcome.cancelled || cancelled() {
                     return;
                 }
-                let settles = outcome.settles();
+                let fully_inserted = outcome.inserted && left.is_none() && !missed;
                 let program = target.filter(|spot| spot.process != 0).and_then(|spot| apps::program(spot.process)).unwrap_or_else(|| "無".into());
                 let mode = if target.is_some() { prefs.mode() } else { Mode::Preview };
                 let piecewise = if live.is_some() { "，逐句插入" } else { "" };
@@ -618,81 +969,84 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                 let message = if missed { format!("{message}・最後一段沒有辨識成功") } else { message };
                 let learned = learn::take_fresh();
                 let message = if learned.is_empty() { message } else { format!("{message}・已學會「{}」", learned.join("、")) };
-                ("done", message, left.unwrap_or(text), expand, settles)
+                (Phase::Done, message, left.unwrap_or(text), expand, fully_inserted)
             }
             (failed, Ok(wav)) if can_retry => {
                 kept = Some(wav);
                 let reason = failed.err().unwrap_or_else(|| "線上未回傳文字".into());
-                ("retry", format!("{reason}・點圖示改用本機辨識"), String::new(), false, false)
+                (Phase::Retry, format!("{reason}・點圖示改用本機辨識"), String::new(), false, false)
             }
-            (Ok(_), _) => ("error", "沒有辨識到文字，點圖示重新錄音".to_string(), String::new(), false, false),
-            (Err(reason), _) => ("error", reason, String::new(), false, false),
+            (Ok(_), _) => (Phase::Error, "沒有辨識到文字，點圖示重新錄音".to_string(), String::new(), false, false),
+            (Err(reason), _) => (Phase::Error, reason, String::new(), false, false),
         };
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let session = handle.state::<Session>();
-            if session.run.load(Ordering::SeqCst) != run {
-                return;
-            }
+        post_voice_round(&app, run, move |app| {
+            let session = app.state::<Session>();
             if let Some(wav) = kept {
-                *session.kept.lock().unwrap() = Some(wav);
+                *session.kept.lock().unwrap() = Some((wav, choices));
             } else {
                 deliver::end();
             }
             session.working.store(false, Ordering::SeqCst);
-            show(&handle, state, microphone_result(message, failed), text, expand);
-            // The page folds the preview back once the user has left it alone for this long.
-            if settles {
-                let _ = handle.emit("settle", deliver::SETTLE_SECONDS);
-            }
+            let message = if inserted { message } else { microphone_result(message, failed) };
+            show_voice_terminal(app, state, message, text, expand, inserted);
         });
     });
 }
 
 /// The second half of Ctrl+Alt+E: recognises the spoken command, has the service rewrite the selection, and pastes
 /// the result over it. A failure leaves the selected text and the clipboard as they were.
-fn rewrite_with(app: &AppHandle, run: u64, sound: Sound, engine: Engine, target: Option<Spot>, selection: deliver::Selection) {
+fn rewrite_with(app: &AppHandle, run: u64, sound: Sound, engine: Engine, target: Option<Spot>, selection: deliver::Selection, choices: RoundChoices) {
     let session = app.state::<Session>();
     let cancelled = || session.run.load(Ordering::SeqCst) != run;
-    let prefs = Settings::load();
+    let prefs = &choices.prefs;
+    let captured_hint = round_asr_hint(&choices, engine);
+    let hint = captured_hint.as_deref();
     let (wav, failed) = sound.finish();
     if failed && wav.is_ok() {
         working(app, run, RECOVER_RECORDING);
     }
-    let heard = wav.and_then(|wav| recognise::run(engine, &prefs, wav, &cancelled));
+    let heard = wav.and_then(|wav| recognise::run_with_hint(engine, prefs, wav, hint, &cancelled));
     if cancelled() {
         return;
     }
     let (state, message, text, expand) = match heard {
         Ok(heard) if !heard.trim().is_empty() => {
-            working(app, run, "改寫中・再點一下取消");
-            let command = clean(&heard, &prefs);
-            match refine::rewrite(&selection.text, &command, &prefs.refine_url, &prefs.refine_model) {
-                _ if cancelled() => return,
-                Ok(rewritten) => {
-                    let text = correct(&deliver::convert_script(&rewritten, false), &prefs);
-                    let spot = target.unwrap_or_default();
-                    let outcome = deliver::deliver(&text, Mode::Insert, &mut Desktop::new(spot), &cancelled);
-                    if outcome.cancelled || cancelled() {
-                        return;
+            let command = clean(&heard, prefs);
+            let rule = choices.application.read_rule();
+            let current_hint = choices.words.outbound_hint(rule.as_ref().ok().and_then(|rule| rule.as_ref()));
+            if rule.is_err() || !Settings::load_for_edit().ok()
+                .is_some_and(|latest| apps::permits_text_request(prefs, &latest, None, true)) {
+                (Phase::Error, "語音改寫已停用或服務已變更，未送出選取文字".into(), String::new(), false)
+            } else {
+                if cancelled() { return; }
+                working(app, run, "改寫中・再點一下取消");
+                match refine::rewrite_with_hint(&selection.text, &command, &prefs.refine_url, &prefs.refine_model, Some(&current_hint)) {
+                    _ if cancelled() => return,
+                    Ok(rewritten) => {
+                        let text = correct(&deliver::convert_script(&rewritten, false), prefs, choices.words.entries());
+                        let spot = target.unwrap_or_default();
+                        let outcome = deliver::deliver(&text, Mode::Insert, &mut Desktop::new(spot), &cancelled);
+                        if outcome.cancelled || cancelled() {
+                            return;
+                        }
+                        if outcome.inserted {
+                            deliver::give_back(&text, selection.clipboard.as_deref());
+                            (Phase::Done, format!("已照「{command}」改寫選取的文字"), text, false)
+                        } else {
+                            (Phase::Done, format!("已照「{command}」改寫・{}", outcome.message), text, outcome.expand)
+                        }
                     }
-                    if outcome.inserted {
-                        deliver::give_back(&text, selection.clipboard.as_deref());
-                        ("done", format!("已照「{command}」改寫選取的文字"), text, false)
-                    } else {
-                        ("done", format!("已照「{command}」改寫・{}", outcome.message), text, outcome.expand)
+                    Err(failure) => {
+                        report::note(format!("改寫選取文字失敗：{failure:?}"));
+                        (Phase::Error, format!("沒有改寫：{}", failure.sentence()), String::new(), false)
                     }
-                }
-                Err(failure) => {
-                    report::note(format!("改寫選取文字失敗：{failure:?}"));
-                    ("error", format!("沒有改寫：{}", failure.sentence()), String::new(), false)
                 }
             }
         }
-        Ok(_) => ("error", "沒有聽到要怎麼改，選取的文字沒有變動".to_string(), String::new(), false),
+        Ok(_) => (Phase::Error, "沒有聽到要怎麼改，選取的文字沒有變動".to_string(), String::new(), false),
         Err(reason) => {
             report::note(format!("改寫選取文字：{}辨識失敗，{reason}", report_engine(engine)));
-            ("error", reason, String::new(), false)
+            (Phase::Error, reason, String::new(), false)
         }
     };
     deliver::end();
@@ -713,8 +1067,13 @@ fn rewrite_key(app: &AppHandle) {
         return;
     }
     let prefs = Settings::load();
+    if prefs.engine() == Engine::Claude {
+        if let Some(reason) = recognise::claude::problem(recognise::claude::Action::Rewrite, &prefs.claude_dictation) {
+            return show(app, Phase::Error, reason, "", false);
+        }
+    }
     if !prefs.rewrite_selection || refine::problem(&prefs.refine_url, &prefs.refine_model, secret::refine_exists()).is_some() {
-        return show(app, "error", "用語音改寫選取的文字，要先在設定的「語音」頁填好 AI 潤稿服務", "", false);
+        return show(app, Phase::Error, "用語音改寫選取的文字，要先在設定的「語音」頁填好 AI 潤稿服務", "", false);
     }
     let app = app.clone();
     std::thread::spawn(move || {
@@ -728,21 +1087,28 @@ fn rewrite_key(app: &AppHandle) {
                     toggle(&handle);
                     if session.recorder.lock().unwrap().is_some() {
                         let message = format!("說出要怎麼改，例如「改得客氣一點」，再按一次 {} 送出", hotkey::REWRITE.label());
-                        show(&handle, "recording", message, "", false);
+                        show(&handle, Phase::Recording, message, "", false);
                     } else {
                         session.rewrite.lock().unwrap().take();
                     }
                 }
                 Some(_) => {}
-                None => show(&handle, "error", "請先選取要改寫的文字，再按一次", "", false),
+                None => show(&handle, Phase::Error, "請先選取要改寫的文字，再按一次", "", false),
             }
         });
     });
 }
 
 /// The mic button and the recording shortcut: start, stop, cancel, or retry on this computer.
-fn toggle(app: &AppHandle) {
+fn toggle(app: &AppHandle) { toggle_with(app, false); }
+
+fn toggle_with(app: &AppHandle, from_alt_tap: bool) {
     let session = app.state::<Session>();
+    if session.importing.load(Ordering::SeqCst) { return; }
+    if let Some(control) = claude_live::control(&session) {
+        control.toggle();
+        return;
+    }
     if session.working.swap(false, Ordering::SeqCst) {
         session.run.fetch_add(1, Ordering::SeqCst);
         cancel_streaming(app);
@@ -751,18 +1117,28 @@ fn toggle(app: &AppHandle) {
         idle(app, "已取消");
         return;
     }
-    if let Some(recording) = session.recorder.lock().unwrap().take() {
-        recognise(app, Sound::Recording(recording.recorder), recording.engine, Some(deliver::target()));
-        return;
-    }
-    if let Some(wav) = session.kept.lock().unwrap().take() {
-        recognise(app, Sound::Wav(wav), Engine::Local, Some(deliver::target()));
+    let recording = session.recorder.lock().unwrap().take();
+    if let Some(recording) = recording {
+        session.capturing.store(false, Ordering::SeqCst);
+        recording.recorder.request_stop();
+        drop(recording.deadline);
+        recognise(app, Sound::Recording(recording.recorder), recording.engine, Some(deliver::target()), Some(recording.choices));
         return;
     }
     let prefs = Settings::load();
+    if prefs.engine() == Engine::Claude {
+        claude_live::start_round(app, &prefs);
+        return;
+    }
+    if let Some((wav, choices)) = session.kept.lock().unwrap().take() {
+        recognise(app, Sound::Wav(wav), Engine::Local, Some(deliver::target()), Some(choices));
+        return;
+    }
     let spot = deliver::begin();
+    let rewriting = session.rewrite.lock().unwrap().is_some();
+    let choices = RoundChoices::capture(app, &prefs, Some(spot), rewriting);
     let run = session.run.fetch_add(1, Ordering::SeqCst) + 1;
-    let segments: Option<audio::SegmentListener> = if prefs.segment_dictation(session.rewrite.lock().unwrap().is_some()) {
+    let segments: Option<audio::SegmentListener> = if prefs.segment_dictation(rewriting) {
         change_streaming_preview(app, |preview| {
             preview.begin(run);
             true
@@ -771,23 +1147,18 @@ fn toggle(app: &AppHandle) {
         *session.streaming.lock().unwrap() = Some(requests.clone());
         // Each sentence goes straight to where the user is typing when the whole text would be inserted there
         // as it is. Refinement reads the whole text at once, so a refined dictation is still delivered at the end.
-        let rule = rule_for(Some(spot));
-        let here = apps::effective(&prefs, rule.as_ref());
+        let here = &choices.prefs;
         let live = (spot.window != 0 && here.mode() == Mode::Insert && !here.refine).then(|| {
-            Arc::new(Live { target: spot, prefs: here, typing: Mutex::new(live::Typing::new(rule)), pasted: Mutex::default(), audio: Mutex::default() })
+            Arc::new(Live { target: spot, prefs: here.clone(), words: choices.words.clone(), typing: Mutex::new(live::Typing::new(choices.rule.clone(), here.tidy)), pasted: Mutex::default(), audio: Mutex::default() })
         });
         *session.live.lock().unwrap() = live.clone();
         Some(segment_listener(app, run, prefs.clone(), requests, live))
     } else {
         None
     };
-    let meter = app.clone();
+    let meter = recording_meter(app, run);
     let disconnect = app.clone();
-    let started = audio::Recorder::start_with_segments(prefs.microphone_name.clone(), prefs.noise_suppression, move |peak| {
-        if meter.state::<Session>().run.load(Ordering::SeqCst) == run {
-            let _ = meter.emit("level", peak);
-        }
-    }, segments, move || {
+    let started = audio::Recorder::start_with_segments(prefs.microphone_name.clone(), prefs.noise_suppression, meter, segments, move || {
         let handle = disconnect.clone();
         let _ = disconnect.run_on_main_thread(move || {
             let session = handle.state::<Session>();
@@ -800,6 +1171,7 @@ fn toggle(app: &AppHandle) {
     });
     match started {
         Ok(recorder) => {
+            session.capturing.store(true, Ordering::SeqCst);
             // The program's name only, never what is in it, so a report says where the dictation was going.
             let program = (spot.process != 0).then(|| apps::program(spot.process)).flatten().unwrap_or_else(|| "無".into());
             report::note(format!("錄音中，{}，目標程式 {program}", report_engine(prefs.engine())));
@@ -810,28 +1182,30 @@ fn toggle(app: &AppHandle) {
             for note in &notes {
                 report::note(note.clone());
             }
-            *session.recorder.lock().unwrap() = Some(Recording { recorder, engine: prefs.engine() });
+            let deadline = stop_at_limit(app.clone(), run);
+            let words = choices.words.clone();
+            *session.recorder.lock().unwrap() = Some(Recording { recorder, engine: prefs.engine(), deadline, choices });
             // While the user speaks: the connection to an online service is opened, and words typed
             // to fix earlier dictations are picked up, which needs those dictations to have been kept.
             let ahead = prefs.clone();
             std::thread::spawn(move || {
+                words.entries();
                 recognise::warm(ahead.engine(), &ahead);
                 if ahead.learn_fixes && ahead.keep_history {
                     learn::catch_up();
                 }
             });
-            show(app, "recording", if prefs.hold_to_talk { "錄音中，放開快捷鍵送出" } else { "錄音中，再按一次停止" }, "", false);
+            show(app, Phase::Recording, if prefs.hold_to_talk && !from_alt_tap { "錄音中，放開快捷鍵送出" } else { "錄音中，再按一次停止" }, "", false);
             // The window keeps this above the timer until the recording ends.
             if !notes.is_empty() {
                 let _ = app.emit("microphone", notes.join("・"));
             }
-            stop_at_limit(app.clone(), run);
         }
         Err(reason) => {
             cancel_streaming(app);
             report::note(format!("無法開始錄音：{reason}"));
             deliver::end();
-            show(app, "error", reason, "", false);
+            show(app, Phase::Error, reason, "", false);
         }
     }
 }
@@ -841,29 +1215,34 @@ fn toggle(app: &AppHandle) {
 /// latches instead, so the next press stops, as it does without hold-to-talk.
 fn record_key(app: &AppHandle, pressed: bool) {
     let session = app.state::<Session>();
-    let recording = || session.recorder.lock().unwrap().is_some();
+    let recording = || session.recorder.lock().unwrap().is_some()
+        || claude_live::control(&session).is_some_and(|control| control.recording());
     if pressed {
         let was_recording = recording();
         note_trigger(app, "錄音快捷鍵");
         toggle(app);
         let started = !was_recording && recording();
         *session.held_since.lock().unwrap() = (started && Settings::load().hold_to_talk).then(Instant::now);
-    } else if let Some(since) = session.held_since.lock().unwrap().take() {
-        if since.elapsed() >= Duration::from_millis(350) && recording() {
-            toggle(app);
-        }
+    } else if record_gesture::release_stops(session.held_since.lock().unwrap().take(), Instant::now()) && recording() {
+        toggle(app);
     }
 }
 
-/// Stops a recording that has run for ten minutes.
-fn stop_at_limit(app: AppHandle, run: u64) {
+/// The active recording owns this wait. Taking or discarding that recording
+/// closes the channel immediately; an already-dispatched deadline still
+/// checks the round on the main thread.
+fn recording_deadline(delay: Duration, elapsed: impl FnOnce() + Send + 'static) -> mpsc::Sender<()> {
+    let (owner, stop) = mpsc::channel();
     std::thread::spawn(move || {
-        for _ in 0..audio::LONGEST_SECONDS {
-            std::thread::sleep(Duration::from_secs(1));
-            if app.state::<Session>().run.load(Ordering::SeqCst) != run {
-                return;
-            }
+        if matches!(stop.recv_timeout(delay), Err(mpsc::RecvTimeoutError::Timeout)) {
+            elapsed();
         }
+    });
+    owner
+}
+
+fn stop_at_limit(app: AppHandle, run: u64) -> mpsc::Sender<()> {
+    recording_deadline(Duration::from_secs(audio::LONGEST_SECONDS as u64), move || {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             let session = handle.state::<Session>();
@@ -871,54 +1250,105 @@ fn stop_at_limit(app: AppHandle, run: u64) {
                 toggle(&handle);
             }
         });
-    });
+    })
 }
 
 /// Drops whatever is in progress and any kept recording or text.
 fn discard(app: &AppHandle) {
+    let was_running = release_round(app);
+    idle(app, if was_running { "已取消" } else { "" });
+}
+
+/// Ends the round in progress and releases what it holds, without changing the window:
+/// the microphone, the deadline, streaming requests, live typing and the delivery target.
+/// Results that arrive later belong to an older round and are dropped. Returns whether a
+/// recording or recognition was running.
+fn release_round(app: &AppHandle) -> bool {
     let session = app.state::<Session>();
+    if let Some(control) = claude_live::control(&session) {
+        control.cancel();
+        // Keep the worker's device reservation until its owner has actually stopped.
+        // Any already queued preview sees the cancellation before applying.
+        session.kept.lock().unwrap().take();
+        return true;
+    }
     session.run.fetch_add(1, Ordering::SeqCst);
+    // Disconnect the capture owner immediately; unlike stop, cancel must not drain its tail.
+    let was_recording = session.recorder.lock().unwrap().take().is_some();
     cancel_streaming(app);
     let was_working = session.working.swap(false, Ordering::SeqCst);
-    let was_recording = session.recorder.lock().unwrap().take().is_some();
     session.kept.lock().unwrap().take();
     session.rewrite.lock().unwrap().take();
     deliver::end();
-    idle(app, if was_working || was_recording { "已取消" } else { "" });
+    was_working || was_recording
 }
 
-/// Whether a recording is running or a dictation is being recognised, so nothing should interrupt the user.
+/// Held from before the file picker until the main thread accepts the prepared WAV.
+/// Dropping the worker or an undispatched callback also releases its reservation.
+struct ImportPermit(Arc<AtomicBool>);
+
+impl ImportPermit {
+    fn acquire(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).ok()?;
+        Some(Self(Arc::clone(flag)))
+    }
+}
+
+impl Drop for ImportPermit {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn recording_or_working(session: &Session) -> bool {
+    session.recorder.lock().unwrap().is_some() || session.working.load(Ordering::SeqCst) || claude_live::control(session).is_some()
+}
+
+/// Import preparation also owns the single GUI dictation slot.
 pub fn busy(app: &AppHandle) -> bool {
     let session = app.state::<Session>();
-    let recording = session.recorder.lock().unwrap().is_some();
-    recording || session.working.load(Ordering::SeqCst)
+    session.importing.load(Ordering::SeqCst) || recording_or_working(&session)
 }
 
 /// Recognises a WAV file, asking the user to pick one when none is given. The text is shown, never inserted.
 fn import(app: &AppHandle, chosen: Option<std::path::PathBuf>) {
-    if busy(app) {
-        return;
-    }
+    let session = app.state::<Session>();
+    let Some(permit) = ImportPermit::acquire(&session.importing) else { return };
+    if recording_or_working(&session) { return; }
+    let run = session.run.load(Ordering::SeqCst);
     let app = app.clone();
     std::thread::spawn(move || {
-        let Some(file) = chosen.or_else(|| dialogs::pick(0, dialogs::Kind::Wav, None)) else { return };
         let prefs = Settings::load();
-        let local_wav = file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("wav")) && !file.to_string_lossy().starts_with(r"\\");
-        if !local_wav {
-            return show(&app, "error", "請選本機的 WAV 音檔", "", false);
-        }
-        if let Some(going) = recognise::destination(prefs.engine(), &prefs) {
-            if !dialogs::confirm(0, &format!("將這個 WAV {going}辨識？")) {
-                return;
+        if prefs.engine() == Engine::Claude {
+            if let Some(reason) = recognise::claude::problem(recognise::claude::Action::Wav, &prefs.claude_dictation) {
+                // Shown on the UI thread and only if no round started meanwhile, like every other result.
+                let reason = reason.to_string();
+                return post_voice_round(&app, run, move |app| {
+                    if !recording_or_working(&app.state::<Session>()) { show(app, Phase::Error, reason, "", false); }
+                });
             }
         }
-        let sound = std::fs::read(&file).map_err(|_| "無法讀取這個音檔".to_string())
-            .and_then(|bytes| audio::normalise(&bytes, prefs.noise_suppression));
+        let Some(file) = chosen.or_else(|| dialogs::pick(0, dialogs::Kind::Wav, None)) else { return };
+        if app.state::<Session>().run.load(Ordering::SeqCst) != run { return; }
+        let local_wav = file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("wav")) && !file.to_string_lossy().starts_with(r"\\");
+        let sound = if !local_wav {
+            Err("請選本機的 WAV 音檔".into())
+        } else {
+            if let Some(going) = recognise::destination(prefs.engine(), &prefs) {
+                if !dialogs::confirm(0, &format!("將這個 WAV {going}辨識？")) { return; }
+            }
+            if app.state::<Session>().run.load(Ordering::SeqCst) != run { return; }
+            audio::import_wav(&file, prefs.noise_suppression)
+        };
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || match sound {
-            Ok(wav) if !busy(&handle) => recognise(&handle, Sound::Wav(wav), prefs.engine(), None),
-            Ok(_) => {}
-            Err(reason) => show(&handle, "error", reason, "", false),
+        let _ = app.run_on_main_thread(move || {
+            let _permit = permit;
+            let session = handle.state::<Session>();
+            if session.run.load(Ordering::SeqCst) != run || recording_or_working(&session) { return; }
+            match sound {
+                Ok(wav) => recognise(&handle, Sound::Wav(wav), prefs.engine(), None, None),
+                Err(reason) => show(&handle, Phase::Error, reason, "", false),
+            }
         });
     });
 }
@@ -926,6 +1356,7 @@ fn import(app: &AppHandle, chosen: Option<std::path::PathBuf>) {
 /// Ctrl+Alt+V: pastes the preview into Codex's message box, and nowhere else.
 fn paste_draft(app: &AppHandle) {
     let app = app.clone();
+    let run = app.state::<Session>().run.load(Ordering::SeqCst);
     std::thread::spawn(move || {
         let text = app.state::<Session>().preview.lock().unwrap().clone();
         if text.is_empty() {
@@ -933,9 +1364,15 @@ fn paste_draft(app: &AppHandle) {
         }
         let here = Spot::current();
         let pasted = codex::in_message_box(here.process) && deliver::deliver(&text, Mode::Insert, &mut Desktop::here(here), &|| false).inserted;
-        if *app.state::<Session>().preview.lock().unwrap() == text {
-            announce(&app, "done", if pasted { "已送出貼上鍵" } else { "請點複製，再到草稿貼上" }, text);
-        }
+        // Report on the UI thread, and only if no round started meanwhile and the text is the same.
+        post_voice_round(&app, run, move |app| {
+            let session = app.state::<Session>();
+            let phase = *session.state.lock().unwrap();
+            if busy(app) || !matches!(phase, Phase::Done | Phase::Sent) || *session.preview.lock().unwrap() != text {
+                return;
+            }
+            announce(app, phase, if pasted { "已送出貼上鍵" } else { "請點複製，再到草稿貼上" }, text);
+        });
     });
 }
 
@@ -983,13 +1420,42 @@ fn edit(app: &AppHandle) {
     layout::arrange(app, Layout::Editor);
     if let Some(window) = app.get_webview_window("capsule") {
         let _ = window.set_focus();
+        let _ = window.emit("edit-requested", "text");
     }
+}
+
+/// Standby for the input method: no round runs and no text, error or retry waits for the
+/// user. Inserted text kept only for the paste shortcut is standby; the window's shape is not
+/// consulted, so the input method, the window and the tray read the same answer.
+fn profile_idle(app: &AppHandle) -> bool {
+    let phase = *app.state::<Session>().state.lock().unwrap();
+    standby(phase, busy(app))
+}
+
+fn standby(state: Phase, busy: bool) -> bool {
+    state.standby() && !busy
+}
+
+fn profile_cue_allowed(state: Phase, busy: bool, visible: bool) -> bool {
+    standby(state, busy) && !visible
 }
 
 /// Carries out a request from a second launch or from the Zhuyin text service.
 fn serve(app: &AppHandle, request: Request) {
     match request {
         Request::Show => layout::recover(app),
+        // TSF on focus only needs the service running. Do not resurrect a hidden idle
+        // icon or yesterday's transcript, or change an active dictation's current layout.
+        Request::WakeOnly => {}
+        Request::ProfileReady => {
+            let phase = *app.state::<Session>().state.lock().unwrap();
+            let visible = app.get_webview_window("capsule").and_then(|w| w.is_visible().ok()).unwrap_or(true);
+            if profile_cue_allowed(phase, busy(app), visible) {
+                // Passive native reveal preserves the saved position and focused application.
+                // The existing round guard prevents this timer from hiding later dictation.
+                layout::profile_ready(app);
+            }
+        }
         Request::Settings => panel::open(app),
         Request::Edit => edit(app),
         Request::OpenWav(file) => import(app, file),
@@ -1048,8 +1514,8 @@ fn history_use(app: AppHandle, index: usize, before: Option<bool>) {
     }
     let Some(item) = history::load().into_iter().nth(index) else { return };
     match item.before.filter(|_| before == Some(true)) {
-        Some(text) => announce(&app, "done", "從紀錄取回潤稿前的文字・可編輯後複製", text),
-        None => announce(&app, "done", "從紀錄取回・可編輯後複製", item.text),
+        Some(text) => announce(&app, Phase::Done, "從紀錄取回潤稿前的文字・可編輯後複製", text),
+        None => announce(&app, Phase::Done, "從紀錄取回・可編輯後複製", item.text),
     }
 }
 
@@ -1066,13 +1532,19 @@ fn discard_result(app: AppHandle) {
 
 #[tauri::command]
 fn arrange(app: AppHandle, shape: Layout) {
+    if shape == Layout::Docked && !busy(&app) {
+        put_away(&app);
+    }
     layout::arrange(&app, shape);
 }
 
 /// The shape the window returns to once the text is copied or put away.
 #[tauri::command]
-fn home(app: AppHandle) -> Layout {
-    layout::home(&app)
+fn hide_capsule(app: AppHandle) {
+    if !busy(&app) {
+        put_away(&app);
+        layout::rest(&app);
+    }
 }
 
 /// What the window needs to draw itself when it loads.
@@ -1082,7 +1554,9 @@ struct Facts {
     look: panel::Look,
     layout: Layout,
     side: layout::Side,
-    state: &'static str,
+    state: Phase,
+    recording_id: u64,
+    capturing: bool,
     message: String,
     text: String,
     streaming_preview: streaming_preview::Preview,
@@ -1098,7 +1572,9 @@ fn facts(app: AppHandle, keys: State<'_, Keys>, session: State<'_, Session>) -> 
         look: panel::look(&Settings::load(), keys.label()),
         layout: layout::current(&app),
         side: layout::side(&app),
-        state: if state.is_empty() { "idle" } else { state },
+        state,
+        recording_id: session.run.load(Ordering::SeqCst),
+        capturing: session.capturing.load(Ordering::SeqCst),
         mode: session.mode_label(),
         platform: sys::PLATFORM,
         message: session.message.lock().unwrap().clone(),
@@ -1185,6 +1661,34 @@ pub fn free_keys(app: &AppHandle, taken: hotkey::Hotkey) -> Option<hotkey::Hotke
     })
 }
 
+const VOICE_TRAY_ID: &str = "tingzi-voice";
+
+/// A tray tooltip can be seen when the floating window is hidden. Never copy its
+/// message or transcript into this shared surface; it only needs the session category.
+fn tray_tooltip(state: Phase) -> String {
+    let label = match state {
+        Phase::Idle => "待命",
+        Phase::Recording => "錄音中",
+        Phase::Working => "處理中",
+        Phase::Done => "文字已就緒",
+        Phase::Sent => "待命",
+        Phase::Retry => "等待重試",
+        Phase::Error => "需要處理",
+    };
+    format!("{}｜{label}", sys::TITLE)
+}
+
+fn refresh_tray_tooltip(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        // A request can queue behind another transition. Read the current state on dispatch.
+        if let Some(tray) = handle.tray_by_id(VOICE_TRAY_ID) {
+            let state = *handle.state::<Session>().state.lock().unwrap();
+            let _ = tray.set_tooltip(Some(tray_tooltip(state)));
+        }
+    });
+}
+
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
     let line = || PredefinedMenuItem::separator(app);
@@ -1204,6 +1708,11 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             &item("report", "回報問題…")?,
         ],
     )?;
+    // Only an available provider needs an extra shortcut hint. The settings page
+    // explains unavailability without adding a dead row above common actions.
+    if recognise::claude::product_available() {
+        menu.prepend_items(&[&claudio_hotkey::hint_item(app)?, &line()?])?;
+    }
     // The Zhuyin input method and its learning tool are part of the Windows package only.
     if cfg!(windows) {
         menu.append_items(&[
@@ -1216,8 +1725,9 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     menu.append_items(&[&line()?, &item("dock", "收合成圖示")?, &item("quit", "結束聽字")?])?;
     // A click on a menu bar icon opens its menu on macOS; on Windows it opens the settings.
     let menu_on_click = cfg!(target_os = "macos");
-    let mut tray = TrayIconBuilder::new()
-        .tooltip(sys::TITLE)
+    let current = *app.state::<Session>().state.lock().unwrap();
+    let mut tray = TrayIconBuilder::with_id(VOICE_TRAY_ID)
+        .tooltip(tray_tooltip(current))
         .menu(&menu)
         .show_menu_on_left_click(menu_on_click)
         .on_tray_icon_event(move |tray, event| {
@@ -1240,6 +1750,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 layout::arrange(app, Layout::Editor);
                 if let Some(window) = app.get_webview_window("capsule") {
                     let _ = window.set_focus();
+                    let _ = window.emit("edit-requested", "history");
                 }
             }
             "copy" => {
@@ -1252,7 +1763,11 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "learn-on" => run_tool(app, "TingziLearning.exe", Some("on")),
             "learn-off" => run_tool(app, "TingziLearning.exe", Some("off")),
             "dock" => layout::arrange(app, Layout::Docked),
-            "quit" => app.exit(0),
+            // Quitting ends a running round first, so its resources go back the usual way.
+            "quit" => {
+                release_round(app);
+                app.exit(0);
+            }
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
@@ -1267,6 +1782,13 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 fn transcribe_files(arguments: &[String]) -> i32 {
     let prefs = Settings::load();
     let (engine, files) = match arguments.first().map(String::as_str) {
+        Some("--claude") => {
+            if let Some(reason) = recognise::claude::problem(recognise::claude::Action::Wav, &prefs.claude_dictation) {
+                eprintln!("{reason}");
+                return 2;
+            }
+            (Engine::Claude, &arguments[1..])
+        }
         Some("--local") => (Engine::Local, &arguments[1..]),
         Some("--api") => (Engine::Api, &arguments[1..]),
         Some("--codex") => (Engine::Codex, &arguments[1..]),
@@ -1274,8 +1796,7 @@ fn transcribe_files(arguments: &[String]) -> i32 {
     };
     for file in files {
         let started = std::time::Instant::now();
-        let sound = std::fs::read(file).map_err(|_| "無法讀取音檔".to_string())
-            .and_then(|bytes| audio::normalise(&bytes, prefs.noise_suppression));
+        let sound = audio::import_wav(std::path::Path::new(file), prefs.noise_suppression);
         let heard = sound.and_then(|wav| recognise::run(engine, &prefs, wav, &|| false));
         match heard {
             Ok(text) => println!("{}", deliver::convert_script(&text, false)),
@@ -1310,9 +1831,21 @@ fn refine_text(text: &str) -> i32 {
 }
 
 fn main() {
+    // The editor callback never starts a second floating window or forwards a file via general IPC.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--claude-draft-editor")) {
+        if !recognise::claude::product_available() {
+            eprintln!("{}", recognise::claude::PRODUCT_UNAVAILABLE);
+            std::process::exit(2);
+        }
+        std::process::exit(if native_draft::editor(args).is_ok() { 0 } else { 2 });
+    }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.len() >= 2 && arguments[0] == "--transcribe" {
         std::process::exit(transcribe_files(&arguments[1..]));
+    }
+    if arguments.first().map(String::as_str) == Some("--claudio-check") {
+        std::process::exit(claudio_check::run(&arguments[1..]));
     }
     if arguments.len() >= 2 && arguments[0] == "--refine" {
         std::process::exit(refine_text(&arguments[1..].join(" ")));
@@ -1320,8 +1853,10 @@ fn main() {
     let Some(asked) = instance::parse(&arguments) else { std::process::exit(2) };
     report::note_crashes();
     // A second launch hands its request to the copy already running, then leaves.
-    if !instance::first() {
-        std::process::exit(if instance::forward(&asked.unwrap_or(Request::Show)) { 0 } else { 4 });
+    match instance::first() {
+        Ok(true) => {}
+        Ok(false) => std::process::exit(if instance::forward(&asked.unwrap_or(Request::Show)) { 0 } else { 4 }),
+        Err(e) => { eprintln!("無法建立聽字單一執行個體：{e}"); std::process::exit(4); }
     }
 
     tauri::Builder::default()
@@ -1329,7 +1864,15 @@ fn main() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, keys, event| {
                     let pressed = event.state() == ShortcutState::Pressed;
-                    if *keys == rewrite_keys() {
+                    if *keys == script_keys() && app.state::<Session>().next_script_bound.load(Ordering::SeqCst) {
+                        let session = app.state::<Session>();
+                        if pressed {
+                            // Auto-repeat must not flip repeatedly while the chord is held.
+                            if !session.script_held.swap(true, Ordering::SeqCst) { switch_voice_script(app); }
+                        } else {
+                            session.script_held.store(false, Ordering::SeqCst);
+                        }
+                    } else if *keys == rewrite_keys() {
                         if pressed {
                             rewrite_key(app);
                         }
@@ -1360,7 +1903,7 @@ fn main() {
             history_clear,
             convert_clipboard_script,
             arrange,
-            home,
+            hide_capsule,
             facts,
             panel::open_settings,
             panel::take_welcome,
@@ -1372,6 +1915,8 @@ fn main() {
             panel::close_settings,
             panel::capture_shortcut,
             panel::load_settings,
+            panel::choose_engine,
+            panel::save_claude_dictation,
             panel::save_settings,
             panel::set_api_key,
             panel::clear_api_key,
@@ -1382,8 +1927,11 @@ fn main() {
             panel::learning_state,
             panel::set_learning,
             panel::learning_data,
+            panel::learning_clear_v1,
             panel::words_load,
             panel::words_save,
+            panel::word_categories_load,
+            panel::word_categories_save,
             panel::word_readings,
             panel::words_import,
             panel::words_export,
@@ -1408,6 +1956,9 @@ fn main() {
             update::update_install
         ])
         .on_window_event(|window, event| {
+            if let (WindowEvent::Destroyed, "settings") = (event, window.label()) {
+                window.state::<panel::MicTest>().stop();
+            }
             // A minimised window is parked far off screen; that is not a place the user chose.
             if let (WindowEvent::Moved(to), "capsule") = (event, window.label()) {
                 if window.is_minimized().unwrap_or(false) || layout::parked(*to) {
@@ -1421,39 +1972,198 @@ fn main() {
             sys::prepare(app);
             deliver::watch();
             layout::keep(app.handle().clone());
-            layout::arrange(app.handle(), Layout::Docked);
-            *app.state::<Session>().state.lock().unwrap() = "idle";
+            layout::rest(app.handle());
+            *app.state::<Session>().state.lock().unwrap() = Phase::Idle;
             // Another program may already hold the shortcut; the mic button still works.
             if !app.state::<Keys>().rebind(app.handle(), &Settings::load()) {
                 report::note("錄音快捷鍵被其他程式占用");
-                show(app.handle(), "error", "錄音快捷鍵被其他程式占用，請點圖示錄音或到設定更換", "", false);
+                show(app.handle(), Phase::Error, "錄音快捷鍵被其他程式占用，請點圖示錄音或到設定更換", "", false);
             }
             // Another program may hold this one; pasting the last dictation is then only in the window.
             let _ = app.global_shortcut().register(last_keys());
             rewrite_follows(app.handle(), &Settings::load());
+            claudio_hotkey::configure(app.handle());
             build_tray(app)?;
+            if let Err(problem) = extra_shortcuts_follow(app.handle(), &Settings::load()) {
+                report::note(problem);
+            }
+            if let Ok(rules) = apps::editable(&apps::own_file()) {
+                if apps::sync_english_lock(&rules).is_err() {
+                    report::note("無法套用依程式的注音英文鎖定");
+                }
+            }
             panel::follow_upgrade();
             panel::welcome_first_run(app.handle());
             update::start(app.handle());
             let handle = app.handle().clone();
-            instance::listen(move |request| {
+            let ipc_ready = instance::listen(move |request| {
                 let app = handle.clone();
                 let _ = handle.run_on_main_thread(move || serve(&app, request));
             });
+            if !ipc_ready {
+                report::note("無法啟動聽字的本機訊號接收");
+            }
             if let Some(request) = asked {
                 serve(app.handle(), request);
             }
+            #[cfg(windows)]
+            if ipc_ready { runtime_identity::after_startup(); }
             // Reads the word list now so the first dictation does not wait for it.
-            std::thread::spawn(|| words::apply("預先載入"));
+            std::thread::spawn(|| {
+                recognise::reclaim_old_local_audio();
+                words::apply("預先載入");
+            });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("the voice window could not start");
+        .build(tauri::generate_context!())
+        .expect("the voice window could not start")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                release_round(app);
+                recognise::close_local_jobs();
+            }
+        });
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_busy_meter_keeps_one_wakeup_and_preserves_the_loudest_buffer() {
+        let pending = super::PendingPeak::default();
+        assert!(pending.record(0.0));
+        for sample in [0.2, 1.0, 0.3, 0.0] { assert!(!pending.record(sample)); }
+        assert_eq!(pending.take(), 1.0);
+        assert!(pending.record(0.0));
+        assert_eq!(pending.take(), 0.0);
+    }
+
     use super::*;
+
+    const PHASES: [Phase; 7] = [Phase::Idle, Phase::Recording, Phase::Working, Phase::Done, Phase::Sent, Phase::Retry, Phase::Error];
+
+    #[test]
+    fn profile_cue_never_replaces_work_or_a_preview() {
+        assert!(profile_cue_allowed(Phase::Idle, false, false));
+        // Inserted text kept for the paste shortcut does not hold the cue back.
+        assert!(profile_cue_allowed(Phase::Sent, false, false));
+        for phase in [Phase::Working, Phase::Recording, Phase::Done, Phase::Retry, Phase::Error] {
+            assert!(!profile_cue_allowed(phase, false, false), "{phase:?}");
+        }
+        assert!(!profile_cue_allowed(Phase::Idle, true, false));
+        assert!(!profile_cue_allowed(Phase::Idle, false, true));
+    }
+
+    #[test]
+    fn standby_means_nothing_runs_and_nothing_waits_for_the_user() {
+        let standby: Vec<Phase> = PHASES.into_iter().filter(|phase| super::standby(*phase, false)).collect();
+        assert_eq!(standby, [Phase::Idle, Phase::Sent]);
+        for phase in PHASES {
+            assert!(!super::standby(phase, true), "{phase:?} while busy");
+            // Standby and holding the round never overlap.
+            assert!(!(phase.standby() && phase.active()), "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn a_round_without_text_leaves_nothing_pending() {
+        assert_eq!(Phase::Done.settled(""), Phase::Sent);
+        assert_eq!(Phase::Done.settled("文字"), Phase::Done);
+        for phase in [Phase::Idle, Phase::Recording, Phase::Working, Phase::Sent, Phase::Retry, Phase::Error] {
+            assert_eq!(phase.settled(""), phase);
+        }
+    }
+
+    #[test]
+    fn sent_text_only_follows_a_round_or_pending_text() {
+        for from in [Phase::Recording, Phase::Working, Phase::Done, Phase::Sent] {
+            assert!(from.may_become(Phase::Sent), "{from:?} -> Sent");
+        }
+        for from in [Phase::Idle, Phase::Retry, Phase::Error] {
+            assert!(!from.may_become(Phase::Sent), "{from:?} -> Sent");
+        }
+        // A new recording may start while inserted text is kept for the paste shortcut.
+        assert!(Phase::Sent.may_become(Phase::Recording));
+    }
+
+    #[test]
+    fn the_window_receives_the_same_state_names_as_before() {
+        let names: Vec<String> = PHASES.iter().map(|phase| serde_json::to_string(phase).unwrap()).collect();
+        // Sent text is drawn like any finished round; only Rust tells pending text from sent text.
+        assert_eq!(names, ["\"idle\"", "\"recording\"", "\"working\"", "\"done\"", "\"done\"", "\"retry\"", "\"error\""]);
+        assert_eq!(Phase::default(), Phase::Idle);
+    }
+
+    #[test]
+    fn a_round_can_always_be_cancelled_or_fail() {
+        for from in PHASES {
+            assert!(from.may_become(Phase::Idle), "{from:?} -> Idle");
+            assert!(from.may_become(Phase::Error), "{from:?} -> Error");
+        }
+    }
+
+    #[test]
+    fn the_usual_round_is_allowed() {
+        let round = [Phase::Idle, Phase::Recording, Phase::Working, Phase::Done, Phase::Recording, Phase::Working, Phase::Retry, Phase::Working, Phase::Done, Phase::Sent, Phase::Recording, Phase::Working, Phase::Sent, Phase::Idle];
+        for pair in round.windows(2) {
+            assert!(pair[0].may_become(pair[1]), "{:?} -> {:?}", pair[0], pair[1]);
+        }
+        // Importing a file or recalling history starts from rest.
+        assert!(Phase::Idle.may_become(Phase::Working));
+        assert!(Phase::Idle.may_become(Phase::Done));
+    }
+
+    #[test]
+    fn a_new_recording_never_starts_over_a_round_being_recognised() {
+        assert!(!Phase::Working.may_become(Phase::Recording));
+        for from in [Phase::Idle, Phase::Done, Phase::Error, Phase::Retry, Phase::Recording] {
+            assert!(from.may_become(Phase::Recording), "{from:?} -> Recording");
+        }
+    }
+
+    #[test]
+    fn a_kept_recording_only_follows_a_round() {
+        for from in [Phase::Idle, Phase::Done, Phase::Error] {
+            assert!(!from.may_become(Phase::Retry), "{from:?} -> Retry");
+        }
+    }
+
+    #[test]
+    fn only_recording_and_working_hold_the_round() {
+        let active: Vec<Phase> = PHASES.into_iter().filter(|phase| phase.active()).collect();
+        assert_eq!(active, [Phase::Recording, Phase::Working]);
+    }
+
+    #[test]
+    fn only_explicit_file_input_without_a_target_can_use_global_consent() {
+        assert!(matches!(RoundApp::capture(None), RoundApp::Global));
+        assert!(RoundApp::capture(None).read_rule().unwrap().is_none());
+        assert!(matches!(RoundApp::capture(Some(Spot::default())), RoundApp::Unknown));
+        assert!(RoundApp::Unknown.read_rule().is_err());
+    }
+
+    #[test]
+    fn recording_deadline_ends_with_its_owner_or_fires_once() {
+        let (tx, rx) = mpsc::channel();
+        let owner = recording_deadline(Duration::from_secs(60), move || { let _ = tx.send(()); });
+        drop(owner);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Err(mpsc::RecvTimeoutError::Disconnected));
+
+        let (tx, rx) = mpsc::channel();
+        let _owner = recording_deadline(Duration::from_millis(10), move || { let _ = tx.send(()); });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(()));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Err(mpsc::RecvTimeoutError::Disconnected));
+    }
+
+    #[test]
+    fn wav_import_reserves_before_dispatch_and_releases_on_abandoned_handoff() {
+        let slot = Arc::<AtomicBool>::default();
+        let permit = ImportPermit::acquire(&slot).unwrap();
+        assert!(ImportPermit::acquire(&slot).is_none());
+        let callback = move || drop(permit);
+        assert!(ImportPermit::acquire(&slot).is_none());
+        drop(callback); // e.g. window closed before the prepared WAV reached the main thread
+        assert!(ImportPermit::acquire(&slot).is_some());
+    }
 
     #[test]
     fn shortcut_follows_saved_preferences() {
@@ -1467,9 +2177,28 @@ mod tests {
     }
 
     #[test]
+    fn tray_tooltip_uses_fixed_labels_and_never_echoes_a_payload() {
+        for (state, label) in [
+            (Phase::Idle, "待命"),
+            (Phase::Recording, "錄音中"),
+            (Phase::Working, "處理中"),
+            (Phase::Done, "文字已就緒"),
+            (Phase::Sent, "待命"),
+            (Phase::Retry, "等待重試"),
+            (Phase::Error, "需要處理"),
+        ] {
+            let tooltip = tray_tooltip(state);
+            assert_eq!(tooltip, format!("{}｜{label}", sys::TITLE));
+            assert!(tooltip.encode_utf16().count() < 64);
+        }
+        // The tooltip takes a Phase, so a message or transcript cannot reach it at all.
+    }
+
+    #[test]
     fn recognised_text_follows_the_script_choice() {
-        let traditional = Settings { use_phrases: false, use_replacements: false, ..Settings::default() };
-        assert_eq!(polish(" 语音输入 \n", &traditional), "語音輸入");
-        assert_eq!(polish("語音輸入", &Settings { simplified: true, ..traditional }), "语音输入");
+        let traditional = Settings { use_phrases: false, learn_fixes: false, use_replacements: false, ..Settings::default() };
+        assert_eq!(finish_voice_text(&clean(" 语音输入 \n", &traditional), &traditional, None), "語音輸入");
+        let simplified = Settings { simplified: true, ..traditional };
+        assert_eq!(finish_voice_text(&clean("語音輸入", &simplified), &simplified, None), "语音输入");
     }
 }

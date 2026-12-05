@@ -7,6 +7,7 @@ try {
     if (!$Remove -and !$tip) { throw 'The input method is not registered.' }
     $directory = if ($tip) { Split-Path -Parent $tip.GetValue('') } else { $root }
     $float = 'TingziFloat\TingziFloat.exe'
+    $launcher = Join-Path $root 'TingziLauncher.exe'
     $programs = [Environment]::GetFolderPath('Programs')
     $menu = Join-Path $programs '聽字・注音與語音輸入法'
     $shell = New-Object -ComObject WScript.Shell
@@ -36,22 +37,27 @@ try {
             Remove-Item -LiteralPath $path
         }
     }
-    # Each entry: shortcut name, path relative to the installed version, arguments.
+    $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $priorRun = (Get-ItemProperty -LiteralPath $runKey -Name Tingzi -ErrorAction SilentlyContinue).Tingzi
+    $ownedRun = $priorRun -and ($priorRun.Trim('"') -match ('^' + [regex]::Escape($root) + '\\(?:(?:v[0-9]+\.[0-9]+\.[0-9]+\\)?TingziFloat\\TingziFloat\.exe|TingziLauncher\.exe)$'))
+    # Existing opt-in is preserved mechanically; never turn on an absent entry.
+    if ($ownedRun -and $Remove) { Remove-ItemProperty -LiteralPath $runKey -Name Tingzi }
+    # Relative path also identifies the legacy shortcut during removal.
     $items = @(@('聽字・注音與語音輸入法', $float, '--settings'), @('聽字設定', $float, '--settings'), @('語音浮窗', $float, '--show'))
     # Versions before the typing pad was retired left this shortcut behind.
     $retired = @('注音打字板', 'TingziPad.exe')
     if (!$Remove) {
-        foreach ($item in $items) {
-            $required = Join-Path $directory $item[1]
+        foreach ($required in @($launcher, (Join-Path $directory $float))) {
             if (!(Test-Path -LiteralPath $required -PathType Leaf)) { throw "Missing component $required" }
         }
         [void][IO.Directory]::CreateDirectory($menu)
+        if ($ownedRun) { Set-ItemProperty -LiteralPath $runKey -Name Tingzi -Value ('"' + $launcher + '"') }
         foreach ($item in $items) {
-            Save-Link (Join-Path $menu ($item[0] + '.lnk')) (Join-Path $directory $item[1]) $item[2]
+            Save-Link (Join-Path $menu ($item[0] + '.lnk')) $launcher $item[2]
         }
         Remove-Ours $retired[0] $retired[1]
     } else {
-        foreach ($item in $items) { Remove-Ours $item[0] $item[1] }
+        foreach ($item in $items) { Remove-Ours $item[0] $item[1]; Remove-Ours $item[0] 'TingziLauncher.exe' }
         Remove-Ours $retired[0] $retired[1]
         if ((Test-Path -LiteralPath $menu -PathType Container) -and !(Get-ChildItem -LiteralPath $menu -Force | Select-Object -First 1)) {
             Remove-Item -LiteralPath $menu
