@@ -241,6 +241,9 @@ if ($PreviousInstaller) {
             $held = HeldUpgrade $stage
             Check ((Get-ItemProperty -LiteralPath $serviceKey).'(default)' -eq (Join-Path $root "v$($manifest.version)\TingziTextService64.dll")) 'the held upgrade registers the candidate'
             Check (!(Test-Path -LiteralPath $oldFloat)) 'the held upgrade moves the 0.10.0 voice program aside, so 0.10.0 input hosts cannot start it'
+            # When the installer cannot confirm the new voice program, it records the new version in the
+            # apps list and keeps the transaction; a later manual revert must show 0.10.0 there again.
+            Set-ItemProperty -LiteralPath $uninstallKey -Name DisplayVersion -Value $manifest.version
             $code = FinishHeld 'revert' $held
             Check ($code -eq 8) "revert puts 0.10.0 back (exit $code)"
             $reverted = InstalledBinaries $oldVersion

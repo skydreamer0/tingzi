@@ -529,6 +529,10 @@ var
 begin
   Result := True;
   Waited := 0;
+  if VoiceBusy then
+    Log('The voice program is recording or recognising; waiting before stopping it.')
+  else
+    Log('The voice program is not recording or recognising.');
   while VoiceBusy do
   begin
     if WizardSilent then
@@ -544,10 +548,13 @@ begin
     else if MsgBox('聽字正在錄音或辨識。請先完成或取消這次語音，再按「重試」繼續安裝；按「取消」則不變更已安裝的程式。',
                    mbInformation, MB_RETRYCANCEL) <> IDRETRY then
     begin
+      Log('Setup was cancelled while the voice program was recording or recognising.');
       Result := False;
       exit;
     end;
   end;
+  if Waited > 0 then
+    Log('The voice program finished after ' + IntToStr(Waited) + ' seconds of waiting.');
 end;
 
 function KnownLegacyFloat(const Image: String): Boolean;

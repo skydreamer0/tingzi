@@ -132,7 +132,32 @@ bool expectedBinding(const tingzi_upgrade::RegistryChange& b){
 REGSAM view(const tingzi_upgrade::RegistryChange& b){return b.bits==64?KEY_WOW64_64KEY:KEY_WOW64_32KEY;}
 // Finishes an upgrade that was run with --hold: confirm releases what it kept, revert puts back
 // the version that was active before it. Takes the folder name the upgrade printed.
+bool elevated(){
+    HANDLE token=nullptr;
+    if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token))return false;
+    TOKEN_ELEVATION elevation{};DWORD size=0;
+    const bool ok=GetTokenInformation(token,TokenElevation,&elevation,sizeof(elevation),&size) && elevation.TokenIsElevated;
+    CloseHandle(token);return ok;
+}
+// The apps list still names the version this setup installed after a later, manual revert.
+void restoreAppsEntry(const fs::path& previousCohort){
+    const auto previous=previousCohort.filename().wstring();
+    if(previous.size()<2 || previous[0]!=L'v')return;
+    HKEY key=nullptr;
+    if(RegOpenKeyExW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{D8B8670C-C282-48DE-8673-AFC4631934BA}_is1",
+                     0,KEY_WOW64_64KEY|KEY_QUERY_VALUE|KEY_SET_VALUE,&key))return;
+    wchar_t shown[64];DWORD n=sizeof(shown);
+    if(!RegGetValueW(key,nullptr,L"DisplayVersion",RRF_RT_REG_SZ,nullptr,shown,&n) && !wcscmp(shown,version+1)) {
+        const auto value=previous.substr(1);
+        if(!RegSetValueExW(key,L"DisplayVersion",0,REG_SZ,(const BYTE*)value.c_str(),(DWORD)((value.size()+1)*sizeof(wchar_t))))
+            wprintf(L"Tingzi apps list entry shows %ls again\n",value.c_str());
+    }
+    RegCloseKey(key);
+}
 int finish(const std::wstring& name,bool revert){
+    // Every step writes to HKLM and Program Files; without rights the first write would fail
+    // and look like a revert that stopped midway (11).
+    if(!elevated())return 13;
     fs::path root;
     if(!programRoot(root))return 2;
     const auto prefix=std::wstring(L".tingzi-upgrade-{");
@@ -147,7 +172,11 @@ int finish(const std::wstring& name,bool revert){
            auto kept=[&](const fs::path& p){return p.empty() || !_wcsicmp(p.parent_path().c_str(),dir.c_str());};
            return inside(live,root) && kept(next) && kept(old) && !old.empty();
        }))return 3;
-    if(!revert){files.cleanup();return 0;}
+    if(!revert){
+        files.cleanup();
+        if(files.deferredRemovals())wprintf(L"Tingzi upgrade files removed at next restart: %zu\n",files.deferredRemovals());
+        return 0;
+    }
     const int status=tingzi_upgrade::revertHeld(files,bindings,
         [](const tingzi_upgrade::RegistryChange& b,fs::path& current){
             wchar_t value[32768];DWORD n=sizeof(value);
@@ -167,10 +196,17 @@ int finish(const std::wstring& name,bool revert){
     if(status==8) {
         const bool otherVersion=!bindings.empty() && !_wcsicmp(bindings.front().key.c_str(),serviceKey().c_str()) &&
             _wcsicmp(fs::path(bindings.front().previous).parent_path().c_str(),(root/version).c_str());
-        std::error_code ec;
-        if(otherVersion && fs::is_empty(root/version/L"TingziFloat",ec) && !ec)fs::remove(root/version/L"TingziFloat",ec);
-        ec.clear();
-        if(otherVersion && fs::is_empty(root/version,ec) && !ec)fs::remove(root/version,ec);
+        if(files.deferredRemovals())wprintf(L"Tingzi upgrade files removed at next restart: %zu\n",files.deferredRemovals());
+        if(otherVersion) {
+            restoreAppsEntry(fs::path(bindings.front().previous).parent_path());
+            for(const auto& folder:{root/version/L"TingziFloat",root/version}) {
+                std::error_code ec;
+                if(fs::is_empty(folder,ec) && !ec && fs::remove(folder,ec))continue;
+                // Still holds files in use. Windows removes a folder at restart only if it is
+                // empty by then, so a version installed again before that is left alone.
+                if(fs::exists(folder,ec))MoveFileExW(folder.c_str(),nullptr,MOVEFILE_DELAY_UNTIL_REBOOT);
+            }
+        }
     }
     return status;
 }

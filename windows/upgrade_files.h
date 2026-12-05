@@ -85,13 +85,16 @@ class FileBatch {
 #endif
         return fs::is_regular_file(fs::symlink_status(p));
     }
-    static void discard(const fs::path& p) {
+    size_t deferred=0;
+    void discard(const fs::path& p) {
         if(p.empty())return;
         std::error_code ec;
         fs::remove(p,ec);
+        if(!ec)return;
+        ++deferred; // in use, for example a DLL an open program has loaded
 #ifdef _WIN32
         // Only unique transaction paths (never live filenames) can be retired at reboot.
-        if(ec)MoveFileExW(p.c_str(),nullptr,MOVEFILE_DELAY_UNTIL_REBOOT);
+        MoveFileExW(p.c_str(),nullptr,MOVEFILE_DELAY_UNTIL_REBOOT);
 #endif
     }
 public:
@@ -172,6 +175,8 @@ public:
         return !out.fail();
     }
     const fs::path& recoveryDirectory() const { return work; }
+    // Files cleanup could not remove because they were in use; Windows removes them at restart.
+    size_t deferredRemovals() const { return deferred; }
     bool apply() {
         for(auto& e:entries) {
             if(e.existed) {
