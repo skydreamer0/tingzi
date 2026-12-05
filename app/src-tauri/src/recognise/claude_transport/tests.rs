@@ -651,5 +651,14 @@ fn accumulated_downlink_text_fails_before_slow_owner_reads_it() {
     assert!(matches!(stream.poll(), Ok(Poll::Ready(Some((_, Event::Interim(t))))) if t == first));
     assert!(matches!(stream.poll(), Ok(Poll::Ready(Some((_, Event::Segment { sequence: 1, .. }))))));
     assert!(matches!(stream.poll(), Ok(Poll::Ready(Some((_, Event::Error(Failure::Protocol)))))));
-    assert!(stream.poll().is_err()); // no confirmed or recovered text after capacity failure
+    // The peer has closed, but the stream's own worker may still be ending: until it drops its
+    // channel the poll is Pending. Wait for that, then expect a failure, never more text.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let last = loop {
+        match stream.poll() {
+            Ok(Poll::Pending) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            other => break other,
+        }
+    };
+    assert!(last.is_err()); // no confirmed or recovered text after capacity failure
 }
