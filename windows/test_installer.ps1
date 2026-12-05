@@ -246,7 +246,7 @@ if ($PreviousInstaller) {
             $reverted = InstalledBinaries $oldVersion
             VerifyHashes $reverted $previous 'reverted official program'
             Check (SameFile $launcher $launcherBefore) 'revert restores the launcher that 0.10.0 had'
-            Check (!(Test-Path -LiteralPath (Join-Path $root "v$($manifest.version)\$held"))) 'revert removes its recovery folder'
+            Check (!(Test-Path -LiteralPath (Join-Path $root "v$($manifest.version)"))) 'revert removes the empty candidate version folder'
             VerifyPersonalData 'after-held-revert'
             VerifyLearnedRow $oldVersion 'held-revert'
             Receipt $stage @{transaction=$held; result=$code}

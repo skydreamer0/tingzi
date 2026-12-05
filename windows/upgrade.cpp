@@ -148,7 +148,7 @@ int finish(const std::wstring& name,bool revert){
            return inside(live,root) && kept(next) && kept(old) && !old.empty();
        }))return 3;
     if(!revert){files.cleanup();return 0;}
-    return tingzi_upgrade::revertHeld(files,bindings,
+    const int status=tingzi_upgrade::revertHeld(files,bindings,
         [](const tingzi_upgrade::RegistryChange& b,fs::path& current){
             wchar_t value[32768];DWORD n=sizeof(value);
             if(RegGetValueW(HKEY_LOCAL_MACHINE,b.key.c_str(),b.name.empty()?nullptr:b.name.c_str(),
@@ -162,6 +162,17 @@ int finish(const std::wstring& name,bool revert){
                 (DWORD)((value.native().size()+1)*sizeof(wchar_t)))==ERROR_SUCCESS;
             RegCloseKey(key);return ok;
         });
+    // An upgrade from another version leaves its own folders empty once undone. Remove them only
+    // when empty, so that nothing an earlier run or a person put there is touched.
+    if(status==8) {
+        const bool otherVersion=!bindings.empty() && !_wcsicmp(bindings.front().key.c_str(),serviceKey().c_str()) &&
+            _wcsicmp(fs::path(bindings.front().previous).parent_path().c_str(),(root/version).c_str());
+        std::error_code ec;
+        if(otherVersion && fs::is_empty(root/version/L"TingziFloat",ec) && !ec)fs::remove(root/version/L"TingziFloat",ec);
+        ec.clear();
+        if(otherVersion && fs::is_empty(root/version,ec) && !ec)fs::remove(root/version,ec);
+    }
+    return status;
 }
 }
 // upgrade [--hold] | confirm <folder> | revert <folder>
