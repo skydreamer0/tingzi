@@ -158,7 +158,8 @@ jobs:
 
   published-rollback:
     name: Published installer upgrade and rollback
-    if: github.event_name == 'workflow_dispatch'
+    # TEMPORARY: also run on this branch's PR; remove before merging.
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'claude/project-thread-6phocp-fixes'
     needs: build
     runs-on: windows-latest
     steps:
