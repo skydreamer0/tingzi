@@ -1321,7 +1321,11 @@ fn import(app: &AppHandle, chosen: Option<std::path::PathBuf>) {
         let prefs = Settings::load();
         if prefs.engine() == Engine::Claude {
             if let Some(reason) = recognise::claude::problem(recognise::claude::Action::Wav, &prefs.claude_dictation) {
-                return show(&app, Phase::Error, reason, "", false);
+                // Shown on the UI thread and only if no round started meanwhile, like every other result.
+                let reason = reason.to_string();
+                return post_voice_round(&app, run, move |app| {
+                    if !recording_or_working(&app.state::<Session>()) { show(app, Phase::Error, reason, "", false); }
+                });
             }
         }
         let Some(file) = chosen.or_else(|| dialogs::pick(0, dialogs::Kind::Wav, None)) else { return };
