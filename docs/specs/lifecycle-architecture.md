@@ -151,7 +151,31 @@ macOS 版目前沒有安裝程式；有新版時設定頁只開啟下載頁。
 | G6 | 資源 | 「跟隨」模式每 125 毫秒檢查一次輸入法，沒有量過待命耗用 | 先量待命的 CPU 與喚醒次數；有實證再改成事件通知。Windows CI 的「Standby resource baseline」用 `windows/measure_resources.ps1` 分別量跟隨、一律顯示、隱藏三種模式。第一次基準：跟隨比一律顯示多約每秒 6 次喚醒、0.035% 單核 CPU，0.11.0 先不改輪詢，等實機數字 | 同機同條件前後量測 |
 | G7 | 資源 | 沒有長時間或連續多輪的資源回收紀錄 | 依資源生命週期的量測口徑，量待命、長錄音、連續輪次、取消後回到待命的殘留。`measure_resources.ps1` 只讀不改，可對已在跑的那一份量；CI 另記程序結束後的殘留程序 | 隔離環境實測 |
 | G8 | 輸入法 | Win+Space 切換、瀏覽器欄位、浮窗不搶焦點都還沒有實機紀錄 | 用 `windows-acceptance` 流程，在隔離環境裝同一個 commit 的整套組件後驗收 | 實機，結果記到 [#6](https://github.com/skydreamer0/tingzi/issues/6) |
-| G9 | 安裝與版本 | 跨版測試的修正還沒併入候選（已隨 [PR #129](https://github.com/skydreamer0/tingzi/pull/129) 併入） | 併入 [PR #120](https://github.com/skydreamer0/tingzi/pull/120) | CI 跨版工作 |
+| G9 | 安裝與版本 | 跨版測試遇到 0.10.0 安裝程式已知的首次安裝失敗就中斷 | 遇到這個已知失敗時重跑一次（[PR #120](https://github.com/skydreamer0/tingzi/pull/120)，已隨 [PR #129](https://github.com/skydreamer0/tingzi/pull/129) 併入候選） | CI 跨版工作 |
+
+## 完成狀態（2026-12-05）
+
+候選版是 [PR #111](https://github.com/skydreamer0/tingzi/pull/111) 的分支，程式內容等同 `ab76e9026cf6fbf774d8848e3ee12452ebde856a`（[PR #119](https://github.com/skydreamer0/tingzi/pull/119) 的整合結果）。之後只加文件的 commit 不改程式，驗收一律用這個 SHA 的 CI 工件。各欄的意思：
+
+- 程式完成：修正已寫好並併入候選。
+- CI 通過：GitHub Actions 的單元測試、安裝或跨版工作通過。
+- 隔離測試：在 Windows Sandbox 或隔離資料夾裡裝同一個 SHA 的組件實際執行。
+- 實機驗收：在日常使用的電腦上，用真實麥克風、真實應用程式操作。
+- 正式發布：出現在已發布的 release。0.11.0 尚未發布，所以全部是「否」。
+
+| 編號 | 程式完成 | CI 通過 | 隔離測試 | 實機驗收 | 正式發布 |
+| --- | --- | --- | --- | --- | --- |
+| G1 錄音狀態列舉與轉換表 | 是（[#124](https://github.com/skydreamer0/tingzi/pull/124)） | 是，`cargo test` | 不適用（邏輯） | 隨 G8 一起看，未完成 | 否 |
+| G2 已送字與待處理分開 | 是（[#128](https://github.com/skydreamer0/tingzi/pull/128)、[#130](https://github.com/skydreamer0/tingzi/pull/130)） | 是，`cargo test` | 未完成 | 未完成（要看浮窗收合） | 否 |
+| G3 錄音中安裝先等待 | 是（[#125](https://github.com/skydreamer0/tingzi/pull/125)） | 是，安裝測試 | 未完成（錄音中安裝） | 未完成 | 否 |
+| G4 系統匣結束先取消錄音 | 是（[#123](https://github.com/skydreamer0/tingzi/pull/123)） | 是，`cargo test` | 未完成 | 未完成 | 否 |
+| G5 新版啟動失敗自動回退 | 是（[#129](https://github.com/skydreamer0/tingzi/pull/129)） | 是，0.10.0 → 候選暫留升級再還原 | 部分：成功與已知失敗兩條路徑已驗；結果未知、錄音中、舊宿主交接、設定頁自動更新未驗 | 未完成 | 否 |
+| G6 待命耗用與 125 毫秒輪詢 | 量測工具完成（[#128](https://github.com/skydreamer0/tingzi/pull/128)）；0.11.0 不改輪詢 | 是，「Standby resource baseline」 | 部分：隔離版待命已量，最終 SHA 待重量 | 未完成（日用機只讀量測） | 否 |
+| G7 長時間與多輪資源回收 | 量測工具完成（[#128](https://github.com/skydreamer0/tingzi/pull/128)） | 只記結束後的殘留程序 | 未完成（長錄音、連續多輪、取消後） | 未完成 | 否 |
+| G8 輸入法切換、焦點、首鍵 | 不需改程式 | CI 做不到 | 部分：Sandbox 的 Win+Space 冷切、暖切、首鍵與換視窗已驗，最終 SHA 待重跑 | 未完成（記到 [#6](https://github.com/skydreamer0/tingzi/issues/6)） | 否 |
+| G9 跨版測試重跑已知失敗 | 是（[#120](https://github.com/skydreamer0/tingzi/pull/120) 隨 [#129](https://github.com/skydreamer0/tingzi/pull/129) 併入） | 是，跨版升級與回退 | 不適用 | 不適用 | 否 |
+
+macOS 版只有應用程式與錄音工作階段兩個生命週期，G1、G2、G4 的邏輯與 Windows 共用，macOS CI 會跑同一組 `cargo test`；Mac 實機驗收尚未開始。
 
 ## 完成條件
 
