@@ -446,6 +446,8 @@ listen('notice', event => notice(event.payload));
 listen('microphone', event => { substitute = event.payload; render(); });
 listen('closing', () => fold('docked'));
 listen('compact-out', compactOut);
+// A problem grows the slim outline to two lines; layout.rs sends this with every shape.
+listen('alert', event => capsule.toggleAttribute('data-alert', Boolean(event.payload)));
 // Captions open the slim window once there are words to read; layout.rs resizes the window around them.
 listen('captions', event => {
   capsule.toggleAttribute('data-captions', Boolean(event.payload));

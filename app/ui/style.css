@@ -346,7 +346,7 @@ html, body { background: transparent; }
 .capsule[data-layout="compact"] .bar::before { display: none; }
 .capsule[data-layout="compact"] .mic { width: 24px; height: 24px; border-radius: var(--radius-md); }
 /* Without its keycap the strokes fill less of the box, so the box is drawn larger than the button. */
-.capsule[data-layout="compact"] .key { width: 30px; height: 30px; margin: -2px 0 0 -2px; --key-ink: var(--accent-text); }
+.capsule[data-layout="compact"] .key { width: 30px; height: 30px; margin: -2px 0 0 -2px; }
 .capsule:is([data-layout="compact"], [data-layout="docked"]) :is(.key-base, .key-top) { display: none; }
 .capsule[data-layout="compact"] .status { font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
 .capsule[data-layout="compact"] :is(.tools, .detail, .meter, .streaming-preview, .editor) { display: none; }
@@ -377,7 +377,7 @@ html, body { background: transparent; }
 /* The mark alone sits in the middle of the same kind of outline. */
 [data-layout="docked"] .bar { justify-content: center; }
 [data-layout="docked"] .bar::before { display: block; inset: 10px; border-radius: 50%; }
-[data-layout="docked"] .key { width: 52px; height: 52px; margin-left: 4px; --key-ink: var(--accent-text); }
+[data-layout="docked"] .key { width: 52px; height: 52px; margin-left: 4px; }
 [data-layout="docked"] .done-badge { right: 10px; bottom: 10px; box-shadow: 0 0 0 2px var(--pill); }
 
 /* The only motion of the small window: it fades in when it appears and fades out before it goes
@@ -388,3 +388,57 @@ html, body { background: transparent; }
 @keyframes compact-fade-out { from { opacity: 1; } to { opacity: 0; } }
 /* Hidden, the page holds an empty frame, so the next appearance never flashes the last one first. */
 .capsule.gone { opacity: 0; }
+
+/* Every shape uses the bare mark: its strokes without the keycap behind them. The strokes take the
+   state's colour instead of the keycap's base. */
+.key-base, .key-top { display: none; }
+.key { --key-ink: var(--accent-text); }
+[data-state="recording"] .key { --key-ink: var(--recording); }
+[data-state="error"] .key, [data-state="retry"] .key { --key-ink: var(--danger); }
+.mic:hover .key-face { transform: none; }
+.mic:active .key-face, .mic.tap .key-face { transform: translateY(1px); }
+
+/* A problem in the slim outline: two short lines, with the discard button for a recording that can be retried. */
+.capsule[data-layout="compact"][data-alert] .bar { height: 46px; }
+.capsule[data-layout="compact"][data-alert] .status { white-space: normal; -webkit-line-clamp: 2; line-height: 1.3; font-size: var(--font-xs); }
+.capsule[data-layout="compact"][data-alert][data-state="retry"] .tools { display: flex; }
+.capsule[data-layout="compact"][data-alert][data-state="retry"] .tools .tool:not(#discard) { display: none; }
+.capsule[data-layout="compact"][data-alert][data-state="retry"] .tools #discard { display: grid; width: 26px; height: 26px; }
+.capsule[data-layout="compact"][data-alert] .tools #discard .glyph { width: 16px; height: 16px; }
+
+/* The pill and the editor: the same single rounded outline as the slim pill, holding the mark, the words,
+   the tools and, below or above them, the editor or the captions. */
+.capsule:is([data-layout="bar"], [data-layout="editor"]) {
+  gap: 0;
+  border: 1px solid var(--pill-edge);
+  border-radius: 18px;
+  background: var(--pill);
+  overflow: hidden;
+}
+.capsule:is([data-layout="bar"], [data-layout="editor"]) .bar { height: 46px; padding: 0 8px; gap: 6px; flex: none; }
+.capsule:is([data-layout="bar"], [data-layout="editor"]) .bar::before { display: none; }
+.capsule:is([data-layout="bar"], [data-layout="editor"]) .mic { width: 34px; height: 34px; border-radius: var(--radius-md); }
+.capsule:is([data-layout="bar"], [data-layout="editor"]) .key { width: 40px; height: 40px; }
+.capsule:is([data-layout="bar"], [data-layout="editor"]) :is(.editor, .streaming-preview) {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 2px 12px 12px;
+}
+.capsule[data-above="true"]:is([data-layout="bar"], [data-layout="editor"]) :is(.editor, .streaming-preview) { padding: 12px 12px 2px; }
+.capsule[data-layout="editor"] #text { background: var(--surface); }
+
+/* The pill and the editor appear and go with the same short fade as the slim pill, rather than unrolling. */
+.capsule.opening .bar, .capsule.closing .bar, .capsule.shortening .bar { animation: none; }
+.capsule.opening { animation: compact-fade-in var(--motion-fast) ease-out; }
+.capsule.card-opening .editor { animation: compact-fade-in var(--motion-fast) ease-out; }
+.capsule.card-closing .editor { animation: compact-fade-out var(--motion-fast) ease-in forwards; }
+
+/* Reduced motion: shapes appear and go at once, without the fade. */
+@media (prefers-reduced-motion: reduce) {
+  .capsule.compact-in, .capsule.compact-out, .capsule.opening,
+  .capsule.card-opening .editor, .capsule.card-closing .editor,
+  .capsule[data-layout="compact"][data-captions] .streaming-preview:not([hidden]) { animation: none; }
+  .mic:active .key-face, .mic.tap .key-face { transform: none; }
+}

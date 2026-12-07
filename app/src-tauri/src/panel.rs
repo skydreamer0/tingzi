@@ -276,7 +276,7 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
                 crate::Phase::Recording | crate::Phase::Working => crate::layout::open_for_work(&app),
                 crate::Phase::Done if crate::text_pending(&app) && crate::layout::current(&app) == crate::Layout::Editor =>
                     crate::layout::reshape(&app, crate::Layout::Editor),
-                crate::Phase::Error | crate::Phase::Retry => crate::layout::reshape(&app, crate::Layout::Bar),
+                crate::Phase::Error | crate::Phase::Retry => crate::layout::alert(&app),
                 // Folding away text the editor was not showing puts it away, as the page's own button does.
                 _ => { crate::put_away(&app); crate::layout::rest(&app) }
             }
