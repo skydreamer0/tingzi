@@ -356,7 +356,7 @@ pub fn hide_after_insert(app: &AppHandle) {
     let round = ROUND.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(RESULT_NOTICE);
         if ROUND.load(Ordering::SeqCst) != round || current(&app) != Layout::Compact {
             return;
         }
@@ -371,6 +371,9 @@ pub fn hide_after_insert(app: &AppHandle) {
         });
     });
 }
+
+/// How long a result that was dealt with stays in the slim pill before it fades.
+const RESULT_NOTICE: Duration = Duration::from_millis(1500);
 
 /// How long the page takes to fade the small pill away: `motion.fast`, as style.css plays `compact-out`.
 const COMPACT_OUT_MS: u64 = CARD_MS;

@@ -98,6 +98,9 @@ const verify = String.raw`
       check(current() === short && byId('status').title === message && byId('announcement').textContent === message,
         'misstated terminal outcome in compact: ' + current());
     }
+    show('sent', '已複製文字・可手動貼上', original);
+    check(current() === '已複製' && getComputedStyle(document.querySelector('.done-badge')).display === 'grid',
+      'a result that was dealt with shows its short outcome and check in the slim pill');
     show('done', '', original);
     check(current() === '辨識完成', 'an unclassified result must not claim delivery');
     show('recording', '準備中…');

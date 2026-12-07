@@ -191,6 +191,9 @@ pub struct Settings {
     pub text_size: u32,
     pub float_captions: bool,
     pub float_visibility: FloatVisibility,
+    /// Whether a result that was typed or copied is shown briefly in the slim pill before it goes.
+    /// Off, the window goes as soon as the result is dealt with. Results that need the user still open.
+    pub result_notice: bool,
     pub microphone_id: Option<String>,
     pub microphone_name: Option<String>,
     pub noise_suppression: bool,
@@ -258,6 +261,7 @@ impl Default for Settings {
             text_size: 20,
             float_captions: false,
             float_visibility: FloatVisibility::Brief,
+            result_notice: true,
             microphone_id: None,
             microphone_name: None,
             noise_suppression: false,

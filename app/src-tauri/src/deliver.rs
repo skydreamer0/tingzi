@@ -272,12 +272,21 @@ pub struct Outcome {
 /// How long the preview stays open after text that was inserted, once the user leaves it alone.
 /// Provisional until it has been tried on real computers; see #25.
 
+/// A result copied for the user to paste, with the clipboard still holding it.
+const COPIED: &str = "已複製文字・可手動貼上";
+
 impl Outcome {
     /// Whether the preview opened over text that was already inserted, so it may fold back by itself
     /// once left alone. Text that was not inserted stays open until the user deals with it.
     #[cfg(test)]
     fn settles(&self) -> bool {
         self.inserted && self.expand && !self.cancelled
+    }
+
+    /// Whether the text was copied and is still on the clipboard, so nothing waits for the user
+    /// except a paste they can make themselves.
+    pub fn copied_intact(&self) -> bool {
+        self.copied && !self.inserted && !self.cancelled && self.message == COPIED
     }
 
     fn cancelled() -> Self {
@@ -436,7 +445,7 @@ fn deliver_inner(text: &str, mode: Mode, desk: &mut dyn Desk, cancelled: &dyn Fn
         (true, false, _) => "剪貼簿已變更・結果保留預覽",
         (false, true, true) => "已插入並複製文字",
         (false, true, false) => "已插入・剪貼簿忙碌，結果可取回",
-        (false, false, true) => "已複製文字・可手動貼上",
+        (false, false, true) => COPIED,
         (false, false, false) => "剪貼簿忙碌・結果可取回",
     };
     Outcome { copied, inserted, cancelled: false, expand: changed || !copied || (mode == Mode::Insert && !inserted), message }
