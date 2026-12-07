@@ -6,23 +6,19 @@
 
 # Tingzi｜聽字
 
-The recording overlay defaults to compact mode, with optional live captions in Settings → Voice, with a preview. With captions on, it stays a slim line until the first words appear, then opens. When the microphone starts capturing, the overlay shows the elapsed time and responds to the input level. The timer stays visible with reduced motion enabled. It hides when idle and distinguishes inserted, copied, and preview-only text. After text is inserted, it hides in about one second. The microphone test only shows the local input level; it does not transcribe or upload audio.
-
-
-
 **Speak it, then fix the wrong characters with Zhuyin.**
 
-Traditional Chinese voice and Zhuyin (Bopomofo) input for Windows.
+Traditional Chinese dictation and built-in Zhuyin (Bopomofo) on Windows. Dictation only on macOS.
 
-[![Latest release](https://img.shields.io/github/v/release/skydreamer0/tingzi?label=release)](https://github.com/skydreamer0/tingzi/releases/latest)
+[![Public installer](https://img.shields.io/badge/installer-v0.10.0-blue)](https://github.com/skydreamer0/tingzi/releases/tag/v0.10.0)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-0078D4)](#download-and-install)
 [![License](https://img.shields.io/github/license/skydreamer0/tingzi)](LICENSE)
 [![Windows build](https://github.com/skydreamer0/tingzi/actions/workflows/windows.yml/badge.svg)](https://github.com/skydreamer0/tingzi/actions/workflows/windows.yml)
 [![macOS build](https://github.com/skydreamer0/tingzi/actions/workflows/macos.yml/badge.svg)](https://github.com/skydreamer0/tingzi/actions/workflows/macos.yml)
 
-[Download](https://github.com/skydreamer0/tingzi/releases/latest) ·
+[Download the preview](#download-and-install) ·
 [Windows manual (Chinese)](windows/README.md) ·
-[macOS (in progress)](macos/README.md) ·
+[macOS guide](macos/README.md) ·
 [Report a problem](https://github.com/skydreamer0/tingzi/issues) ·
 [Contributing](CONTRIBUTING.md)
 
@@ -36,32 +32,25 @@ The app itself, its settings and the detailed manuals are in Traditional Chinese
 
 ## Why Tingzi
 
-- **Voice and Zhuyin in one tool**: dictate long passages, fix homophones with Zhuyin. Once you correct a word, later dictations spell it the same way.
+- **Voice and Zhuyin in one tool**: dictate long passages, fix homophones with Zhuyin. Tingzi can learn your common corrections, but later results can still vary by context.
 - **You decide where your audio goes**: recognize entirely on your own computer (local Whisper, including Breeze ASR 25, which is tuned for Taiwanese Mandarin), or use an online service you pick.
 - **Built for Traditional Chinese**: Chinese punctuation is added and fillers such as 嗯 and 呃 are removed automatically. Zhuyin supports the Standard (Dachen) and Eten layouts, and long phrases are converted using context.
 - **Open source**: the code is released under the MIT License. The built-in Zhuyin dictionary comes from McBopomofo's public word list.
 
 ## Download and install
 
-| Platform | Status | How to get it |
+**Public installers: [v0.10.0 preview](https://github.com/skydreamer0/tingzi/releases/tag/v0.10.0).** The [v0.11.0 tag](https://github.com/skydreamer0/tingzi/releases/tag/v0.11.0) currently provides source archives only, not a Windows installer or macOS disk image.
+
+| Platform | What you get | Installer |
 | --- | --- | --- |
-| Windows 10/11 (x64) | Preview | Download `Tingzi-Setup-<version>-x64.exe` from [Releases](https://github.com/skydreamer0/tingzi/releases/latest) (a ZIP up to 0.7.7) |
-| macOS 11 or later | In progress, not yet tested on a real Mac | Voice input only, no Zhuyin; from 0.10.0 onward, download `Tingzi-<version>-macos.dmg` from [Releases](https://github.com/skydreamer0/tingzi/releases/latest) and drag it to Applications; see the [macOS notes](macos/README.md) |
+| Windows 10/11 (x64) | Dictation and Zhuyin | `Tingzi-Setup-0.10.0-x64.exe` |
+| macOS 11 or later | Dictation preview only (no Zhuyin) | `Tingzi-0.10.0-macos.dmg` |
 
-**Installing on Windows**
-
-1. Download `Tingzi-Setup-<version>-x64.exe` from [Releases](https://github.com/skydreamer0/tingzi/releases/latest).
-2. Double-click it and follow the steps; choose Yes when Windows asks whether to allow changes.
-3. On first launch, Tingzi guides you through choosing a microphone and a recognition method. It then waits in the system tray. Press Windows+Space to switch to 聽字・注音與語音輸入法.
-
-While setup runs, it shows when it is unpacking files, copying files and registering the input method, or adding Tingzi to your keyboards. Setup adds Tingzi to your keyboards (adding Chinese (Taiwan) if it is missing) and downloads the Microsoft Edge WebView2 Runtime if it is missing. You don't need .NET. Running a newer installer on a computer that has Tingzi upgrades it; to uninstall, open Windows Settings → Apps → Installed apps and choose Uninstall. Versions up to 0.7.7 came as a ZIP with `InstallTingzi.cmd`. See the [Windows manual](windows/README.md) for other details.
-
-> [!NOTE]
-> This is a preview. The installer is not code-signed, so Windows may show "Windows protected your PC"; choose More info, then Run anyway. Each release includes a `.sha256` file you can use to check the download.
->
-> The macOS app is signed locally only. It has no Developer ID and is not notarized by Apple, so macOS blocks it the first time; open System Settings > Privacy & Security and choose Open Anyway (on macOS 14 or earlier, right-click it in Finder and choose Open).
+Use the [v0.10.0 installation and checksum instructions](https://github.com/skydreamer0/tingzi/releases/tag/v0.10.0#下載與安裝). The Windows installer is unsigned; the Mac app has no Apple Developer ID signature or notarization.
 
 ## Quick start
+
+These steps describe the current source on `main`. If you installed v0.10.0, use the [matching quick-start guide](https://github.com/skydreamer0/tingzi/blob/v0.10.0/README.en.md#quick-start).
 
 1. Click in the body of a Notepad document so the cursor is where you want the text.
 2. Press **Ctrl+Alt+R** to start speaking and press it again to stop. You can also choose 開始／停止錄音 (Start/stop recording) from the system tray.
@@ -70,7 +59,9 @@ While setup runs, it shows when it is unpacking files, copying files and registe
 
 If you'd rather hold a key while you talk and send on release, choose 按住說話，放開送出 (hold to talk, release to send) on the 一般 (General) settings page. The recording shortcut can be changed on the same page.
 
-## Features
+## Features on the development branch
+
+The sections below describe `main`. Some settings and shortcuts differ from the public installer.
 
 ### First-run setup and updates
 
@@ -84,6 +75,9 @@ If you'd rather hold a key while you talk and send on release, choose 按住說�
 ![The voice bar, the edit card shown after a field change, and its six states](docs/images/voice-bar.svg)
 
 - **The recording overlay** defaults to appearing during dictation and briefly when switching to Tingzi on Windows. In Speech settings, choose to suppress automatic overlays or keep an idle icon instead. You can still open the overlay explicitly from the tray.
+
+By default, the overlay stays compact, shows elapsed time and input level during capture, and hides when idle. Optional live captions expand the overlay once text appears. Reduced motion does not hide the timer. The microphone test shows only the local input level; it does not transcribe or upload audio.
+
 - **No pasting into the wrong field**: Tingzi checks that the original field still has focus before pasting. If you switch fields or the app cannot identify the field, you can retrieve the text from the overlay. If a write cannot be confirmed, Tingzi keeps the result in preview so you can check the field before pasting.
 - **Spoken-language cleanup**: removes leading fillers such as 嗯 and 呃 and stuttered repeats, and adds Chinese punctuation, without rewriting the sentence.
 - **Custom words and replacement rules**: names and terms you add are spelled correctly first. For words that are always misheard, or English capitalization, add rules of the form "what was heard → what to write".
@@ -126,7 +120,7 @@ Choose a recognition method on the 語音 (Voice) settings page. The active labe
 >
 > The Claude streaming implementation is retained but its service connection is disabled in this candidate. Previously saved preferences do not open a connection.
 
-With AI refinement on, Tingzi sends the recognized **text** (not the audio), with your custom words and any notes you wrote. With it off, nothing is sent. API keys are stored in Windows Credential Manager, not in the settings file. History, learned words and local learning data stay on your computer and can be cleared on the 隱私 (Privacy) page.
+With AI refinement on, Tingzi sends the recognized **text** (not the audio), with your custom words and any notes you wrote. With refinement off, no text goes to the refinement service. This does not disable online transcription. API keys are stored in Windows Credential Manager, not in the settings file. History, learned words and local learning data stay on your computer and can be cleared on the 隱私 (Privacy) page.
 
 While automatic updates are on (關於 About page), Tingzi asks GitHub at most once a day whether a new version exists, sending only the current version number. With them off, it doesn't connect on its own.
 
