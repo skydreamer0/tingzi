@@ -39,7 +39,7 @@ The app itself, its settings and the detailed manuals are in Traditional Chinese
 
 ## Download and install
 
-**Public installers: [v0.10.0 preview](https://github.com/skydreamer0/tingzi/releases/tag/v0.10.0).** The [v0.11.0 tag](https://github.com/skydreamer0/tingzi/releases/tag/v0.11.0) currently provides source archives only, not a Windows installer or macOS disk image.
+**Public installers: [v0.10.0 preview](https://github.com/skydreamer0/tingzi/releases/tag/v0.10.0).** The [v0.11.0 tag](https://github.com/skydreamer0/tingzi/releases/tag/v0.11.0) currently lists only source archives on its public page, not a public Windows installer or macOS disk image.
 
 | Platform | What you get | Installer |
 | --- | --- | --- |
@@ -118,7 +118,7 @@ Choose a recognition method on the 語音 (Voice) settings page. The active labe
 > [!WARNING]
 > Codex online recognition uses [codex-asr](https://crates.io/crates/codex-asr), an unofficial third-party component that reuses the ChatGPT sign-in of Codex on this computer to transcribe your audio. It is not provided or supported by OpenAI and may stop working at any time if OpenAI changes the service. If you need it to work reliably, use local Whisper or your own online service instead.
 >
-> The Claude streaming implementation is retained but its service connection is disabled in this candidate. Previously saved preferences do not open a connection.
+> The Claude streaming implementation is retained, but its service connection is disabled in 0.11.0. If you upgrade from a test build with Claude selected, Tingzi uses Codex online recognition instead; dictation audio may be sent to ChatGPT through Codex. To keep audio on your device, select Local Whisper and check the active engine in Voice settings before recording.
 
 With AI refinement on, Tingzi sends the recognized **text** (not the audio), with your custom words and any notes you wrote. With refinement off, no text goes to the refinement service. This does not disable online transcription. API keys are stored in Windows Credential Manager, not in the settings file. History, learned words and local learning data stay on your computer and can be cleared on the 隱私 (Privacy) page.
 
