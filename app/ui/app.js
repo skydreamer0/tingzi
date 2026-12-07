@@ -139,7 +139,7 @@ function render() {
   const shown = textInBar ? text
     : state === 'recording' && capturing ? (slim ? elapsed().replace('錄音中', '錄音') : elapsed())
     : slim && state === 'working' ? '辨識中'
-    : slim && state === 'done' && said ? shortOutcome(said)
+    : slim && (state === 'done' || state === 'sent') && said ? shortOutcome(said)
     : result;
   say(status, shown);
   // A visible seconds counter is not a new announcement every half-second.

@@ -69,6 +69,9 @@
             <select id="float-mode" aria-describedby="float-preview"><option value="0">極簡</option><option value="1">即時字幕</option></select>
           </div>
           <div class="row">
+            <div class="what"><label for="result-notice">完成後顯示結果</label><p>開啟時，文字輸入或複製完成後，浮窗會顯示結果約一秒半再自動收起。關閉後，完成就直接收起。需要你處理的結果（例如沒能輸入、只留在預覽）仍會打開。</p></div>
+            <input id="result-notice" type="checkbox" role="switch" class="switch"></div>
+          <div class="row">
             <div class="what"><span class="name">浮窗預覽</span><p>示意，不會開啟麥克風。</p></div>
             <div id="float-preview" class="float-preview">● 錄音中<span id="float-preview-caption" hidden>這是即時字幕的示意文字。</span></div>
           </div>

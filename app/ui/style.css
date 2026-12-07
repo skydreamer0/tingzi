@@ -352,7 +352,7 @@ html, body { background: transparent; }
 .capsule[data-layout="compact"] :is(.tools, .detail, .meter, .streaming-preview, .editor) { display: none; }
 /* The words sit beside the mark, whichever edge the window was dragged to. */
 .capsule[data-layout="compact"] .body { text-align: left; }
-.capsule[data-layout="compact"][data-state="done"] .status { color: var(--accent-text); }
+.capsule[data-layout="compact"]:is([data-state="done"], [data-state="sent"]) .status { color: var(--accent-text); }
 .capsule[data-layout="compact"][data-captions] .streaming-preview:not([hidden]) {
   display: block;
   margin: 0;
@@ -372,7 +372,7 @@ html, body { background: transparent; }
   box-shadow: 0 0 0 1px var(--pill);
 }
 .capsule[data-layout="compact"] .done-badge .glyph { width: 8px; height: 8px; stroke-width: 3.2; }
-.capsule[data-layout="compact"][data-state="done"] .done-badge { display: grid; opacity: 1; animation: none; }
+.capsule[data-layout="compact"]:is([data-state="done"], [data-state="sent"]) .done-badge { display: grid; opacity: 1; animation: none; }
 
 /* The mark alone sits in the middle of the same kind of outline. */
 [data-layout="docked"] .bar { justify-content: center; }

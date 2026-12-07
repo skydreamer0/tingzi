@@ -487,6 +487,10 @@ fn show_voice_terminal(app: &AppHandle, state: Phase, message: String, text: Str
     // The page shortens this to fit the slim pill and keeps the whole sentence for its tooltip and screen readers.
     announce(app, Phase::Sent, if message.is_empty() { "已輸入".to_string() } else { message }, text);
     layout::shorten(app, false);
+    if !Settings::load().result_notice {
+        layout::rest(app);
+        return;
+    }
     layout::reshape(app, Layout::Compact);
     layout::hide_after_insert(app);
 }
@@ -946,7 +950,9 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                 if outcome.cancelled || cancelled() {
                     return;
                 }
-                let fully_inserted = outcome.inserted && left.is_none() && !missed;
+                // Typed in full, or copied and still on the clipboard: nothing waits for the user, so the
+                // window shows the outcome briefly and goes. Anything else stays open in the preview.
+                let fully_inserted = (outcome.inserted || outcome.copied_intact()) && left.is_none() && !missed;
                 let program = target.filter(|spot| spot.process != 0).and_then(|spot| apps::program(spot.process)).unwrap_or_else(|| "無".into());
                 let mode = if target.is_some() { prefs.mode() } else { Mode::Preview };
                 let piecewise = if live.is_some() { "，逐句插入" } else { "" };
