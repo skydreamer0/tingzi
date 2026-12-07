@@ -5,7 +5,72 @@
 
 use std::sync::Mutex;
 use std::time::Duration;
-pub use crate::sys::convert_script;
+
+/// The text in Simplified or Traditional. The system converts one character at a time, so a
+/// Simplified character that stands for several Traditional ones (后, 里, 并) is settled here by
+/// the words around it, and a Traditional word that already uses it (皇后, 鄰里) is kept.
+pub fn convert_script(text: &str, simplified: bool) -> String {
+    let converted = crate::sys::convert_script(text, simplified);
+    if simplified { converted } else { settle_traditional(text, &converted) }
+}
+
+/// Words where 后, 里 or 并 is already the right Traditional character.
+const KEPT: &[&str] = &[
+    "皇后", "王后", "太后", "母后", "封后", "后妃", "后宮", "后宫", "后冠", "后羿", "后土", "天后宮", "天后宫", "后里",
+    "公里", "英里", "海里", "華里", "鄰里", "邻里", "鄉里", "乡里", "里長", "里长", "里民", "千里", "萬里", "万里",
+    "故里", "里程", "里約", "里约", "并州",
+];
+
+/// Characters before 里 that make it 裡, "inside": 這裡, 心裡, 家裡, 日子裡.
+const INSIDE: &str = "這这那哪心家手眼夜屋城嘴腦脑肚懷怀窩窝袋子底骨鍋锅";
+
+/// Whether `word` covers position `at` of `text`, with `at` inside it.
+fn covered(text: &[char], at: usize, word: &str) -> bool {
+    let word: Vec<char> = word.chars().collect();
+    (at.saturating_sub(word.len() - 1)..=at).any(|start| text.get(start..start + word.len()) == Some(&word[..]))
+}
+
+/// The Traditional character for 后, 里 or 并 at `at`, judged by its neighbours.
+fn settled(text: &[char], at: usize) -> char {
+    let before = at.checked_sub(1).and_then(|i| text.get(i)).copied().unwrap_or(' ');
+    let after = text.get(at + 1).copied().unwrap_or(' ');
+    match text[at] {
+        // 太后悔了 and 王后來 read as 後悔 and 後來, not the queen.
+        '后' if "悔來来面".contains(after) => '後',
+        '后' if KEPT.iter().any(|word| covered(text, at, word)) => '后',
+        '后' => '後',
+        '里' if KEPT.iter().any(|word| covered(text, at, word)) => '里',
+        '里' if "面頭头邊边".contains(after) || INSIDE.contains(before) => '裡',
+        '并' if after == '且' => '並',
+        '并' if KEPT.iter().any(|word| covered(text, at, word)) => '并',
+        '并' if "合吞兼歸归一".contains(before) || "購购入吞".contains(after) => '併',
+        '并' => '並',
+        other => other,
+    }
+}
+
+/// Settle the one-to-many characters of `source` in the system's character-by-character
+/// conversion. When the two do not line up, the characters left in the conversion are settled.
+fn settle_traditional(source: &str, converted: &str) -> String {
+    const OPEN: [char; 3] = ['后', '里', '并'];
+    let source: Vec<char> = source.chars().collect();
+    let mut text: Vec<char> = converted.chars().collect();
+    if source.len() == text.len() {
+        // The system may have turned 后 into 後 everywhere; judge each by what was written.
+        for (at, &original) in source.iter().enumerate() {
+            if OPEN.contains(&original) {
+                text[at] = original;
+            }
+        }
+    }
+    let context = text.clone();
+    for (at, character) in text.iter_mut().enumerate() {
+        if OPEN.contains(character) {
+            *character = settled(&context, at);
+        }
+    }
+    text.into_iter().collect()
+}
 
 /// The text in the other script and whether that is Simplified; None when neither conversion changes it.
 /// Any Simplified-only character means the text goes to Traditional, so mixed text is not flipped both ways.
@@ -806,6 +871,29 @@ mod tests {
         assert_eq!(convert_script("語音輸入與體驗", true), "语音输入与体验");
         assert_eq!(convert_script("abc 123", false), "abc 123");
         assert_eq!(convert_script("", true), "");
+    }
+
+    #[test]
+    fn one_to_many_characters_follow_the_words_around_them() {
+        let settle = |text: &str| settle_traditional(text, text);
+        assert_eq!(settle("然后我們去這里，并且合并兩個檔案"), "然後我們去這裡，並且合併兩個檔案");
+        assert_eq!(settle("三天后見；后來心里明白，里面一并寄出"), "三天後見；後來心裡明白，裡面一併寄出");
+        // Traditional words that already use these characters stay as written.
+        assert_eq!(settle("皇后與太后走了三公里到鄰里長家"), "皇后與太后走了三公里到鄰里長家");
+        assert_eq!(settle("后里的里程與并州"), "后里的里程與并州");
+        assert_eq!(settle("他太后悔了"), "他太後悔了");
+        // A system that already chose 後 for every 后 is judged by what was written.
+        assert_eq!(settle_traditional("皇后之后", "皇後之後"), "皇后之後");
+        // Text that does not line up is still settled where the characters remain.
+        assert_eq!(settle_traditional("然后x", "然后"), "然後");
+        assert_eq!(settle("後來在這裡"), "後來在這裡");
+    }
+
+    #[test]
+    fn traditional_conversion_settles_codex_output() {
+        assert_eq!(convert_script("然后我们去这里，并且合并两个文件", false), "然後我們去這裡，並且合併兩個文件");
+        assert_eq!(convert_script("皇后住在鄰里", false), "皇后住在鄰里");
+        assert_eq!(convert_script("然后", true), "然后");
     }
 
     #[test]

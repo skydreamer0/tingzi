@@ -95,6 +95,18 @@ pub enum Engine {
     Claude,
 }
 
+/// The engine to run in place of a saved one that this version does not offer. A Claude choice kept
+/// from a test build, or from before an upgrade, would otherwise turn every recording into an error;
+/// Codex is the usual online engine. The file keeps the saved choice until the user saves another.
+fn usable_engine(engine: Engine, claude_available: bool) -> Engine {
+    if engine == Engine::Claude && !claude_available { Engine::Codex } else { engine }
+}
+
+/// The engine a saved choice runs as in this version.
+pub(crate) fn offered_engine(engine: Engine) -> Engine {
+    usable_engine(engine, crate::recognise::claude::product_available())
+}
+
 /// An engine this version does not know, from a newer version's file, is read as unset
 /// so the rest of the user's choices still load.
 fn lenient_engine<'de, D: Deserializer<'de>>(source: D) -> Result<Option<Engine>, D::Error> {
@@ -347,6 +359,7 @@ impl Settings {
         if prefs.next_voice_script && prefs.hotkey() == crate::hotkey::NEXT_SCRIPT {
             prefs.next_voice_script = false;
         }
+        prefs.engine = prefs.engine.map(offered_engine);
         prefs.problem().is_none().then_some(prefs)
     }
 
@@ -642,6 +655,22 @@ mod tests {
         assert_eq!(saved.problem(), None);
         assert!(saved.use_phrases);
         assert_eq!(saved.engine(), Engine::Codex);
+    }
+
+    #[test]
+    fn a_saved_claude_choice_runs_codex_while_claude_is_not_offered() {
+        assert_eq!(usable_engine(Engine::Claude, false), Engine::Codex);
+        assert_eq!(usable_engine(Engine::Claude, true), Engine::Claude);
+        for engine in [Engine::Local, Engine::Codex, Engine::Api] {
+            assert_eq!(usable_engine(engine, false), engine);
+        }
+        // An upgrade from a Claude test build: the file says Claude, the recording uses Codex,
+        // and the rest of the user's choices load unchanged.
+        let prefs = Settings::runtime_choices(r#"{"Engine":"claude","Online":false,"KeepHistory":false}"#).unwrap();
+        assert!(!crate::recognise::claude::product_available());
+        assert_eq!(prefs.engine(), Engine::Codex);
+        assert!(!prefs.keep_history);
+        assert_eq!(Settings::runtime_choices(r#"{"Engine":"local"}"#).unwrap().engine(), Engine::Local);
     }
 
     #[test]

@@ -214,7 +214,8 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
     // Do not use a default picked by the lenient runtime loader for rollback.
     // Reject unreadable and newer-format files before binding any shortcut.
     let before = Settings::load_for_edit().map_err(|_| "原設定無法讀取或使用較新格式，未變更設定或快捷鍵。".to_string())?;
-    if before.engine() != prefs.engine() {
+    // A Claude choice this version does not offer already runs as Codex; saving Codex is no change.
+    if crate::settings::offered_engine(before.engine()) != prefs.engine() {
         check_engine_change(&app,prefs.engine(),&prefs)?;
     }
     // The earlier voice window finds a microphone by its device id; keep it only while the name still matches.
