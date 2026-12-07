@@ -724,10 +724,14 @@ mod tests {
     fn a_problem_grows_the_slim_pill_from_its_own_row() {
         let size = (ALERT.0 as i32, ALERT.1 as i32);
         let (at, above) = corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default());
-        // Centred like the slim pill, and near the bottom it grows upwards from the slim row (890..920).
-        assert_eq!(at.0, (1920 - size.0) / 2);
+        // Centred like the slim pill, keeping the slim row's top (890) when there is room below it.
+        assert_eq!(at, ((1920 - size.0) / 2, 890));
+        assert!(!above);
+        // At the bottom edge it grows upwards instead, so its lower edge stays on the slim row's (1040).
+        let low = Saved { dock_y: Some(1010), dock_left: false };
+        let (at, above) = corner(Layout::Compact, size, SCREEN, 1.0, &low);
         assert!(above);
-        assert_eq!(at.1 + size.1, 920);
+        assert_eq!(at.1 + size.1, 1040);
     }
 
     #[test]
