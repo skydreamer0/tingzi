@@ -1,5 +1,6 @@
 #pragma once
 #include "profile.h"
+#include "engine.h"
 #include "input_mode.h"
 #include <oleauto.h>
 #include <olectl.h>
@@ -10,7 +11,40 @@ struct ModeOwner {
     virtual InputMode inputMode() const=0;
     virtual void chooseChinese(bool chinese)=0;
     virtual void chooseFullWidth(bool fullWidth)=0;
+    virtual void chooseStatusBar(bool shown)=0;
 };
+inline bool statusBarWanted(){
+    DWORD on=1,bytes=sizeof(on);
+    RegGetValueW(HKEY_CURRENT_USER,engineKey,L"StatusBar",RRF_RT_REG_DWORD,nullptr,&on,&bytes);
+    return on!=0;
+}
+inline void saveStatusBarWanted(bool on){
+    const DWORD value=on?1:0;
+    RegSetKeyValueW(HKEY_CURRENT_USER,engineKey,L"StatusBar",REG_DWORD,&value,sizeof(value));
+}
+// The menu shared by the taskbar indicator and the status bar. `window` must belong to this thread.
+inline void chooseFromModeMenu(ModeOwner* owner,HWND window,POINT at,UINT align){
+    if(!owner || !window)return;
+    const auto mode=owner->inputMode();
+    HMENU menu=CreatePopupMenu();
+    if(!menu)return;
+    const UINT locked=mode.englishLocked?MF_GRAYED:0;
+    AppendMenuW(menu,MF_STRING|locked|(mode.chinese?MF_CHECKED:0),1,L"中文");
+    AppendMenuW(menu,MF_STRING|locked|(!mode.chinese?MF_CHECKED:0),2,L"英文");
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(menu,MF_STRING|locked|(!mode.fullWidth?MF_CHECKED:0),3,L"半形");
+    AppendMenuW(menu,MF_STRING|locked|(mode.fullWidth?MF_CHECKED:0),4,L"全形");
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(menu,MF_STRING|(statusBarWanted()?MF_CHECKED:0),5,L"顯示狀態列");
+    // The program keeps the keyboard focus: activating a window here would end the typing it belongs to.
+    const UINT picked=UINT(TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON|align,at.x,at.y,window,nullptr));
+    DestroyMenu(menu);
+    switch(picked){
+    case 1: case 2: owner->chooseChinese(picked==1);break;
+    case 3: case 4: owner->chooseFullWidth(picked==4);break;
+    case 5: owner->chooseStatusBar(!statusBarWanted());break;
+    }
+}
 // GUID_LBI_INPUTMODE: Windows shows this language bar item as the input indicator on the taskbar.
 inline constexpr GUID inputModeItem={0x2c77a81e,0x41cc,0x4178,{0xa3,0xa7,0x5f,0x8a,0x98,0x75,0x68,0xe6}};
 
@@ -87,29 +121,11 @@ class ModeButton final:public ITfLangBarItemButton,public ITfSource {
         return icon;
     }
     void showMenu(POINT at){
-        if(!owner)return;
-        const auto mode=owner->inputMode();
-        HMENU menu=CreatePopupMenu();
-        if(!menu)return;
-        const UINT locked=mode.englishLocked?MF_GRAYED:0;
-        AppendMenuW(menu,MF_STRING|locked|(mode.chinese?MF_CHECKED:0),1,L"中文");
-        AppendMenuW(menu,MF_STRING|locked|(!mode.chinese?MF_CHECKED:0),2,L"英文");
-        AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-        AppendMenuW(menu,MF_STRING|locked|(!mode.fullWidth?MF_CHECKED:0),3,L"半形");
-        AppendMenuW(menu,MF_STRING|locked|(mode.fullWidth?MF_CHECKED:0),4,L"全形");
         // A menu needs a window of this thread; a hidden one leaves the program's own windows alone.
-        HWND window=CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,at.x,at.y,0,0,nullptr,nullptr,module,nullptr);
-        UINT picked=0;
-        if(window){
-            SetForegroundWindow(window);
-            picked=UINT(TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON|TPM_BOTTOMALIGN|TPM_RIGHTALIGN,at.x,at.y,window,nullptr));
-            PostMessageW(window,WM_NULL,0,0);
-            DestroyWindow(window);
-        }
-        DestroyMenu(menu);
-        if(!owner || !picked)return;
-        if(picked<=2)owner->chooseChinese(picked==1);
-        else owner->chooseFullWidth(picked==4);
+        HWND window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,at.x,at.y,0,0,nullptr,nullptr,module,nullptr);
+        if(!window)return;
+        chooseFromModeMenu(owner,window,at,TPM_BOTTOMALIGN|TPM_RIGHTALIGN);
+        DestroyWindow(window);
     }
 public:
     ModeButton(ModeOwner* service,HMODULE dll):owner(service),module(dll){}
@@ -119,8 +135,8 @@ public:
     STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
         if(!out)return E_POINTER;
         *out=nullptr;
-        if(iid==IID_IUnknown || iid==IID_ITfLangBarItem || iid==IID_ITfLangBarItemButton)*out=static_cast<ITfLangBarItemButton*>(this);
-        else if(iid==IID_ITfSource)*out=static_cast<ITfSource*>(this);
+        if(iid==IID_IUnknown || iid==__uuidof(ITfLangBarItem) || iid==__uuidof(ITfLangBarItemButton))*out=static_cast<ITfLangBarItemButton*>(this);
+        else if(iid==__uuidof(ITfSource))*out=static_cast<ITfSource*>(this);
         else return E_NOINTERFACE;
         AddRef();return S_OK;
     }
@@ -161,7 +177,7 @@ public:
     }
     STDMETHODIMP AdviseSink(REFIID iid,IUnknown* unknown,DWORD* cookie) override {
         if(!unknown || !cookie)return E_INVALIDARG;
-        if(iid!=IID_ITfLangBarItemSink)return CONNECT_E_CANNOTCONNECT;
+        if(iid!=__uuidof(ITfLangBarItemSink))return CONNECT_E_CANNOTCONNECT;
         if(sink)return CONNECT_E_ADVISELIMIT;
         if(FAILED(unknown->QueryInterface(IID_PPV_ARGS(&sink))))return E_NOINTERFACE;
         *cookie=sinkCookie;return S_OK;

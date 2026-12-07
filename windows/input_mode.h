@@ -16,7 +16,7 @@ inline std::wstring inputModeName(const InputMode& mode){
 }
 inline std::wstring inputModeTooltip(const InputMode& mode){
     if(mode.englishLocked)return L"聽字："+inputModeName(mode);
-    return L"聽字："+inputModeName(mode)+L"\n按一下切換中英，按右鍵切換全形／半形\nShift 切換中英，Shift＋空白鍵切換全形／半形";
+    return L"聽字："+inputModeName(mode)+L"\n按一下切換中英，按右鍵切換全形／半形或顯示狀態列\nShift 切換中英，Shift＋空白鍵切換全形／半形";
 }
 // Turns a printable ASCII character into its full-width form; the space becomes the ideographic space.
 inline wchar_t fullWidthOf(wchar_t c){
