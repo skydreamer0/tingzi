@@ -6,10 +6,6 @@
 
 # Tingzi｜聽字
 
-The recording overlay defaults to compact mode, with optional live captions in Settings → Voice, with a preview. With captions on, it stays a slim line until the first words appear, then opens. When the microphone starts capturing, the overlay shows the elapsed time and responds to the input level. The timer stays visible with reduced motion enabled. It hides when idle and distinguishes inserted, copied, and preview-only text. After text is inserted, it hides in about one second. The microphone test only shows the local input level; it does not transcribe or upload audio.
-
-
-
 **Speak it, then fix the wrong characters with Zhuyin.**
 
 Traditional Chinese voice and Zhuyin (Bopomofo) input for Windows.
@@ -81,9 +77,11 @@ If you'd rather hold a key while you talk and send on release, choose 按住說�
 
 ### Voice input
 
-![The voice bar, the edit card shown after a field change, and its six states](docs/images/voice-bar.svg)
+![The recording overlay: the slim pill, errors and retries, the idle icon, live captions, and the editor](docs/images/voice-bar.en.png)
 
-- **The recording overlay** defaults to appearing during dictation and briefly when switching to Tingzi on Windows. In Speech settings, choose to suppress automatic overlays or keep an idle icon instead. You can still open the overlay explicitly from the tray.
+- **The recording overlay**: while you dictate it is a slim pill about one line of text high, and it only fades in and out as it appears and goes away. While recording, the mark's strokes turn red and follow the input level, and the timer starts when the microphone starts capturing. After text is inserted or copied, the pill shows 已輸入 (inserted) or 已複製 (copied) and folds away after about 1.5 seconds. Turn off 完成後顯示結果 (show the result when done) under Voice → Recording overlay to have it fold away right away. Errors and retries grow the same outline to two lines with the reason. The editable panel opens only for text that was not inserted, such as after a field change or when only a preview was kept. With animation effects turned off in Windows, the overlay appears and goes away without fading, and the timer stays visible.
+- **Live captions**: set the recording style under Voice → Recording overlay to live captions. The overlay stays a slim pill until the first words appear, then opens in the same outline until the dictation ends.
+- **When the overlay shows**: by default it appears during dictation and briefly when switching to Tingzi on Windows. Under Voice → Recording overlay, choose to suppress automatic overlays or keep a round idle icon instead. You can still open the overlay explicitly from the tray. The microphone test only shows the local input level; it does not transcribe or upload audio.
 - **No pasting into the wrong field**: Tingzi checks that the original field still has focus before pasting. If you switch fields or the app cannot identify the field, you can retrieve the text from the overlay. If a write cannot be confirmed, Tingzi keeps the result in preview so you can check the field before pasting.
 - **Spoken-language cleanup**: removes leading fillers such as 嗯 and 呃 and stuttered repeats, and adds Chinese punctuation, without rewriting the sentence.
 - **Custom words and replacement rules**: names and terms you add are spelled correctly first. For words that are always misheard, or English capitalization, add rules of the form "what was heard → what to write".
