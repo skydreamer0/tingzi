@@ -6,24 +6,19 @@
 
 # 聽字｜Tingzi
 
-錄音浮窗預設為極簡，可在設定的「語音」頁預覽並切換即時字幕；開啟字幕時，浮窗仍先維持細條，等第一段文字出現才展開。開始收音後，浮窗會計時並隨音量變化；開啟系統的減少動畫設定時仍可看時間。閒置時隱藏；浮窗會區分已輸入、已複製及未貼入而保留預覽。成功插字約一秒後隱藏；「測試收音」只顯示本機音量，不辨識或上傳。
-
-
-
 **說完就能打，錯字用注音改。**
 
-Windows 上的繁體中文語音與注音輸入法。<br>
-Traditional Chinese voice and Zhuyin input for Windows.
+Windows 上的繁體中文語音與注音輸入法。macOS 預覽版僅支援語音。
 
-[![最新版本](https://img.shields.io/github/v/release/skydreamer0/tingzi?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/skydreamer0/tingzi/releases/latest)
+[![公開安裝版](https://img.shields.io/badge/installer-v0.10.0-blue)](https://github.com/skydreamer0/tingzi/releases/tag/v0.10.0)
 [![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%20%2F%2011%20x64-0078D4)](#下載與安裝)
 [![授權](https://img.shields.io/github/license/skydreamer0/tingzi?label=%E6%8E%88%E6%AC%8A)](LICENSE)
 [![Windows 建置](https://github.com/skydreamer0/tingzi/actions/workflows/windows.yml/badge.svg)](https://github.com/skydreamer0/tingzi/actions/workflows/windows.yml)
 [![macOS 建置](https://github.com/skydreamer0/tingzi/actions/workflows/macos.yml/badge.svg)](https://github.com/skydreamer0/tingzi/actions/workflows/macos.yml)
 
-[下載](https://github.com/skydreamer0/tingzi/releases/latest) ·
+[下載預覽版](#下載與安裝) ·
 [Windows 使用手冊](windows/README.md) ·
-[macOS（準備中）](macos/README.md) ·
+[macOS 說明](macos/README.md) ·
 [回報問題](https://github.com/skydreamer0/tingzi/issues) ·
 [參與開發](CONTRIBUTING.md)
 
@@ -35,32 +30,25 @@ Traditional Chinese voice and Zhuyin input for Windows.
 
 ## 為什麼用聽字
 
-- **語音和注音在同一個工具裡**：大段文字用說的，同音字用注音改。改過一次的詞，下次口述會自動寫對。
+- **語音和注音在同一個工具裡**：大段文字用說的，同音字用注音改。聽字可學習常用修正，之後的辨識仍可能受上下文影響。
 - **自行決定錄音的去向**：可以完全在自己的電腦辨識（本機 Whisper，含針對台灣華語的 Breeze ASR 25），也可以用自己選的線上服務。
 - **針對繁體中文**：自動補上中文標點、去掉「嗯、呃」和口吃重複；注音支援大千與倚天鍵盤，長句會依前後文選字。
 - **開放原始碼**：程式以 MIT 授權釋出，內建的注音詞庫來自 McBopomofo 的公開詞庫。
 
 ## 下載與安裝
 
-| 平台 | 狀態 | 取得方式 |
+**公開安裝成品：[v0.10.0 預覽版](https://github.com/skydreamer0/tingzi/releases/tag/v0.10.0)。** [v0.11.0 標籤](https://github.com/skydreamer0/tingzi/releases/tag/v0.11.0) 目前只有原始碼壓縮檔，沒有 Windows 安裝程式或 macOS 磁碟映像檔。
+
+| 平台 | 功能 | 安裝檔 |
 | --- | --- | --- |
-| Windows 10／11（x64） | 預覽版 | [Releases](https://github.com/skydreamer0/tingzi/releases/latest) 下載 `Tingzi-Setup-<版本>-x64.exe`（0.7.7 以前是 ZIP） |
-| macOS 11 以上 | 準備中，尚未實機驗收 | 只有語音輸入，沒有注音；自 0.10.0 起可在 [Releases](https://github.com/skydreamer0/tingzi/releases/latest) 下載 `Tingzi-<版本>-macos.dmg`，拖到「應用程式」資料夾，見 [macOS 說明](macos/README.md) |
+| Windows 10／11（x64） | 語音輸入與注音 | `Tingzi-Setup-0.10.0-x64.exe` |
+| macOS 11 以上 | 語音輸入預覽版，不含注音 | `Tingzi-0.10.0-macos.dmg` |
 
-**Windows 安裝步驟**
-
-1. 從 [Releases](https://github.com/skydreamer0/tingzi/releases/latest) 下載 `Tingzi-Setup-<版本>-x64.exe`。
-2. 雙擊它，依畫面按「下一步」；Windows 詢問是否允許變更時按「是」。
-3. 第一次開啟會帶你選麥克風和辨識方式。之後聽字在系統匣待命。按 Windows＋空白鍵可以切換到「聽字・注音與語音輸入法」。
-
-安裝畫面會顯示正在解開安裝檔、複製程式檔與註冊輸入法，或把聽字加進鍵盤清單。安裝程式會把聽字加進你的鍵盤清單（缺少中文（台灣）時一併加入），缺少 Microsoft Edge WebView2 Runtime 時也會自動下載，不必另外安裝 .NET。已安裝的電腦再執行新版安裝程式就是升級；要移除時，到 Windows 的「設定 → 應用程式 → 已安裝的應用程式」按「解除安裝」。0.7.7 以前的版本是 ZIP 加 `InstallTingzi.cmd`。更多細節見 [Windows 使用手冊](windows/README.md)。
-
-> [!NOTE]
-> 這是預覽版。安裝程式沒有數位簽章，Windows 可能會顯示「Windows 已保護您的電腦」，按「其他資訊」再按「仍要執行」。下載頁附有 `.sha256` 檔，可以核對下載的檔案是否完整。
->
-> macOS 版只有本機簽章，沒有 Apple 的開發者簽章，也沒有經過 Apple 公證。第一次開啟會被擋下，要到「系統設定 > 隱私權與安全性」按「強制打開」（macOS 14 以前在 Finder 按右鍵選「打開」）。
+安裝與校驗請見 [v0.10.0 發行頁](https://github.com/skydreamer0/tingzi/releases/tag/v0.10.0#下載與安裝)。Windows 安裝程式未簽章；Mac 版沒有 Apple 開發者簽章或公證。
 
 ## 快速上手
+
+以下步驟以 `main` 的開發版為準。若你安裝的是 v0.10.0，請看[該版本的快速上手](https://github.com/skydreamer0/tingzi/blob/v0.10.0/README.md#快速上手)。
 
 1. 點一下記事本正文，把游標放在要插字的地方。
 2. 按 **Ctrl＋Alt＋R** 開始說話，再按一次停止。也可從系統匣選「開始／停止錄音」。
@@ -69,7 +57,9 @@ Traditional Chinese voice and Zhuyin input for Windows.
 
 若想按住快捷鍵說話、放開時送出，可以在設定的「一般」頁改成「按住說話，放開送出」。錄音快捷鍵也在同一頁更換。
 
-## 功能
+## 開發版功能
+
+以下以 `main` 為準，部分設定及快捷鍵與公開安裝版不同。
 
 ### 首次設定與更新
 
@@ -83,10 +73,13 @@ Traditional Chinese voice and Zhuyin input for Windows.
 ![語音浮條的組成、換了欄位時的編輯卡與六種狀態](docs/images/voice-bar.svg)
 
 - **錄音浮窗**預設在使用語音時顯示，Windows 切回聽字時短暫提示。可在「語音 → 顯示時機」選完全隱藏或待命時常駐圖示；需要時仍可從系統匣手動開啟。
+
+浮窗預設維持細條，錄音時顯示時間和音量，閒置時隱藏。開啟即時字幕後，第一段文字出現才展開。系統開啟減少動畫時仍可看計時；測試收音只顯示本機音量，不辨識也不上傳。
+
 - **換欄也不會貼錯**：聽字會在自動貼入前確認仍是開始錄音時的欄位。換了欄位，或程式無法辨識欄位時，請在浮窗取回文字。如果上一次寫入的結果不明，聽字會保留預覽，讓你確認後再貼。
 - **整理口語**：去掉句首的「嗯、呃」和口吃重複，補上中文標點，不改寫句子。
 - **自訂詞與取代規則**：人名、專有名詞優先寫對；固定聽錯的詞或英文大小寫，可以用「聽到的字 → 要換成的字」修正。
-- **從改字學詞**：口述寫錯的詞用注音改對一次，之後同音的口述就會自動寫成這個詞。
+- **從改字學詞**：聽字可記住常用的注音修正，在之後辨識時參考。重要用語仍建議確認，避免同音字被換錯。
 - **AI 潤稿（選用，預設關閉）**：把辨識出的文字交給你自己設定的 OpenAI 格式服務，整理改口、贅詞與標點；浮條會註明每一句有沒有潤稿，紀錄裡可以取回潤稿前的文字，服務出錯時照常插入原文。
 - **錄音快捷鍵**：預設 **Ctrl＋Alt＋R**，可以在設定頁直接按下想用的組合來更換，也能用 F1 到 F24 單鍵。
 - **辨識紀錄**：最近 50 則只存在自己的電腦，可以從浮窗取回；**Alt＋Shift＋Z** 把上一則再貼一次。
@@ -125,7 +118,7 @@ Traditional Chinese voice and Zhuyin input for Windows.
 >
 > Claude 串流實作保留，但這個候選未開放 Claude 語音接入。舊偏好不會開啟連線。
 
-開啟 AI 潤稿時，送出的是辨識出的**文字**（不是錄音），連同自訂詞和你寫的補充說明；沒開啟時不會送出。金鑰存在 Windows 認證管理員，不寫進設定檔。辨識紀錄、從改字學到的詞和本機學習資料都只存在自己的電腦，可以在「隱私」頁清除。
+開啟 AI 潤稿時，送出的是辨識出的**文字**（不是錄音），連同自訂詞和你寫的補充說明；關閉潤稿時，不會把文字送給潤稿服務；若選用線上轉寫，錄音仍依上表處理。金鑰存在 Windows 認證管理員，不寫進設定檔。辨識紀錄、從改字學到的詞和本機學習資料都只存在自己的電腦，可以在「隱私」頁清除。
 
 「關於」頁的自動更新開啟時，聽字每天最多向 GitHub 查詢一次有沒有新版，只送出目前的版本號；關閉後不會自動連線。
 
