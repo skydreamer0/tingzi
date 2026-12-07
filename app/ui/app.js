@@ -447,7 +447,27 @@ listen('microphone', event => { substitute = event.payload; render(); });
 listen('closing', () => fold('docked'));
 listen('compact-out', compactOut);
 // A problem grows the slim outline to two lines; layout.rs sends this with every shape.
-listen('alert', event => capsule.toggleAttribute('data-alert', Boolean(event.payload)));
+// It holds no text that could be lost, so it fades and goes by itself after a few seconds, unless the
+// pointer is on it; the tray brings it back. ALERT_MS gives time to click the mark to retry locally.
+const ALERT_MS = 4000;
+let alertTimer = 0;
+function alertLater() {
+  clearTimeout(alertTimer);
+  if (!capsule.hasAttribute('data-alert')) return;
+  const state = voice.state;
+  alertTimer = setTimeout(async () => {
+    if (!capsule.hasAttribute('data-alert') || voice.state !== state) return;
+    if (pointerInside) return alertLater();
+    compactOut();
+    await wait(still.matches ? 0 : CARD_MS);
+    if (capsule.hasAttribute('data-alert') && voice.state === state) invoke('hide_capsule');
+  }, ALERT_MS);
+}
+listen('alert', event => {
+  capsule.toggleAttribute('data-alert', Boolean(event.payload));
+  alertLater();
+});
+document.documentElement.addEventListener('pointerleave', () => alertLater());
 // Captions open the slim window once there are words to read; layout.rs resizes the window around them.
 listen('captions', event => {
   capsule.toggleAttribute('data-captions', Boolean(event.payload));
