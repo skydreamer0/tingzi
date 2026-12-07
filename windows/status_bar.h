@@ -43,10 +43,12 @@ class StatusBar {
         const LONG y=std::clamp<LONG>(at.y,work.top,(std::max)(work.top,work.bottom-height));
         return {x,y,x+width,y+height};
     }
+    // The 中／英 button, then the wider 全形／半形 button.
+    int wide() const {return cell*17/10;}
     int cellAt(int x) const {
         if(x<grip)return -1;
-        const int i=(x-grip)/cell;
-        return i<2?i:-1;
+        if(x<grip+cell)return 0;
+        return x<grip+cell+wide()?1:-1;
     }
     static LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM a){
         if(m==WM_NCCREATE)SetWindowLongPtrW(w,GWLP_USERDATA,LONG_PTR(reinterpret_cast<CREATESTRUCTW*>(a)->lpCreateParams));
@@ -110,16 +112,19 @@ class StatusBar {
         }
         const auto mode=owner?owner->inputMode():InputMode{};
         const bool locked=mode.englishLocked;
-        const wchar_t* labels[2]={mode.chinese && !locked?L"中":L"英",mode.fullWidth && !locked?L"全":L"半"};
-        const bool lit[2]={mode.chinese && !locked,mode.fullWidth && !locked};
+        const bool chinese=mode.chinese && !locked, full=mode.fullWidth && !locked;
         auto previous=SelectObject(dc,font);
-        for(int i=0;i<2;++i){
-            RECT r{grip+i*cell,0,grip+(i+1)*cell,height};
-            RECT soft{r.left+2,r.top+3,r.right-2,r.bottom-3};
-            if(lit[i])chip(dc,soft,colors.active,chipRadius);
-            SetTextColor(dc,locked?colors.muted:lit[i]?colors.activeText:colors.text);
-            DrawTextW(dc,labels[i],-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
-        }
+        RECT first{grip,0,grip+cell,height};
+        RECT soft{first.left+2,first.top+3,first.right-2,first.bottom-3};
+        if(chinese)chip(dc,soft,colors.active,chipRadius);
+        SetTextColor(dc,locked?colors.muted:chinese?colors.activeText:colors.text);
+        DrawTextW(dc,chinese?L"中":L"英",-1,&first,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+        // Full-width is the state that is easy to forget, so it is a solid block in reversed colours.
+        RECT second{grip+cell,0,grip+cell+wide(),height};
+        RECT block{second.left+2,second.top+3,second.right-2,second.bottom-3};
+        if(full)chip(dc,block,colors.activeText,chipRadius);
+        SetTextColor(dc,locked?colors.muted:full?colors.back:colors.muted);
+        DrawTextW(dc,full?L"全形":L"半形",-1,&second,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
         SelectObject(dc,previous);EndPaint(window,&ps);
     }
 public:
@@ -153,10 +158,11 @@ public:
                              CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft JhengHei UI");
             fontDpi=dpi;
         }
-        const RECT r=place(grip+2*cell+MulDiv(4,dpi,96));
+        const RECT r=place(grip+cell+wide()+MulDiv(4,dpi,96));
         SetWindowPos(window,HWND_TOPMOST,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_SHOWWINDOW);
         InvalidateRect(window,nullptr,FALSE);
     }
     void update(){if(window)InvalidateRect(window,nullptr,FALSE);}
+    bool visible() const {return window && IsWindowVisible(window);}
 };
 }

@@ -84,15 +84,15 @@ class ModeButton final:public ITfLangBarItemButton,public ITfSource {
             auto oldFont=font?SelectObject(dc,font):nullptr;
             SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(255,255,255));
             const auto glyph=inputModeGlyph(mode);
-            DrawTextW(dc,glyph.c_str(),int(glyph.size()),&all,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
             if(mode.fullWidth && !mode.englishLocked){
-                // A dot in the lower right corner marks full-width.
-                const int dot=size/4>3?size/4:3;
+                // Full-width: the glyph cut out of a solid rounded block, so it reads differently at a glance.
                 auto oldBrush=SelectObject(dc,GetStockObject(WHITE_BRUSH));
                 auto oldPen=SelectObject(dc,GetStockObject(NULL_PEN));
-                Ellipse(dc,size-dot-1,size-dot-1,size+1,size+1);
+                RoundRect(dc,0,0,size+1,size+1,size/3,size/3);
                 SelectObject(dc,oldPen);SelectObject(dc,oldBrush);
+                SetTextColor(dc,RGB(0,0,0));
             }
+            DrawTextW(dc,glyph.c_str(),int(glyph.size()),&all,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
             GdiFlush();
             if(oldFont)SelectObject(dc,oldFont);
             if(font)DeleteObject(font);

@@ -198,6 +198,17 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
     ULONGLONG shapeSwitchedAt=0;
     StatusBar statusBar;
     bool showsStatusBar() const {return !(activationFlags&(TF_TMAE_SECUREMODE|TF_TMAE_COMLESS|TF_TMAE_CONSOLE)) && input;}
+    // This thread has the keyboard and Windows sends its keys to this input method.
+    bool ownsKeyboard() const {
+        if(!thread || !GetFocus())return false;
+        ComPtr<ITfKeystrokeMgr> keys;CLSID foreground{};
+        return SUCCEEDED(thread.As(&keys)) && keys->GetForeground(&foreground)==S_OK && foreground==serviceId;
+    }
+    // Switching to this keyboard in a window that already has focus, a field getting focus, or a
+    // composition starting all show the bar, not only a window coming to the front.
+    void refreshStatusBar(){
+        if(!statusBar.visible() && showsStatusBar() && ownsKeyboard())statusBar.show(module,this);
+    }
     ModeButton* modeButton=nullptr;
     void addModeButton(){
         ComPtr<ITfLangBarItemMgr> items;
@@ -600,6 +611,7 @@ public:
             // cue to the first eligible foreground callback, not every focus change.
             profileReadyPending=true;
             startFloat();
+            refreshStatusBar();
             noteOften(activations,L"啟用"+mode);
         } else note(L"無法接收按鍵 "+hex(hr));
         return hr;
@@ -623,7 +635,7 @@ public:
     STDMETHODIMP OnActivated(DWORD type,LANGID lang,REFCLSID cls,REFGUID category,REFGUID profile,HKL,DWORD flags) override {
         const bool ours=type==TF_PROFILETYPE_INPUTPROCESSOR && lang==languageId && cls==serviceId && profile==profileId;
         const bool selected=(flags&TF_IPSINK_FLAG_ACTIVE)!=0;
-        if(ours){profileDeactivated=!selected;if(selected)trackPresence();else clearPresence();}
+        if(ours){profileDeactivated=!selected;if(selected){trackPresence();refreshStatusBar();}else{clearPresence();statusBar.hide();}}
         else if(selected && (type==TF_PROFILETYPE_KEYBOARDLAYOUT || category==GUID_TFCAT_TIP_KEYBOARD)){
             // Recheck the actual selection; another apartment's late notification
             // must not replace newer foreground evidence with a bare profile name.
@@ -649,6 +661,7 @@ public:
     }
     STDMETHODIMP OnSetFocus(ITfDocumentMgr* doc,ITfDocumentMgr*) override {
         if(doc && profileReadyPending)startFloat();
+        if(doc)refreshStatusBar();
 #ifndef TINGZI_STANDALONE
         if(doc)trackPresence(doc);else clearPresence();
 #endif
@@ -783,6 +796,7 @@ public:
             if(FAILED(hr) || !composition){noteOften(editFailures,L"無法開始組字 "+hex(hr));hideCompositionUI();return FAILED(hr)?hr:E_FAIL;}
             composingIn=c;
             ++compositionGeneration;
+            refreshStatusBar();
             losingFocus=false;
             ComPtr<ITfSource> source;
             if(SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&source))) &&
