@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "english_lock.h"
+#include "input_mode.h"
 #include <iterator>
 #include <iostream>
 using namespace tingzi;
@@ -13,6 +14,16 @@ int wmain(int argc,wchar_t** argv) {
             tingzi::englishLockListed(L"NewCode.exe",names,std::size(names)) ||
             tingzi::englishLockListed(L"Code.exe",malformed,std::size(malformed)) ||
             tingzi::englishLockListed(L"Code.exe",partial,std::size(partial)))return 1;
+    }
+    {
+        // The taskbar indicator and full-width typing.
+        if(tingzi::fullWidthOf(L'a')!=0xff41 || tingzi::fullWidthOf(L'0')!=0xff10 || tingzi::fullWidthOf(L'~')!=0xff5e ||
+           tingzi::fullWidthOf(L' ')!=0x3000 || tingzi::fullWidthOf(L'\n')!=L'\n')return 3;
+        const tingzi::InputMode wideChinese{true,true,false},narrowEnglish{false,false,false},locked{true,true,true};
+        if(tingzi::inputModeGlyph(wideChinese)!=L"中" || tingzi::inputModeGlyph(narrowEnglish)!=L"英" ||
+           tingzi::inputModeGlyph(locked)!=L"英")return 3;
+        if(tingzi::inputModeName(wideChinese)!=L"中文・全形" || tingzi::inputModeName(narrowEnglish)!=L"英文・半形" ||
+           tingzi::inputModeName(locked).find(L"鎖定")==std::wstring::npos)return 3;
     }
     if(argc!=2)return 2;
     Dictionary d;
