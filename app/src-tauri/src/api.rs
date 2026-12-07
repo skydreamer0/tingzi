@@ -60,7 +60,8 @@ pub fn problem(address: &str, model: &str, has_key: bool) -> Option<String> {
 
 /// Sends WAV bytes and returns the recognised text. `hint` lists words the speaker is likely to say.
 /// Blocks; call it off the UI thread.
-pub fn transcribe(address: &str, model: &str, wav: Vec<u8>, hint: &str) -> Result<String, String> {
+pub fn transcribe(address: &str, model: &str, wav: Vec<u8>, hint: &str, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    crate::recognise::check_active(cancelled)?;
     let key = crate::secret::read();
     if let Some(reason) = problem(address, model, key.is_some()) {
         return Err(reason);
@@ -85,6 +86,7 @@ pub fn transcribe(address: &str, model: &str, wav: Vec<u8>, hint: &str) -> Resul
     if let Some(key) = key {
         request = request.bearer_auth(key);
     }
+    crate::recognise::check_active(cancelled)?; // Preparing the request/key can outlive its recording.
     let response = request.send().map_err(|failure| explain_failure(&failure))?;
     let status = response.status().as_u16();
     if status != 200 {
@@ -118,7 +120,7 @@ fn client(service: &Service) -> Result<Client, String> {
             return Ok(ready.clone());
         }
     }
-    let mut builder = Client::builder().timeout(Duration::from_secs(90)).connect_timeout(Duration::from_secs(15));
+    let mut builder = Client::builder().timeout(crate::recognise::HTTP_REQUEST_TIMEOUT).connect_timeout(crate::recognise::HTTP_CONNECT_TIMEOUT);
     builder = match &proxy {
         Some(address) => builder.proxy(reqwest::Proxy::all(address).map_err(|_| "線上辨識無法使用：請檢查代理設定")?),
         None => builder.no_proxy(),

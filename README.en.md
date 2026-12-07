@@ -6,6 +6,10 @@
 
 # Tingzi｜聽字
 
+The recording overlay defaults to compact mode, with optional live captions in Settings → Voice, with a preview. With captions on, it stays a slim line until the first words appear, then opens. When the microphone starts capturing, the overlay shows the elapsed time and responds to the input level. The timer stays visible with reduced motion enabled. It hides when idle and distinguishes inserted, copied, and preview-only text. After text is inserted, it hides in about one second. The microphone test only shows the local input level; it does not transcribe or upload audio.
+
+
+
 **Speak it, then fix the wrong characters with Zhuyin.**
 
 Traditional Chinese voice and Zhuyin (Bopomofo) input for Windows.
@@ -24,9 +28,9 @@ Traditional Chinese voice and Zhuyin (Bopomofo) input for Windows.
 
 </div>
 
-![Three steps: click the Tingzi icon and speak, the text appears at the cursor, fix homophones with Zhuyin](docs/images/how-it-works.svg)
+![Three steps: press the recording shortcut and speak, the text appears at the cursor, fix homophones with Zhuyin](docs/images/how-it-works.svg)
 
-Put the cursor in Notepad, a browser or any text field, click the Tingzi icon at the edge of the screen and speak. When you finish, the text is inserted at the cursor. Speech recognition often picks the wrong character among Chinese homophones. When it does, switch to Tingzi's built-in Zhuyin input method and retype that character in place. You don't need another tool or a separate input method.
+Put the cursor in Notepad, a browser or any text field, press the recording shortcut and speak. When you finish, the text is inserted at the cursor. Speech recognition often picks the wrong character among Chinese homophones. When it does, switch to Tingzi's built-in Zhuyin input method and retype that character in place. You don't need another tool or a separate input method.
 
 The app itself, its settings and the detailed manuals are in Traditional Chinese. Labels quoted below are given in Chinese with an English gloss.
 
@@ -48,7 +52,7 @@ The app itself, its settings and the detailed manuals are in Traditional Chinese
 
 1. Download `Tingzi-Setup-<version>-x64.exe` from [Releases](https://github.com/skydreamer0/tingzi/releases/latest).
 2. Double-click it and follow the steps; choose Yes when Windows asks whether to allow changes.
-3. When it finishes, the voice window appears at the right of the screen and walks you through choosing a microphone and a recognition method. Press Windows+Space to switch to 聽字・注音與語音輸入法.
+3. On first launch, Tingzi guides you through choosing a microphone and a recognition method. It then waits in the system tray. Press Windows+Space to switch to 聽字・注音與語音輸入法.
 
 While setup runs, it shows when it is unpacking files, copying files and registering the input method, or adding Tingzi to your keyboards. Setup adds Tingzi to your keyboards (adding Chinese (Taiwan) if it is missing) and downloads the Microsoft Edge WebView2 Runtime if it is missing. You don't need .NET. Running a newer installer on a computer that has Tingzi upgrades it; to uninstall, open Windows Settings → Apps → Installed apps and choose Uninstall. Versions up to 0.7.7 came as a ZIP with `InstallTingzi.cmd`. See the [Windows manual](windows/README.md) for other details.
 
@@ -60,7 +64,7 @@ While setup runs, it shows when it is unpacking files, copying files and registe
 ## Quick start
 
 1. Click in the body of a Notepad document so the cursor is where you want the text.
-2. Click the Tingzi icon at the edge of the screen, or press **Ctrl+Alt+R**, and start speaking. Press it again to stop.
+2. Press **Ctrl+Alt+R** to start speaking and press it again to stop. You can also choose 開始／停止錄音 (Start/stop recording) from the system tray.
 3. The text is inserted at the cursor and also copied to the clipboard.
 4. If a homophone came out wrong, press **Windows+Space** and switch to 聽字・注音與語音輸入法 (Tingzi Zhuyin and Voice Input). Delete the wrong character, type its Zhuyin in place, press **↓** to choose a character, then press **Enter**.
 
@@ -73,12 +77,14 @@ If you'd rather hold a key while you talk and send on release, choose 按住說�
 - **First-run setup**: the first time you open Tingzi, the settings window walks you through choosing and testing a microphone, choosing a recognition method, and dictating one sentence in Notepad and fixing one character with Zhuyin. You can skip any step and start again later from the 關於 (About) page.
 - **Automatic updates (Windows)**: Tingzi checks for a new version at most once a day. When it finds one, it downloads and verifies the installer in the background and asks before installing; your settings and data are kept. You can turn this off on the 關於 (About) page and check manually instead.
 
+[Candidate #102](https://github.com/skydreamer0/tingzi/issues/102) adds voice word groups, named refinement presets, and opt-in Windows controls for right Alt recording, voice output script switching, and per-app English lock in Tingzi Zhuyin. Native acceptance is pending.
+
 ### Voice input
 
 ![The voice bar, the edit card shown after a field change, and its six states](docs/images/voice-bar.svg)
 
-- **An always-available bar**: normally just an icon at the screen edge, which you can drag to the left or right side. It expands while recording, recognizing and refining, and shows whether the current sentence is being recognized online or locally. The editor and bar fold back toward the edge where the icon sits.
-- **No pasting into the wrong field**: if you move to another field while recording, the text isn't pasted there. It stays in an editable card and is already on the clipboard.
+- **The recording overlay** defaults to appearing during dictation and briefly when switching to Tingzi on Windows. In Speech settings, choose to suppress automatic overlays or keep an idle icon instead. You can still open the overlay explicitly from the tray.
+- **No pasting into the wrong field**: Tingzi checks that the original field still has focus before pasting. If you switch fields or the app cannot identify the field, you can retrieve the text from the overlay. If a write cannot be confirmed, Tingzi keeps the result in preview so you can check the field before pasting.
 - **Spoken-language cleanup**: removes leading fillers such as 嗯 and 呃 and stuttered repeats, and adds Chinese punctuation, without rewriting the sentence.
 - **Custom words and replacement rules**: names and terms you add are spelled correctly first. For words that are always misheard, or English capitalization, add rules of the form "what was heard → what to write".
 - **Learns from your fixes**: correct a dictated word once with Zhuyin, and later dictations with the same sound will use that word.
@@ -92,7 +98,8 @@ If you'd rather hold a key while you talk and send on release, choose 按住說�
 - **Built-in Zhuyin engine**: no other input method is needed. Supports the Standard (Dachen) and Eten layouts.
 - **Whole-phrase conversion**: characters are chosen by how common each word is and which words usually follow each other, so 程式編輯 (program editing) doesn't become 城市編輯 (city editing).
 - **Fix one character mid-phrase**: while composing, move with ← → to the character you want to change. Tab forces a word break; while choosing, Tab shows near-sounding characters and suggestions for neighboring keys on the Daqian or ETen layout.
-- **Punctuation, symbols and templates**: Full-width symbol keys add symbols to the composition. Press Enter to commit them. On the Standard (Dachen) layout, press `=` for ＝ or Shift+`=` for ＋. Press Down after a symbol to see similar symbols. When the list is closed, press Space to replace the symbol with the second entry. Press Up after a symbol or press backtick (`` ` ``) to open the symbol table. Use Tab or Shift+Tab to move through its 25 categories, including punctuation, currency, and emoji. Save frequently used addresses or replies as templates.
+- **Punctuation, symbols and templates**: Full-width symbol keys add symbols to the composition. Press Enter to commit them. On the Standard (Dachen) layout, press `=` for ＝ or Shift+`=` for ＋. Press Down after a symbol to see similar symbols. When the list is closed, press Space to replace the symbol with the second entry. Press Up after a symbol or press backtick (`` ` ``) to open the symbol table. Use Tab or Shift+Tab to move through its 25 categories, including punctuation, currency, and emoji. With local learning enabled, the 常用 (Common) category lists your recent symbol-table picks first. Save frequently used addresses or replies as templates.
+- **Full-width and half-width**: Press Shift+Space to switch. All programs share the choice, and it is kept after a restart. While you type, a small status bar that you can drag floats at the lower right of the screen. Click its 中／英 and 全形／半形 buttons to switch. Full-width is shown as a solid, reversed button. The input indicator on the taskbar also shows 中 or 英, drawn as a solid block when full-width is on.
 - **First-key recall**: type only the first Zhuyin symbol of each character and press Space to bring back a sentence you've typed before (requires local learning).
 
 The full key table and settings reference are in the [Windows manual](windows/README.md) (Chinese).
@@ -105,16 +112,19 @@ The full key table and settings reference are in the [Windows manual](windows/RE
 
 ## Recognition and privacy
 
-Choose a recognition method on the 語音 (Voice) settings page. Select an engine icon; the current label shows the saved choice. Claude is not available. Where your audio goes depends on the method:
+Choose a recognition method on the 語音 (Voice) settings page. The active label shows the selected method. Where your audio goes depends on the method:
 
 | Method | Where the audio goes | What you need |
 | --- | --- | --- |
 | Local Whisper | Stays on your computer | Download a model and whisper.cpp from the settings page with one click; the source, size and license are listed before downloading, and models you no longer need can be deleted; you do not need to install the Visual C++ runtime separately. With an NVIDIA GPU you can also download an acceleration package |
 | Your own online service | The OpenAI-compatible transcription service you enter (for example OpenAI or Groq), along with your custom words | Your own API key, billed by that service. If the URL is `localhost`, the audio stays on your computer |
+| Claude (unavailable in this candidate) | Tingzi does not read Claude sign-in or send it audio | Use remains disabled pending applicable service authorization |
 | Codex online recognition (unofficial) | ChatGPT | A working Codex sign-in on this computer |
 
 > [!WARNING]
 > Codex online recognition uses [codex-asr](https://crates.io/crates/codex-asr), an unofficial third-party component that reuses the ChatGPT sign-in of Codex on this computer to transcribe your audio. It is not provided or supported by OpenAI and may stop working at any time if OpenAI changes the service. If you need it to work reliably, use local Whisper or your own online service instead.
+>
+> The Claude streaming implementation is retained but its service connection is disabled in this candidate. Previously saved preferences do not open a connection.
 
 With AI refinement on, Tingzi sends the recognized **text** (not the audio), with your custom words and any notes you wrote. With it off, nothing is sent. API keys are stored in Windows Credential Manager, not in the settings file. History, learned words and local learning data stay on your computer and can be cleared on the 隱私 (Privacy) page.
 

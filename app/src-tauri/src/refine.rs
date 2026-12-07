@@ -89,6 +89,46 @@ fn mostly_chinese(text: &str) -> bool {
     chinese * 2 > letters.len()
 }
 
+/// A named version of the existing global supplemental note and output
+/// language. It does not alter the provider, model, credentials or consent.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub(crate) struct PromptPreset {
+    pub id: String,
+    pub name: String,
+    pub note: String,
+    pub language: String,
+}
+
+pub(crate) fn validate_presets(presets: &[PromptPreset]) -> Result<(), String> {
+    if presets.len() > 16 {
+        return Err("最多保留 16 組潤稿模式。".into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    for preset in presets {
+        if !crate::words::valid_profile_id(&preset.id) || !ids.insert(&preset.id)
+            || preset.name.trim().is_empty() || preset.name.trim() != preset.name
+            || preset.name.chars().count() > 64 || preset.name.chars().any(char::is_control)
+            || !names.insert(preset.name.to_lowercase())
+            || preset.note.chars().count() > crate::settings::LONGEST_REFINE_NOTE
+            || preset.note.chars().any(|ch| ch.is_control() && !matches!(ch, '\t' | '\r' | '\n'))
+            || !crate::settings::REFINE_LANGUAGES.contains(&preset.language.as_str())
+        {
+            return Err("模式名稱需唯一，最多 64 字；補充說明最多 500 字，請選有效的輸出語言。".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_preset(prefs: &mut Settings, presets: &[PromptPreset], id: Option<&str>) {
+    if validate_presets(presets).is_err() { return; }
+    if let Some(preset) = id.and_then(|id| presets.iter().find(|preset| preset.id == id)) {
+        prefs.refine_note.clone_from(&preset.note);
+        prefs.refine_language.clone_from(&preset.language);
+    }
+}
+
 /// What one request asks of the service besides the text: the user's note, the note of the program's rule,
 /// and the language the text comes out in.
 #[derive(Debug, Clone, PartialEq)]
@@ -492,10 +532,21 @@ fn guarded(original: &str, language: Language) -> bool {
 /// Refines `text` with the service at `address`, the stored key, the user's own words and what `ask` adds.
 /// Blocks; call it off the UI thread, and not on an async runtime.
 pub fn refine(text: &str, address: &str, model: &str, ask: &Ask) -> Result<String, Failure> {
+    refine_with_hint(text, address, model, ask, None)
+}
+
+pub(crate) fn refine_with_hint(
+    text: &str, address: &str, model: &str, ask: &Ask, captured_hint: Option<&str>,
+) -> Result<String, Failure> {
     let service = Service::parse(address).map_err(|_| Failure::Unreachable)?;
     let key = crate::secret::refine_read();
     let short = crate::settings::short_note;
-    let system = prompt_for(&crate::recognise::hint(), &short(&ask.note), &short(&ask.app_note), ask.language);
+    let default_hint;
+    let hint = match captured_hint {
+        Some(hint) => hint,
+        None => { default_hint = crate::recognise::hint(); &default_hint }
+    };
+    let system = prompt_for(hint, &short(&ask.note), &short(&ask.app_note), ask.language);
     self::ask(&service, model, key.as_deref(), &system, text, ask.language)
 }
 
@@ -520,11 +571,17 @@ fn rewritten(selected: &str, answer: &str) -> Option<String> {
 
 /// Rewrites `selected` as `command` asks, with the service at `address`, the stored key and the user's own words.
 /// Blocks; call it off the UI thread, and not on an async runtime.
-pub fn rewrite(selected: &str, command: &str, address: &str, model: &str) -> Result<String, Failure> {
+pub(crate) fn rewrite_with_hint(
+    selected: &str, command: &str, address: &str, model: &str, captured_hint: Option<&str>,
+) -> Result<String, Failure> {
     let service = Service::parse(address).map_err(|_| Failure::Unreachable)?;
     let key = crate::secret::refine_read();
     let mut system = REWRITE.to_string();
-    let hint = crate::recognise::hint();
+    let default_hint;
+    let hint = match captured_hint {
+        Some(hint) => hint,
+        None => { default_hint = crate::recognise::hint(); &default_hint }
+    };
     if !hint.trim().is_empty() {
         system.push_str(&format!("\n\n詞表：下列詞語請照這個寫法：{}", hint.trim()));
     }
@@ -538,6 +595,28 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::mpsc;
+
+    #[test]
+    fn named_refinement_only_changes_notes_and_language_for_a_known_preset() {
+        let legacy = Settings { refine_note: "原本的要求".into(), ..Settings::default() };
+        let work = PromptPreset { id: "work".into(), name: "商務".into(), note: "保持禮貌".into(), language: "en".into() };
+        let mut prefs = legacy.clone();
+        apply_preset(&mut prefs, &[work.clone()], Some("missing"));
+        assert_eq!(Ask::of(&prefs), Ask::of(&legacy));
+        apply_preset(&mut prefs, &[work], Some("work"));
+        assert_eq!(Ask::of(&prefs).note, "保持禮貌");
+        assert_eq!(Ask::of(&prefs).language, Language::English);
+        assert_eq!((prefs.refine, &prefs.refine_url, &prefs.refine_model), (legacy.refine, &legacy.refine_url, &legacy.refine_model));
+    }
+
+    #[test]
+    fn invalid_named_refinement_is_rejected() {
+        let preset = PromptPreset { id: "work-0".into(), name: "商務".into(), note: "正式\n清楚".into(), language: "".into() };
+        assert!(validate_presets(&[preset.clone()]).is_ok());
+        assert!(validate_presets(&[preset.clone(), PromptPreset { id: "work-1".into(), ..preset.clone() }]).is_err());
+        assert!(validate_presets(&[PromptPreset { note: "字".repeat(501), ..preset.clone() }]).is_err());
+        assert!(validate_presets(&[PromptPreset { language: "zh-CN".into(), ..preset }]).is_err());
+    }
 
     #[test]
     fn a_rewrite_sends_the_command_and_the_text_apart() {

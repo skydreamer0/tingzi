@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="400" viewBox="0 0 960 400" role="img" aria-labelledby="t d" font-family="'Segoe UI','Microsoft JhengHei','PingFang TC','Noto Sans TC',sans-serif">
   <title id="t">語音浮條的組成與狀態</title>
-  <desc id="d">浮條由橫耳鍵圖示和從它長出來的膠囊組成，膠囊顯示狀態或辨識出的文字，滑鼠移上去時出現簡繁互轉、設定與收合鍵；換了欄位時膠囊旁會出現編輯卡。下方列出平常、錄音、辨識、潤稿（開啟 AI 潤稿時）、完成、換了欄位或辨識失敗六種狀態。</desc>
+  <desc id="d">浮條由橫耳鍵圖示和從它長出來的膠囊組成，膠囊顯示狀態或辨識出的文字，滑鼠移上去時出現簡繁互轉、設定與收合鍵；換了欄位時膠囊旁會出現編輯卡。下方列出手動叫出浮窗、錄音、辨識、潤稿（開啟 AI 潤稿時）、完成、換了欄位或辨識失敗六種狀態。</desc>
   <defs>
     <!-- The face of the keycap mark; each use draws its own base underneath so the base can show the state. -->
     <g id="face">
@@ -60,8 +60,8 @@
       <g>
         <rect width="140" height="112" rx="12" fill="#FFFFFF" stroke="#BEC4E4"/>
         <g transform="translate(98,9) scale(0.5)"><rect x="2" y="6" width="60" height="53" rx="13" fill="#303897"/><use href="#face"/></g>
-        <text x="14" y="64" font-weight="700" font-size="14">平常</text>
-        <text x="14" y="84">只剩邊緣橫耳鍵，</text><text x="14" y="102">隨時可以開始。</text>
+        <text x="14" y="64" font-weight="700" font-size="14">手動叫出浮窗</text>
+        <text x="14" y="84">從系統匣選單</text><text x="14" y="102">顯示／找回浮窗。</text>
       </g>
       <g transform="translate(151.2,0)">
         <rect width="140" height="112" rx="12" fill="#FFFFFF" stroke="#BEC4E4"/>
@@ -94,7 +94,7 @@
         <text x="92" y="30" font-size="10.500" text-anchor="end">明天早上九點開會</text>
         <g transform="translate(98,9) scale(0.5)"><rect x="2" y="6" width="60" height="53" rx="13" fill="#303897"/><use href="#face"/></g>
         <text x="14" y="64" font-weight="700" font-size="14">完成</text>
-        <text x="14" y="84">文字已插入並複製</text><text x="14" y="102">幾秒後縮回鍵帽。</text>
+        <text x="14" y="84">文字已插入並複製</text><text x="14" y="102">約一秒後隱藏。</text>
       </g>
       <g transform="translate(756.0,0)">
         <rect width="140" height="112" rx="12" fill="#FFFFFF" stroke="#BEC4E4"/>

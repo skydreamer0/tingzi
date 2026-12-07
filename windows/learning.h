@@ -58,15 +58,24 @@ inline Text localLearningDir(){
 inline constexpr int wordConfirmations=2;
 class Learning {
     sqlite3* db=nullptr;
-    static void bind(sqlite3_stmt* s,int i,const Text& t){
-        sqlite3_bind_text16(s,i,t.data(),(int)(t.size()*sizeof(wchar_t)),SQLITE_TRANSIENT);
+    std::filesystem::path dbPath;
+    static bool bind(sqlite3_stmt* s,int i,const Text& t){
+        return sqlite3_bind_text16(s,i,t.data(),(int)(t.size()*sizeof(wchar_t)),SQLITE_TRANSIENT)==SQLITE_OK;
     }
     bool exec(const char* sql) const {return db && sqlite3_exec(db,sql,nullptr,nullptr,nullptr)==SQLITE_OK;}
+    // Use a BLOB context so old text-only corrections never match the same key.
+    // Old versions already clear the whole picked table when the user clears learning.
+    static bool bindSymbolContext(sqlite3_stmt* s){
+        static constexpr char context[]="tingzi/symbols";
+        return sqlite3_bind_blob(s,1,context,sizeof(context)-1,SQLITE_STATIC)==SQLITE_OK;
+    }
+    static constexpr int recentSymbolLimit=27;
 public:
     explicit Learning(const Text& dir=localLearningDir(),bool create=false){
         if(dir.empty())return;
         std::error_code error;
-        auto path=std::filesystem::path(dir)/L"preferences.sqlite3";
+        dbPath=std::filesystem::path(dir)/L"preferences.sqlite3";
+        const auto& path=dbPath;
         if(!create && !std::filesystem::is_regular_file(path,error))return;
         if(create)std::filesystem::create_directories(dir,error);
         if(error || sqlite3_open16(path.c_str(),&db)!=SQLITE_OK)return;
@@ -197,6 +206,37 @@ public:
         exec("DELETE FROM sentences WHERE seq<=(SELECT MAX(seq) FROM sentences)-100");
         return ok;
     }
+    bool saveSymbol(const Text& mark){
+        if(mark.empty() || !exec("BEGIN IMMEDIATE"))return false;
+        sqlite3_stmt* s=nullptr;
+        bool ok=enabled() && sqlite3_prepare_v2(db,
+            "INSERT OR REPLACE INTO picked(context,reading,at) "
+            "SELECT ?1,?2,COALESCE(MAX(at),0)+1 FROM picked WHERE context=?1",-1,&s,nullptr)==SQLITE_OK;
+        if(ok)ok=bindSymbolContext(s) && bind(s,2,mark) && sqlite3_step(s)==SQLITE_DONE;
+        sqlite3_finalize(s);
+        s=nullptr;
+        if(ok)ok=sqlite3_prepare_v2(db,
+            "DELETE FROM picked WHERE context=?1 AND reading IN ("
+            "SELECT reading FROM picked WHERE context=?1 ORDER BY at DESC,reading LIMIT -1 OFFSET ?2)",-1,&s,nullptr)==SQLITE_OK;
+        if(ok)ok=bindSymbolContext(s) && sqlite3_bind_int(s,2,recentSymbolLimit)==SQLITE_OK && sqlite3_step(s)==SQLITE_DONE;
+        sqlite3_finalize(s);
+        if(ok && exec("COMMIT"))return true;
+        exec("ROLLBACK");return false;
+    }
+    std::vector<Text> recentSymbols() const {
+        std::vector<Text> marks;
+        sqlite3_stmt* s=nullptr;
+        // Do not read or migrate the draft recent_symbols table: it may contain data left by an older Clear.
+        if(db && sqlite3_prepare_v2(db,
+            "SELECT reading FROM picked WHERE context=?1 AND (SELECT enabled FROM settings)=1 "
+            "ORDER BY at DESC,reading LIMIT ?2",-1,&s,nullptr)==SQLITE_OK &&
+            bindSymbolContext(s) && sqlite3_bind_int(s,2,recentSymbolLimit)==SQLITE_OK){
+            while(sqlite3_step(s)==SQLITE_ROW){
+                if(const auto* mark=static_cast<const wchar_t*>(sqlite3_column_text16(s,0)))marks.emplace_back(mark);
+            }
+        }
+        sqlite3_finalize(s);return marks;
+    }
     // Most recent first; empty while learning is off.
     std::vector<Sentence> sentences() const {
         std::vector<Sentence> list;
@@ -242,7 +282,35 @@ public:
         }
         sqlite3_finalize(s);return list;
     }
-    bool clear(){bool ok=exec("DELETE FROM choices");exec("DELETE FROM picked");exec("DELETE FROM words");exec("DELETE FROM sentences");exec("DELETE FROM fixes");exec("DELETE FROM dictations");return ok;}
+    bool clear(){
+        // No existing profile is already clear; inaccessible or non-file paths are not.
+        if(!db && !dbPath.empty()){
+            std::error_code ec;
+            auto st=std::filesystem::symlink_status(dbPath,ec);
+            if(st.type()==std::filesystem::file_type::not_found &&
+               (!ec || ec==std::errc::no_such_file_or_directory))return true;
+        }
+        if(!exec("BEGIN IMMEDIATE"))return false;
+        bool ok=true;
+        // Older databases may not have all lazily-created tables, including the draft symbol table.
+        // Only an explicit Clear may erase the draft records.
+        for(const char* table:{"choices","picked","words","sentences","recent_symbols","fixes","dictations"}){
+            sqlite3_stmt* query=nullptr;
+            int rc=sqlite3_prepare_v2(db,"SELECT type FROM main.sqlite_master WHERE name=?1 COLLATE NOCASE AND type IN ('table','view')",-1,&query,nullptr);
+            if(rc==SQLITE_OK)rc=sqlite3_bind_text(query,1,table,-1,SQLITE_STATIC);
+            if(rc==SQLITE_OK)rc=sqlite3_step(query);
+            const bool isTable=rc==SQLITE_ROW && sqlite3_column_text(query,0) &&
+                std::string(reinterpret_cast<const char*>(sqlite3_column_text(query,0)))=="table";
+            sqlite3_finalize(query);
+            const auto name=std::string(table);
+            if(rc==SQLITE_DONE && name!="choices" && name!="picked")continue;
+            if(!isTable || !exec(("DELETE FROM main."+name).c_str())){
+                ok=false;break;
+            }
+        }
+        if(ok && exec("COMMIT"))return true;
+        exec("ROLLBACK");return false;
+    }
     // Reads the file exportTo writes; rows already present are replaced.
     bool importFrom(const std::filesystem::path& path){
         std::ifstream in(path,std::ios::binary);

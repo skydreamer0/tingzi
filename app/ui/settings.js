@@ -78,8 +78,22 @@ function fill() {
   }
   microphone.value = prefs.MicrophoneName || '';
   byId('noise-suppression').checked = Boolean(prefs.NoiseSuppression);
+  byId('right-alt-tap').checked = Boolean(prefs.RightAltTap);
+  byId('next-voice-script').checked = Boolean(prefs.NextVoiceScript);
+  presetEditor.show(prefs.RefinePresets ?? [], prefs.RefinePreset);
   byId('engine').value = prefs.Engine || (prefs.Online ? 'codex' : 'local');
   byId('streaming-asr').checked = Boolean(prefs.StreamingAsr);
+  byId('claude-language').value = prefs.ClaudeDictation?.language ?? '';
+  byId('claude-terms').value = (prefs.ClaudeDictation?.keyterms ?? []).join('\n');
+  byId('claude-sound').checked = prefs.ClaudeDictation?.sound ?? true;
+  byId('claude-trigger').value = prefs.ClaudeDictation?.trigger_key ?? '';
+  byId('claude-mode').value = prefs.ClaudeDictation?.trigger_mode ?? 'hold';
+  byId('claude-delay').value = prefs.ClaudeDictation?.hold_delay_ms ?? 200;
+  byId('claude-login').checked = Boolean(prefs.ClaudeDictation?.use_claude_login);
+  for (const option of byId('claude-trigger').options) {
+    if (option.dataset.win) option.textContent = onMac() ? option.dataset.mac : option.dataset.win;
+  }
+  showClaudeDelay();
   showLocal();
   byId('api-url').value = prefs.ApiUrl;
   byId('api-model').value = prefs.ApiModel;
@@ -98,9 +112,14 @@ function fill() {
   showRefineKey();
   byId('hold').value = prefs.HoldToTalk ? '1' : '0';
   byId('keep-history').checked = prefs.KeepHistory;
+  byId('keep-claude-history').checked = Boolean(prefs.KeepClaudeHistory);
   byId('check-updates').checked = prefs.CheckUpdates !== false;
   byId('learn-fixes').checked = prefs.LearnFixes;
   byId('use-phrases').disabled = !panel.has_word_list;
+  byId('float-visibility').value = onMac() && prefs.FloatVisibility === 'follow' ? 'brief' : prefs.FloatVisibility ?? 'brief';
+  byId('float-mode').value = prefs.FloatCaptions ? '1' : '0';
+  byId('result-notice').checked = prefs.ResultNotice !== false;
+  showFloatPreview();
   byId('delivery').value = String(prefs.DeliveryMode ?? (prefs.AutoInsert ? 0 : 2));
   const hotkey = prefs.Hotkey ?? { Modifiers: prefs.Modifiers, Key: prefs.RecordKey };
   byId('hotkey').value = hotkey.Modifiers + ',' + hotkey.Key;
@@ -116,8 +135,10 @@ function fill() {
   byId('accent').value = prefs.SystemAccent ? '1' : '0';
   byId('startup').checked = panel.startup;
   byId('version').textContent = '版本 ' + panel.version;
+  byId('build-sha').textContent = '來源版本：' + (panel.source_sha || '未提供');
+  byId('running-file').textContent = '執行檔：' + (panel.executable || '無法讀取');
 
-  for (const id of ['manage-words', 'manage-templates']) byId(id).disabled = !panel.has_word_list;
+  for (const id of ['manage-words', 'manage-voice-words', 'manage-templates']) byId(id).disabled = !panel.has_word_list;
   if (!panel.has_word_list) byId('words-note').textContent = '找不到注音詞庫，請重新安裝完整套件。';
   byId('open-keyboard').disabled = !panel.has_keyboard;
   if (!panel.has_keyboard) byId('keyboard-note').textContent = '找不到注音切換工具，請重新安裝完整套件。';
@@ -157,15 +178,24 @@ function collect(engineFromPage) {
       RefineUrl: byId('refine-url').value.trim(),
       RefineModel: byId('refine-model').value.trim(),
       RefineNote: byId('refine-note').value.trim(),
+      RefinePresets: panel.prefs.RefinePresets ?? [],
+      RefinePreset: panel.prefs.RefinePreset ?? null,
+      RightAltTap: byId('right-alt-tap').checked,
+      NextVoiceScript: byId('next-voice-script').checked,
       RefineLanguage: byId('refine-language').value,
       RewriteSelection: byId('rewrite-selection').checked,
       HoldToTalk: byId('hold').value === '1',
       KeepHistory: byId('keep-history').checked,
+      KeepClaudeHistory: byId('keep-claude-history').checked,
       CheckUpdates: byId('check-updates').checked,
       LearnFixes: byId('learn-fixes').checked,
       Appearance: number('appearance'),
       SystemAccent: byId('accent').value === '1',
       DeliveryMode: number('delivery'),
+      FloatVisibility: onMac() && panel.prefs.FloatVisibility === 'follow' && byId('float-visibility').value === 'brief'
+        ? 'follow' : byId('float-visibility').value,
+      FloatCaptions: number('float-mode') === 1,
+      ResultNotice: byId('result-notice').checked,
     },
     zhuyin: { layout: number('key-layout'), staged: byId('segment').value === '1', candidate_size: number('candidate-size'), line_size: number('line-size') },
     startup: byId('startup').checked,
@@ -174,44 +204,146 @@ function collect(engineFromPage) {
 
 // Recognition engine
 const engineNotes = {
-  local: () => local.ready ? '在這台電腦辨識，錄音不會離開電腦。' : '這台電腦還沒有模型，請在下面下載一個；下載後錄音不會離開電腦。',
+  claude: () => claudeProblem() ? '' : '錄音會透過這台電腦上 Claude Code 的登入送到 Claude 辨識；這是非官方整合。',
+  local: () => local.ready ? '在這台電腦辨識，錄音不會離開電腦。'
+    : local.files.length ? '已有模型，但本機辨識尚未就緒。請確認下方所選模型，或改選其他辨識方式。'
+      : '在下方下載模型即可在本機辨識，錄音不會離開電腦。',
   api: () => '錄音會傳到你填的服務，費用依該服務計算；網址是 localhost 時錄音留在這台電腦。',
   codex: () => '錄音會經第三方的 codex-asr 傳到 ChatGPT，需要這台電腦上有效的 Codex 登入。',
 };
 const engineButtons = [...document.querySelectorAll('.engine-grid [data-engine]')];
 let voiceBusy = null;
+let choosingEngine = false;
+// A missing product gate never means Claude can be chosen. Only a registered
+// product provider may report null as readiness.
+const claudeAvailable = () => panel?.claude_product_available === true;
+const claudeProblem = () => !claudeAvailable()
+  ? panel?.claude_problem || '此版本未開放 Claude 語音辨識。請選其他辨識方式。'
+  : panel.claude_problem === null
+    ? null
+    : panel.claude_problem || '讀不到 Claude 辨識的狀態，請關閉設定頁再重新開啟。';
 function renderEngineChoice() {
   if (!panel) return;
   const active = savedEngine();
   const busy = voiceBusy ?? panel.engine_busy;
+  const problem = claudeProblem();
   for (const button of engineButtons) {
-    if (button.dataset.engine === 'claude') continue;
-    button.setAttribute('aria-pressed', String(button.dataset.engine === active));
-    button.disabled = Boolean(busy);
+    const unavailable = button.dataset.engine === 'claude' && !claudeAvailable();
+    button.setAttribute('aria-pressed', String(button.dataset.engine === active && !unavailable));
+    button.disabled = Boolean(busy || choosingEngine || unavailable);
   }
-  byId('engine-current').textContent = '使用中：' + engineNames[active] + (busy ? '（錄音或辨識中，暫停切換）' : '');
+  const optedIn = Boolean(panel.prefs.ClaudeDictation?.use_claude_login);
+  const blocker = claudeAvailable() && !optedIn ? 'Claude 辨識需授權後才會傳送錄音。' : problem;
+  byId('claude-badge').textContent = !claudeAvailable() ? '未開放' : !optedIn ? '授權並啟用' : problem ? '尚未就緒' : '可選用';
+  byId('claude-reason').textContent = blocker ? 'Claude：' + blocker : '';
+  // A disabled button cannot be focused for its tooltip. Keep the reason and
+  // next step readable without opening a second engine's preferences.
+  byId('claude-reason').hidden = !blocker;
+  engineButtons.find(button => button.dataset.engine === 'claude').title = blocker || '';
+  byId('claude-history-row').hidden = savedEngine() !== 'claude' && !panel.prefs.KeepClaudeHistory;
+  byId('claude-revoke-row').hidden = !panel.prefs.ClaudeDictation?.use_claude_login;
+  byId('engine-current').textContent = active === 'claude' && problem
+    ? '已儲存：Claude（尚未可用，請手動選擇其他辨識方式）'
+    : active === 'local' && local?.ready === false ? '已儲存：本機 Whisper（尚未就緒）'
+      : '使用中：' + engineNames[active] + (busy ? '（錄音或辨識中，暫停切換）' : '');
+  byId('voice-current').textContent = byId('engine-current').textContent;
+  showShortcutNote();
+}
+// Describe the saved common shortcut, not an unsaved key capture or Claude's optional key.
+function commonGesture() {
+  const prefs = panel.prefs;
+  const { Modifiers, Key } = prefs.Hotkey ?? { Modifiers: prefs.Modifiers, Key: prefs.RecordKey };
+  if (!Key) return '錄音快捷鍵已停用。';
+  if (!panel.shortcut_bound) return '錄音快捷鍵未能註冊，請按「變更」換一組。';
+  const keys = hotkeyLabel(Modifiers, Key);
+  return prefs.HoldToTalk
+    ? `按住 ${keys} 說話，放開送出；快按一下則持續錄音，再按一次停止。`
+    : `按 ${keys} 開始，再按一次停止。`;
+}
+function showShortcutNote() {
+  const claude = panel.prefs.ClaudeDictation;
+  const trigger = claude?.trigger_key;
+  const label = trigger && [...byId('claude-trigger').options].find(option => option.value === trigger)?.textContent;
+  const extra = claudeAvailable() && !claudeProblem() && savedEngine() === 'claude' && label
+    ? `文字欄位另可用 ${label}（${claude.trigger_mode === 'toggle' ? '按一下開始／停止' : '按住說話'}）。` : '';
+  byId('hotkey-note').textContent = commonGesture() + extra;
+}
+byId('voice-engine-link').addEventListener('click', () => {
+  byId('engine-card').scrollIntoView({ block: 'start' });
+  const selected = engineButtons.find(button => button.getAttribute('aria-pressed') === 'true' && !button.disabled);
+  (selected || byId('engine-label')).focus({ preventScroll: true });
+});
+function showFloatPreview() {
+  byId('float-preview-caption').hidden = byId('float-mode').value !== '1';
 }
 listen('voice', ({ payload: { state } }) => {
   voiceBusy = state === 'working' || state === 'recording';
   renderEngineChoice();
 });
+const claudeConsent = byId('claude-consent');
+function confirmClaude() {
+  return new Promise(resolve => {
+    claudeConsent.returnValue = '';
+    claudeConsent.addEventListener('close', () => resolve(claudeConsent.returnValue === 'enable'), { once: true });
+    claudeConsent.showModal();
+  });
+}
+async function prepareClaudeChoice() {
+  if (!claudeAvailable()) return false;
+  const login = byId('claude-login');
+  const language = byId('claude-language');
+  if (!panel.prefs.ClaudeDictation?.use_claude_login) {
+    if (!await confirmClaude()) return false;
+    login.checked = true;
+    if (!language.value) language.value = 'zh-TW';
+    login.dispatchEvent(new Event('change', { bubbles: true }));
+    await storing;
+  } else if (!language.value) {
+    language.value = 'zh-TW';
+    language.dispatchEvent(new Event('change', { bubbles: true }));
+    await storing;
+  }
+  if (!panel.prefs.ClaudeDictation?.use_claude_login) {
+    login.checked = false;
+    language.value = panel.prefs.ClaudeDictation?.language || '';
+    say(byId('claude-pref-status').textContent || '未能儲存 Claude 設定。');
+    return false;
+  }
+  const problem = claudeProblem();
+  if (problem) say(problem);
+  return !problem;
+}
 for (const button of engineButtons) {
-  button.addEventListener('click', () => {
+  button.addEventListener('click', async () => {
     if (!panel || button.disabled || !Object.hasOwn(engineNotes, button.dataset.engine)) return;
-    byId('engine').value = button.dataset.engine;
-    showEngine();
-    store(byId('engine'));
+    choosingEngine = true;
+    renderEngineChoice();
+    try {
+      if (button.dataset.engine === 'claude' && !await prepareClaudeChoice()) return;
+      byId('engine').value = button.dataset.engine;
+      await store(byId('engine'));
+    } finally {
+      choosingEngine = false;
+      showEngine();
+      if (document.activeElement === document.body && !button.disabled) button.focus();
+    }
   });
 }
 function showEngine() {
   renderEngineChoice();
   const engine = byId('engine').value;
-  byId('engine-note').textContent = engineNotes[engine]();
+  byId('engine-note').textContent = [engineWaiting, engineNotes[engine]()].filter(Boolean).join(' ');
+  // Draft choices can expose setup for Local/API; cloud panels require the saved engine.
+  const active = panel ? savedEngine() : null;
+  byId('claude-preferences-row').hidden = engine !== 'claude' || active !== 'claude' || !claudeAvailable();
+  const showCodex = engine === 'codex' && active === 'codex';
+  byId('codex-streaming-row').hidden = !showCodex;
   const streaming = byId('streaming-asr');
-  streaming.disabled = engine !== 'codex';
+  streaming.disabled = !showCodex;
   byId('streaming-asr-note').textContent = streaming.disabled
     ? '實驗功能。使用 Codex 線上辨識時可開啟。'
     : '實驗功能。每次停頓後，剛說完的句子會直接打進錄音開始時游標所在的欄位。開著 AI 潤稿，或「辨識完成後」不是「自動插入並複製文字」時，句子先顯示在浮窗，停錄後才處理全文。錄音片段會經 Codex 傳到 ChatGPT 辨識。';
+  byId('fetch-row').hidden = engine !== 'local' || !local.busy;
   byId('local-model-row').hidden = engine !== 'local';
   byId('gpu-row').hidden = engine !== 'local' || !(local.gpu_ready || local.gpu_offer);
   byId('update-row').hidden = engine !== 'local' || !local.updates.length;
@@ -227,6 +359,12 @@ function showKey() {
   byId('api-key-clear').disabled = !panel.api_key_set;
 }
 byId('engine').addEventListener('change', showEngine);
+// The first-run dialog borrows this same card outside .pages. Own its changes
+// here, once, on either surface. Claude preferences have their own scoped write.
+byId('engine-card').addEventListener('change', event => {
+  event.stopPropagation();
+  store(event.target);
+});
 
 // AI refinement's own key, kept apart from the recognition service's key; like that one, it is never shown back.
 function showRefineKey() {
@@ -261,7 +399,7 @@ function showLocal() {
   // One newer program at a time; the next one shows once this one is done.
   const update = local.updates[0];
   if (update) {
-    byId('update-note').textContent = `「${update.title}」目前是 ${update.from}，可以更新到 ${update.to}。已下載的模型照常使用，不用重新下載。`;
+    byId('local-update-note').textContent = `「${update.title}」目前是 ${update.from}，可以更新到 ${update.to}。已下載的模型照常使用，不用重新下載。`;
     byId('update-get').textContent = `更新（${update.size}）`;
     byId('update-get').disabled = Boolean(local.busy);
   }
@@ -290,7 +428,6 @@ function showLocal() {
     row.append(what, get);
     byId('api-url-row').before(row);
   }
-  byId('fetch-row').hidden = !local.busy;
 }
 async function readLocal() {
   local = await invoke('local_state');
@@ -332,7 +469,7 @@ const fetchSteps = { verify: '核對檔案…', unpack: '解開檔案…', trial
 listen('local-fetch', async ({ payload }) => {
   const { id, stage, title, done, total, note } = payload;
   if (stage === 'download' || fetchSteps[stage]) {
-    byId('fetch-row').hidden = false;
+    byId('fetch-row').hidden = byId('engine').value !== 'local';
     byId('fetch-title').textContent = title;
     byId('fetch-level').style.width = (total ? Math.round(done / total * 100) : 0) + '%';
     if (!byId('fetch-cancel').disabled) byId('fetch-note').textContent = fetchSteps[stage] || `下載中 ${megabytes(done)} / ${megabytes(total)} MB`;
@@ -364,7 +501,7 @@ byId('api-key-clear').addEventListener('click', async () => {
 
 // Every choice is stored as soon as it is made; there is no separate save step.
 const engineIds = ['engine', 'api-url', 'api-model', 'api-key'];
-const engineNames = { local: '本機 Whisper', api: '自選線上服務', codex: 'Codex 線上辨識' };
+const engineNames = { local: '本機 Whisper', api: '自選線上服務', codex: 'Codex 線上辨識', claude: 'Claude' };
 const valueOf = control => control.type === 'checkbox' ? control.checked : control.value;
 // What each control showed when the app last accepted it, to go back to when a change is refused.
 const accepted = new Map();
@@ -373,10 +510,28 @@ let engineWaiting = '';
 // Changes are stored one after another, in the order they were made.
 let storing = Promise.resolve();
 
+const presetEditor = window.tingziProfiles.mountPromptPresets(byId('refine-presets'), {
+  save(presets, choice) {
+    const save = storing.then(async () => {
+      const wanted = collect(!engineWaiting);
+      wanted.prefs.RefinePresets = presets;
+      wanted.prefs.RefinePreset = choice;
+      const receipt = await invoke('save_settings', wanted);
+      panel.prefs = wanted.prefs;
+      if (!receipt.file_verified) throw '模式已送出，但未能核對設定檔；請重開設定確認。';
+      if (receipt.unconfirmed.length) say('潤稿模式已儲存；其他設定未確認：' + receipt.unconfirmed.join('、') + '。');
+      return true;
+    });
+    storing = save.catch(() => {});
+    return save;
+  },
+});
+
 function store(control) {
   const selected = byId('engine').value;
   storing = storing.then(async () => {
-    const engineChange = engineIds.includes(control.id);
+    const engineChange = engineIds.includes(control.id) ||
+      (selected === 'local' && ['local-model', 'gpu'].includes(control.id));
     const wanted = collect(engineChange || !engineWaiting);
     if (engineChange) {
       if (!Object.hasOwn(engineNotes, selected)) return;
@@ -385,14 +540,24 @@ function store(control) {
     }
     const submittedValue = valueOf(control);
     try {
+      if (control.id === 'engine') {
+        // Engine choice uses a scoped file patch, not an OS-backed settings write.
+        panel.prefs = await invoke('choose_engine', { engine: selected });
+        renderEngineChoice();
+        accepted.set(control.id, submittedValue);
+        engineWaiting = '';
+        say('已儲存辨識方式。', true);
+        return;
+      }
       const receipt = await invoke('save_settings', wanted);
+      if (control.id === 'hotkey' && accepted.get('hotkey') !== submittedValue) panel.shortcut_bound = true;
       panel.prefs = wanted.prefs;
-      renderEngineChoice();
       if (!['startup', 'key-layout', 'segment', 'candidate-size', 'line-size'].includes(control.id)) {
         accepted.set(control.id, submittedValue);
       }
       byId('startup').indeterminate = receipt.startup == null;
       if (engineChange) engineWaiting = '';
+      showEngine();
       // Restore only OS-backed fields that have a known readback. Don't clobber
       // a newer change the user has made while this save was in flight.
       const actual = [
@@ -418,9 +583,18 @@ function store(control) {
       const partial = warnings.length ? '設定檔已寫入，但未確認：' + warnings.join('、') + '。' : '';
       say([partial, engineWaiting].filter(Boolean).join(' ') || '已儲存並套用。', !partial && !engineWaiting);
     } catch (reason) {
-      if (engineChange) {
+      if (control.id === 'engine' && (selected === 'claude' || selected === 'codex')) {
+        // Claude has no editable URL or key on this page. A denied choice must not look active,
+        // open a terminal, or retry a recording with a different engine.
+        byId('engine').value = savedEngine();
+        engineWaiting = '';
+        showEngine();
+        say(String(reason));
+      } else if (engineChange) {
         // The fields to complete only show while this engine is chosen, so the page keeps it.
-        engineWaiting = `${String(reason).replace(/。$/, '')}。補齊之前仍使用「${engineNames[savedEngine()]}」。`;
+        engineWaiting = `${String(reason).replace(/。$/, '')}。` +
+          (selected === savedEngine() ? '仍保留原設定。' : `仍保留「${engineNames[savedEngine()]}」。`);
+        showEngine();
         say(engineWaiting);
       } else {
         if (valueOf(control) === submittedValue) {
@@ -431,6 +605,7 @@ function store(control) {
       }
     }
   });
+  return storing;
 }
 
 byId('api-key').addEventListener('change', () => {
@@ -489,11 +664,12 @@ refineTest.addEventListener('click', async () => {
   refineResult.textContent = '測試中…';
   await storing;
   try {
+    const preset = panel.prefs.RefinePresets?.find(item => item.Id === panel.prefs.RefinePreset);
     refineResult.textContent = await invoke('refine_test', {
       url: byId('refine-url').value.trim(),
       model: byId('refine-model').value.trim(),
-      note: byId('refine-note').value.trim(),
-      language: byId('refine-language').value,
+      note: preset?.Note ?? byId('refine-note').value.trim(),
+      language: preset?.Language ?? byId('refine-language').value,
     });
   } catch (reason) {
     refineResult.classList.add('failed');
@@ -503,8 +679,63 @@ refineTest.addEventListener('click', async () => {
   // Disabling the button drops keyboard focus; give it back.
   if (document.activeElement === document.body) refineTest.focus();
 });
+// Claudio's hold delay applies to holding only, and reads in seconds as on its slider.
+function showClaudeDelay() {
+  const delay = byId('claude-delay');
+  const mode = byId('claude-mode');
+  mode.disabled = !byId('claude-trigger').value;
+  delay.disabled = mode.disabled || mode.value !== 'hold';
+  byId('claude-delay-value').textContent = `${(Number(delay.value) / 1000).toFixed(2)} 秒`;
+}
+byId('claude-delay').addEventListener('input', showClaudeDelay);
+byId('claude-preferences').addEventListener('change', event => {
+  if (['claude-login', 'claude-language', 'claude-terms', 'claude-sound', 'claude-trigger', 'claude-mode', 'claude-delay'].includes(event.target.id)) {
+    showClaudeDelay();
+    event.stopPropagation(); // This card moves between the page and the first-run wizard.
+    // Queue with other preference writes but never choose Claude or submit the entire settings form.
+    const language = byId('claude-language').value;
+    const terms = byId('claude-terms');
+    const draft = terms.value;
+    const sound = byId('claude-sound').checked;
+    const trigger_key = byId('claude-trigger').value || null;
+    const trigger_mode = byId('claude-mode').value;
+    const hold_delay_ms = Number(byId('claude-delay').value);
+    const use_claude_login = byId('claude-login').checked;
+    storing = storing.then(async () => {
+      const note = byId('claude-pref-status');
+      try {
+        const choices = await invoke('save_claude_dictation', { choices: { language, keyterms: draft.split('\n'), sound, trigger_key, trigger_mode, hold_delay_ms, use_claude_login } });
+        if (terms.value === draft) terms.value = choices.keyterms.join('\n');
+        // The consent changes whether Claude may be chosen at all, and that reason comes from Rust.
+        panel = await invoke('load_settings');
+        showEngine();
+        note.textContent = '已儲存在這台電腦。';
+      } catch (reason) {
+        note.textContent = String(reason);
+      }
+    });
+  }
+});
+
+byId('claude-revoke').addEventListener('click', async () => {
+  const login = byId('claude-login');
+  const button = byId('claude-revoke');
+  button.disabled = true;
+  try {
+    login.checked = false;
+    login.dispatchEvent(new Event('change', { bubbles: true }));
+    await storing;
+    const optedIn = Boolean(panel.prefs.ClaudeDictation?.use_claude_login);
+    login.checked = optedIn;
+    say(optedIn ? byId('claude-pref-status').textContent : '已撤回 Claude 語音授權。', !optedIn);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 document.querySelector('.pages').addEventListener('change', event => {
   // Local learning is switched by its own tool, and the refinement key is stored by its own command.
+  if (event.target.closest('#refine-presets')) return;
   if (event.target.id !== 'learning' && event.target.id !== 'refine-key') store(event.target);
 });
 byId('close').addEventListener('click', () => invoke('close_settings'));
@@ -595,34 +826,47 @@ byId('hotkey-off').addEventListener('click', () => {
 });
 
 // Microphone test
+byId('float-mode').addEventListener('change', () => {
+  showFloatPreview();
+  queueMicrotask(() => storing.then(showFloatPreview));
+});
 const micTest = byId('mic-test');
-let testing = false;
-function showTest(on) {
-  testing = on;
-  micTest.textContent = on ? '停止' : '測試';
-  if (!on) byId('mic-level').style.width = '0';
+let micRound = null;
+let micAction = Promise.resolve();
+function showTest(round) {
+  micRound = round;
+  micTest.textContent = round === null ? '測試收音' : '停止測試';
+  micTest.setAttribute('aria-label', micTest.textContent);
+  byId('mic-level').style.width = '0';
+}
+function changeTest(action) {
+  micAction = micAction.then(action).catch(reason => say(String(reason)));
+  return micAction;
 }
 async function stopTest() {
-  if (!testing) return;
-  showTest(false);
+  if (micRound === null) return;
   await invoke('test_microphone', { name: null, on: false });
+  showTest(null);
 }
-micTest.addEventListener('click', async () => {
-  if (testing) return stopTest();
+micTest.addEventListener('click', () => changeTest(async () => {
+  if (micRound !== null) return stopTest();
   const name = byId('microphone').value || null;
   if (name && name === missingMicrophone) return say('這支麥克風目前未連接。');
-  try {
-    await invoke('test_microphone', { name, on: true });
-    showTest(true);
-    say('');
-  } catch (reason) {
-    say(String(reason));
-  }
+  showTest(await invoke('test_microphone', { name, on: true }));
+  say('');
+}));
+byId('microphone').addEventListener('change', event => {
+  event.stopPropagation(); // The first-run wizard can borrow this card outside .pages.
+  changeTest(stopTest);
+  store(event.target);
 });
-byId('microphone').addEventListener('change', stopTest);
-// Square root keeps quiet speech visible on the meter.
-listen('mic-level', event => { if (testing) byId('mic-level').style.width = Math.round(Math.sqrt(event.payload) * 100) + '%'; });
-listen('mic-test-ended', () => showTest(false));
+// Square root keeps quiet speech visible on the meter. Ignore events queued by previous tests.
+listen('mic-level', ({ payload: [round, peak] }) => {
+  if (micRound === round) byId('mic-level').style.width = Math.round(Math.sqrt(peak) * 100) + '%';
+});
+listen('mic-test-ended', ({ payload: round }) => {
+  if (micRound === round) showTest(null);
+});
 listen('look', event => {
   if (panel) panel.look = event.payload;
   applyLook(event.payload);
@@ -649,8 +893,18 @@ const dataNotes = {
 };
 for (const action of Object.keys(dataNotes)) {
   byId('learning-' + action).addEventListener('click', async () => {
-    const done = await invoke('learning_data', { action });
-    if (done !== null) byId('learning-data-note').textContent = dataNotes[action][done ? 0 : 1];
+    const done = action === 'clear'
+      ? await invoke('learning_clear_v1')
+      : await invoke('learning_data', { action });
+    if (done === null) return;
+    const note = byId('learning-data-note');
+    if (done === 'typing_clear_failed') {
+      note.textContent = '無法清除輸入學習資料，未清除語音學習資料。';
+    } else if (done === 'dictation_clear_partial') {
+      note.textContent = '輸入學習資料已清除，但語音學習資料未完全清除。';
+    } else {
+      note.textContent = dataNotes[action][done === 'done' || done === true ? 0 : 1];
+    }
   });
 }
 
@@ -669,37 +923,43 @@ for (const which of ['keyboard', 'language', 'home', 'issues', 'folder']) {
 const dialog = byId('words'), list = byId('words-list'), newWord = byId('new-word'), readings = byId('readings');
 const expansion = byId('expansion'), wordsStatus = byId('words-status');
 let templates = false, entries = [], selected = -1, lookup = 0;
+let wordCategories = [];
+const categoryEditor = window.tingziProfiles.mountWordCategories(byId('voice-word-categories'), {
+  invoke, onSaved: data => { wordCategories = data.Categories; },
+});
+dialog.addEventListener('close', () => categoryEditor.hide());
 
 function refill() {
-  list.replaceChildren(...entries.map((entry, index) => {
-    const item = document.createElement('li');
+  const labels = entries.map(entry => {
     const sounds = entry.reading.replaceAll('-', ' ');
-    item.textContent = templates ? `${sounds}　→　${entry.word}` : `${entry.word}　${sounds}`;
-    item.setAttribute('role', 'option');
-    item.setAttribute('aria-selected', String(index === selected));
-    item.addEventListener('click', () => { selected = index; refill(); });
-    return item;
-  }));
+    return templates ? `${sounds}　→　${entry.word}` : `${entry.word}　${sounds}`;
+  });
+  fillList(list, labels, selected, index => { selected = index; refill(); });
 }
 
 async function openWords(forTemplates) {
+  const loaded = await invoke('words_load', { templates: forTemplates });
+  if (!loaded) { say('無法安全讀取詞表，原檔未變更。請確認檔案後再試。'); return; }
   templates = forTemplates;
   selected = -1;
   byId('words-title').textContent = templates ? '文字範本' : '自訂詞';
   byId('words-intro').textContent = templates
     ? '輸入一個觸發詞（例如「地址」）和要展開的文字。打出觸發詞的注音後按 ↓，就能在候選清單選到這段文字。破音字請選對讀音。新範本在重新開啟的應用程式生效。'
-    : '加入的詞在打注音時優先出現，語音辨識的同音字也會換成這些詞。輸入詞語後，每個字會帶出讀音；破音字請從下拉選單選對的讀音。新詞在重新開啟的應用程式生效。';
+    : (onMac() ? '開啟「套用自訂詞」後，語音辨識會使用這些詞的寫法。' : '加入的詞在打注音時優先出現；開啟「套用自訂詞」後，語音辨識也會使用這些詞的寫法。')
+      + '輸入詞語後，請確認每個字的讀音。';
   newWord.placeholder = templates ? '觸發詞，2 到 8 個字' : '輸入 2 到 8 個字的詞';
   newWord.setAttribute('aria-label', templates ? '觸發詞' : '新詞');
   expansion.hidden = !templates;
   newWord.value = expansion.value = wordsStatus.textContent = '';
   readings.replaceChildren();
-  entries = await invoke('words_load', { templates });
+  entries = loaded;
   refill();
+  if (templates) categoryEditor.hide();
+  else categoryEditor.show(entries);
   dialog.showModal();
   newWord.focus();
 }
-byId('manage-words').addEventListener('click', () => openWords(false));
+for (const id of ['manage-words', 'manage-voice-words']) byId(id).addEventListener('click', () => openWords(false));
 byId('manage-templates').addEventListener('click', () => openWords(true));
 byId('words-close').addEventListener('click', () => dialog.close());
 
@@ -730,6 +990,7 @@ async function persist(next) {
   entries = next;
   selected = -1;
   refill();
+  if (!templates) categoryEditor.show(entries);
   return true;
 }
 
@@ -767,16 +1028,35 @@ byId('words-import').addEventListener('click', async () => {
     : `已匯入 ${fresh.length} 筆，略過 ${incoming.length - fresh.length} 筆重複。`;
 });
 
-// A list of choices the user can pick one of; clicking an item calls `chosen` with its index.
+// Each list keeps DOM focus on its listbox. Pointer and keyboard share the selection callback.
 function fillList(element, labels, current, chosen) {
   element.replaceChildren(...labels.map((label, index) => {
     const item = document.createElement('li');
+    item.id = `${element.id}-${index}`;
     item.textContent = label;
     item.setAttribute('role', 'option');
     item.setAttribute('aria-selected', String(index === current));
     item.addEventListener('click', () => chosen(index));
     return item;
   }));
+  const active = element.children[current];
+  if (active) element.setAttribute('aria-activedescendant', active.id);
+  else element.removeAttribute('aria-activedescendant');
+}
+for (const listbox of document.querySelectorAll('[role="listbox"]')) {
+  listbox.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const options = [...listbox.children];
+    const last = options.length - 1;
+    if (last < 0) return;
+    const at = options.findIndex(item => item.getAttribute('aria-selected') === 'true');
+    const next = { ArrowDown: Math.min(at + 1, last), ArrowUp: at < 0 ? last : Math.max(at - 1, 0), Home: 0, End: last };
+    if (!Object.hasOwn(next, event.key)) return;
+    event.preventDefault();
+    const index = next[event.key];
+    options[index].click();
+    listbox.children[index]?.scrollIntoView({ block: 'nearest' });
+  });
 }
 
 // Replacement rules: what the recogniser keeps hearing, and what to write instead.
@@ -867,6 +1147,9 @@ function ruleSummary(rule) {
   if (rule.DropFinalStop) parts.push('去掉句尾句號');
   if (rule.RefineLanguage !== null && rule.RefineLanguage !== undefined) parts.push(languageNames[rule.RefineLanguage] ?? languageNames['']);
   if (rule.RefineNote) parts.push(`語氣：${rule.RefineNote}`);
+  if (rule.RefinePreset) parts.push('指定潤稿模式');
+  if (Array.isArray(rule.VoiceWordCategories)) parts.push('指定語音熱詞');
+  if (rule.EnglishLock && !onMac()) parts.push('注音英文鎖定');
   return parts.length ? parts.join('・') : '全部跟隨主要設定';
 }
 
@@ -874,7 +1157,35 @@ function ruleSummary(rule) {
 const choiceOf = value => value === null || value === undefined ? '' : String(Number(value));
 const flagFrom = id => byId(id).value === '' ? null : byId(id).value === '1';
 
+function showRuleProfiles(rule) {
+  const chosenPreset = rule.RefinePreset ?? '';
+  const presets = panel.prefs.RefinePresets ?? [];
+  const select = byId('rule-preset');
+  select.replaceChildren(option('', '跟隨主要設定'), ...presets.map(item => option(item.Id, item.Name)));
+  if (chosenPreset && !presets.some(item => item.Id === chosenPreset)) select.append(option(chosenPreset, '原模式已移除'));
+  select.value = chosenPreset;
+  const picked = rule.VoiceWordCategories ?? [];
+  const options = byId('rule-word-options');
+  options.replaceChildren();
+  const categorised = new Set(wordCategories.map(item => item.Id));
+  const choices = [
+    ...wordCategories.map(item => [item.Id, item.Name + (item.Enabled ? '' : '（已停用）')]),
+    ...picked.filter(id => !categorised.has(id)).map(id => [id, '原分類已移除或無法讀取']),
+  ];
+  for (const [id, name] of choices) {
+    const label = document.createElement('label');
+    const input = Object.assign(document.createElement('input'), { type: 'checkbox', value: id, checked: picked.includes(id) });
+    label.append(input, document.createTextNode(' ' + name));
+    options.append(label);
+  }
+  byId('rule-words-mode').value = Array.isArray(rule.VoiceWordCategories) ? 'pick' : '';
+  byId('rule-word-categories').hidden = !byId('rule-words-mode').value;
+  byId('rule-english-lock').checked = Boolean(rule.EnglishLock);
+}
+byId('rule-words-mode').addEventListener('change', event => { byId('rule-word-categories').hidden = !event.target.value; });
+
 function showRule(rule) {
+  showRuleProfiles(rule);
   ruleProgram.value = rule.Program;
   byId('rule-tidy').value = choiceOf(rule.Tidy);
   byId('rule-refine').value = choiceOf(rule.Refine);
@@ -894,8 +1205,10 @@ function refillRules() {
 }
 
 async function keepRules(next) {
-  if (!await invoke('app_rules_save', { rules: next })) {
-    rulesStatus.textContent = '無法儲存。';
+  try {
+    await invoke('app_rules_save', { rules: next });
+  } catch (reason) {
+    rulesStatus.textContent = String(reason);
     return false;
   }
   appRules = next;
@@ -907,8 +1220,18 @@ async function keepRules(next) {
 byId('manage-app-rules').addEventListener('click', async () => {
   rulePick = -1;
   rulesStatus.textContent = '';
+  try {
+    appRules = await invoke('app_rules_load');
+  } catch (reason) {
+    return say(String(reason));
+  }
+  try {
+    wordCategories = (await invoke('word_categories_load')).Categories;
+  } catch {
+    wordCategories = [];
+    rulesStatus.textContent = '無法讀取語音熱詞分類；不會自動清掉既有選擇。';
+  }
   showRule({ Program: '', Tidy: null, Refine: null, Simplified: null, DeliveryMode: null, DropFinalStop: false, RefineLanguage: null, RefineNote: '' });
-  appRules = await invoke('app_rules_load');
   refillRules();
   rulesDialog.showModal();
   ruleProgram.focus();
@@ -930,6 +1253,10 @@ byId('add-app-rule').addEventListener('click', async () => {
     // '' follows the main setting; 'same' keeps the language spoken, which the file stores as ''.
     RefineLanguage: languageFrom(byId('rule-language').value),
     RefineNote: byId('rule-note').value.trim(),
+    RefinePreset: byId('rule-preset').value || null,
+    VoiceWordCategories: byId('rule-words-mode').value
+      ? Array.from(byId('rule-word-options').querySelectorAll('input:checked'), input => input.value) : null,
+    EnglishLock: byId('rule-english-lock').checked,
   };
   // A program has one rule; adding it again updates that rule.
   const existed = appRules.some(have => sameProgram(have.Program, program));
@@ -1032,34 +1359,33 @@ function giveBack() {
   for (const { card, marker } of borrowed.splice(0)) marker.replaceWith(card);
 }
 
-const shortcutName = () => panel.look.shortcut || '錄音快捷鍵';
+function practiceGesture() {
+  const tray = onMac() ? '選單列' : '系統匣';
+  return `${commonGesture()}也可從${tray}的聽字選單選「開始／停止錄音」。`;
+}
 const welcomeSteps = [
   {
     title: '選擇麥克風',
-    intro: () => '選你要用的麥克風，按「測試」後說幾個字，音量條有跟著動就可以了。',
+    intro: () => '選你要用的麥克風，按「測試收音」後說幾個字，音量條有跟著動就可以了。',
     show: () => borrow(byId('mic-card')),
   },
   {
     title: '選擇辨識方式',
-    intro: () => '「本機 Whisper」在這台電腦辨識，錄音不會離開電腦，不需要帳號；第一次要下載模型，不確定就選 Whisper small。'
-      + '「Codex 線上辨識」把錄音經第三方元件送到 ChatGPT，需要這台電腦上有 Codex 登入。'
-      + '「自選線上服務」把錄音送到你填的服務，需要該服務的金鑰。',
+    intro: () => '選一種辨識方式，看看錄音會送到哪裡、還需要哪些設定。各引擎共用同一個錄音快捷鍵。',
     show: () => borrow(byId('engine-card')),
   },
   {
     title: '練習一句',
     intro: () => onMac() ? '在文字編輯裡說一句話，看看文字怎麼插入。' : '在記事本裡說一句話，再用注音改一個字。',
     show: () => {
-      byId('welcome-shortcut').textContent = shortcutName();
+      byId('welcome-shortcut').textContent = practiceGesture();
       byId('welcome-keyboard').hidden = onMac() || !panel.has_keyboard;
       byId('welcome-practice').hidden = false;
     },
   },
   {
     title: '可以開始用了',
-    intro: () => `在任何程式裡按 ${shortcutName()} 開始錄音，再按一次停止，文字會插入游標所在的地方。`
-      + (onMac() ? '選單列的聽字圖示也可以開始錄音和打開設定。' : '螢幕右側邊緣的聽字圖示也可以點一下錄音；系統匣圖示的選單可以找回浮窗和打開設定。')
-      + '之後想重來，可以在設定的「關於」頁按「首次設定」。',
+    intro: () => practiceGesture() + '要重新練習，請到「關於」頁按「首次設定」。',
     show: () => {},
   },
 ];

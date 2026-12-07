@@ -48,8 +48,9 @@ impl Zhuyin {
 
 /// An upgrade installs the program in a new folder; keeps the login entry pointing at the installed copy that is running.
 pub fn follow_upgrade() {
-    let installed = std::env::current_exe().is_ok_and(|program| program.file_name().is_some_and(|name| name == "TingziFloat.exe"));
-    if installed && starts_at_login() {
+    // A side-by-side preview can have the identical executable name. Only the currently
+    // registered installation may migrate an existing login entry.
+    if starts_at_login() && crate::sys::is_registered_float() {
         let _ = set_login_start(true);
     }
 }
@@ -59,6 +60,7 @@ pub fn follow_upgrade() {
 pub struct Look {
     shortcut: String,
     text_size: u32,
+    float_captions: bool,
     /// 0 follows the system, 1 is light, 2 is dark.
     appearance: u32,
     /// The system's accent colour and a readable colour on top of it, when the user chose to follow it.
@@ -67,7 +69,7 @@ pub struct Look {
 
 pub fn look(prefs: &Settings, shortcut: String) -> Look {
     let accent = prefs.system_accent.then(crate::sys::accent).flatten().map(|(red, green, blue)| accent_pair(red, green, blue));
-    Look { shortcut, text_size: prefs.text_size, appearance: prefs.appearance, accent }
+    Look { shortcut, text_size: prefs.text_size, appearance: prefs.appearance, float_captions: prefs.float_captions, accent }
 }
 
 /// The accent as a CSS colour, with dark text on light accents and white on dark ones.
@@ -80,6 +82,8 @@ fn accent_pair(red: u32, green: u32, blue: u32) -> (String, String) {
 #[derive(Serialize)]
 pub struct Panel {
     engine_busy: bool,
+    claude_product_available: bool,
+    claude_problem: Option<String>,
     prefs: Settings,
     zhuyin: Zhuyin,
     startup: bool,
@@ -91,6 +95,8 @@ pub struct Panel {
     /// Whether a key for the refinement service is stored; that key never reaches the page either.
     refine_key_set: bool,
     version: &'static str,
+    source_sha: Option<&'static str>,
+    executable: Option<std::path::PathBuf>,
     has_keyboard: bool,
     has_learning: bool,
     has_word_list: bool,
@@ -106,7 +112,9 @@ pub fn load_settings(app: AppHandle) -> Panel {
     let prefs = Settings::load();
     let keys = app.state::<crate::Keys>();
     Panel {
-        engine_busy: matches!(*app.state::<crate::Session>().state.lock().unwrap(), "recording" | "working"),
+        claude_product_available: crate::recognise::claude::product_available(),
+        claude_problem: crate::recognise::problem(crate::settings::Engine::Claude, &prefs),
+        engine_busy: matches!(*app.state::<crate::Session>().state.lock().unwrap(), crate::Phase::Recording | crate::Phase::Working),
         zhuyin: Zhuyin::load(),
         startup: starts_at_login(),
         microphones: audio::microphones(),
@@ -114,6 +122,9 @@ pub fn load_settings(app: AppHandle) -> Panel {
         api_key_set: crate::secret::exists(),
         refine_key_set: crate::secret::refine_exists(),
         version: env!("CARGO_PKG_VERSION"),
+        // CI attests SOURCE_SHA against the checkout; local/source-only builds may not supply it.
+        source_sha: option_env!("SOURCE_SHA").filter(|v| v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit())),
+        executable: std::env::current_exe().ok(),
         has_keyboard: paths::tool("TingziKeyboard.exe").is_some(),
         has_learning: paths::tool("TingziLearning.exe").is_some(),
         has_word_list: paths::word_list().is_some(),
@@ -133,6 +144,35 @@ pub fn capture_shortcut(app: AppHandle, on: bool) {
     } else {
         keys.rebind(&app, &Settings::load());
     }
+}
+
+fn check_engine_change(app: &AppHandle, engine: crate::settings::Engine, prefs: &Settings) -> Result<(),String> {
+    if crate::busy(app) { return Err("錄音或辨識中，請在完成後切換。".into()); }
+    if let Some(reason)=crate::recognise::problem(engine,prefs) { return Err(reason); }
+    if engine==crate::settings::Engine::Codex && !crate::recognise::codex_sign_in_present() {
+        return Err("請先在 Codex 登入，再重新選擇。".into());
+    }
+    Ok(())
+}
+
+/// Store B2 dictation preferences without touching the active engine, microphone, keys, or TSF.
+#[tauri::command]
+pub fn save_claude_dictation(app: AppHandle, choices: crate::settings::ClaudeDictation) -> Result<crate::settings::ClaudeDictation, String> {
+    if choices.use_claude_login && !crate::recognise::claude::product_available() {
+        return Err(crate::recognise::claude::PRODUCT_UNAVAILABLE.into());
+    }
+    let saved = Settings::store_claude_dictation(choices)?;
+    crate::claudio_hotkey::configure(&app);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn choose_engine(app: AppHandle, engine: crate::settings::Engine) -> Result<Settings,String> {
+    let before=Settings::load();
+    check_engine_change(&app,engine,&before)?;
+    let saved = Settings::store_engine(engine).map_err(|_| "無法儲存辨識方式；其他選擇未變更。".to_string())?;
+    crate::claudio_hotkey::configure(&app);
+    Ok(saved)
 }
 
 /// A file-write failure is returned as an error. Once replaced, retain the saved
@@ -174,16 +214,9 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
     // Do not use a default picked by the lenient runtime loader for rollback.
     // Reject unreadable and newer-format files before binding any shortcut.
     let before = Settings::load_for_edit().map_err(|_| "原設定無法讀取或使用較新格式，未變更設定或快捷鍵。".to_string())?;
-    if before.engine() != prefs.engine() {
-        if matches!(*app.state::<crate::Session>().state.lock().unwrap(), "recording" | "working") {
-            return Err("錄音或辨識中，請在完成後切換。".into());
-        }
-        if let Some(problem) = crate::recognise::problem(prefs.engine(), &prefs) {
-            return Err(problem);
-        }
-        if prefs.engine() == crate::settings::Engine::Codex && !crate::recognise::codex_sign_in_present() {
-            return Err("請先在 Codex 登入，再重新選擇。".into());
-        }
+    // A Claude choice this version does not offer already runs as Codex; saving Codex is no change.
+    if crate::settings::offered_engine(before.engine()) != prefs.engine() {
+        check_engine_change(&app,prefs.engine(),&prefs)?;
     }
     // The earlier voice window finds a microphone by its device id; keep it only while the name still matches.
     let prefs = Settings { microphone_id: before.microphone_id.clone().filter(|_| before.microphone_name == prefs.microphone_name), ..prefs };
@@ -197,8 +230,14 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
             None => format!("{} 已被其他程式或系統占用，請換一組。", taken.label()),
         });
     }
+    if let Err(problem) = crate::extra_shortcuts_follow(&app, &prefs) {
+        keys.rebind(&app, &before);
+        let _ = crate::extra_shortcuts_follow(&app, &before);
+        return Err(problem);
+    }
     if !crate::rewrite_follows(&app, &prefs) {
         keys.rebind(&app, &before);
+        let _ = crate::extra_shortcuts_follow(&app, &before);
         return Err(format!("{} 已被其他程式占用，暫時無法用語音改寫選取的文字。", crate::hotkey::REWRITE.label()));
     }
     let file_verified = match prefs.store_file() {
@@ -206,6 +245,7 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
         Err(_) => {
             keys.rebind(&app, &before);
             crate::rewrite_follows(&app, &before);
+            let _ = crate::extra_shortcuts_follow(&app, &before);
             return Err("無法安全寫入設定，原檔未被取代。".into());
         }
     };
@@ -225,6 +265,26 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
         crate::sys::forget_dictations();
     }
     let _ = app.emit("look", look(&prefs, keys.label()));
+    if before.float_visibility != prefs.float_visibility {
+        use crate::settings::FloatVisibility;
+        crate::layout::set_visibility(&app, prefs.float_visibility);
+        crate::layout::refresh_profile_presence(&app);
+        if prefs.float_visibility == FloatVisibility::Hidden {
+            crate::layout::hide(&app);
+        } else {
+            let state = *app.state::<crate::Session>().state.lock().unwrap();
+            match state {
+                crate::Phase::Recording | crate::Phase::Working => crate::layout::open_for_work(&app),
+                crate::Phase::Done if crate::text_pending(&app) && crate::layout::current(&app) == crate::Layout::Editor =>
+                    crate::layout::reshape(&app, crate::Layout::Editor),
+                crate::Phase::Error | crate::Phase::Retry => crate::layout::alert(&app),
+                // Folding away text the editor was not showing puts it away, as the page's own button does.
+                _ => { crate::put_away(&app); crate::layout::rest(&app) }
+            }
+        }
+    } else if before.float_captions != prefs.float_captions && !crate::busy(&app) && !crate::text_pending(&app) {
+        crate::layout::rest(&app);
+    }
     Ok(receipt)
 }
 
@@ -381,41 +441,122 @@ pub fn open_settings(app: AppHandle) {
 
 #[tauri::command]
 pub fn close_settings(app: AppHandle, test: State<'_, MicTest>) {
-    test.0.lock().unwrap().take();
+    test.stop();
     if let Some(window) = app.get_webview_window("settings") {
         let _ = window.close();
     }
 }
 
-/// The microphone test in progress, with a number that tells one test from the next.
-#[derive(Default)]
-pub struct MicTest(Mutex<Option<(u64, audio::Recorder)>>);
+/// The generation survives manual stop and window close so an old timer cannot end a new test.
+struct MicRounds<T> {
+    generation: u64,
+    running: Option<(u64, T)>,
+}
+
+impl<T> MicRounds<T> {
+    fn next(&mut self) -> u64 {
+        self.running.take();
+        self.generation += 1;
+        self.generation
+    }
+
+    fn install(&mut self, id: u64, recorder: T) -> bool {
+        if self.generation != id {
+            return false; // Stopped, closed or replaced while the native device was opening.
+        }
+        self.running = Some((id, recorder));
+        true
+    }
+
+    fn expire(&mut self, id: u64) -> bool {
+        if self.running.as_ref().is_some_and(|(current, _)| *current == id) {
+            self.running.take();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub struct MicTest(Mutex<MicRounds<audio::Recorder>>);
+
+impl Default for MicTest {
+    fn default() -> Self {
+        Self(Mutex::new(MicRounds { generation: 0, running: None }))
+    }
+}
+
+impl MicTest {
+    pub fn stop(&self) {
+        self.0.lock().unwrap().next();
+    }
+}
 
 /// Starts or stops listening to a microphone so the page can show its level. Stops by itself after ten seconds.
 #[tauri::command]
-pub fn test_microphone(app: AppHandle, test: State<'_, MicTest>, name: Option<String>, on: bool) -> Result<(), String> {
-    let mut running = test.0.lock().unwrap();
-    let previous = running.take().map_or(0, |(number, _)| number);
+pub async fn test_microphone(app: AppHandle, test: State<'_, MicTest>, name: Option<String>, on: bool) -> Result<Option<u64>, String> {
+    let number = test.0.lock().unwrap().next();
     if !on {
-        return Ok(());
+        return Ok(None);
     }
     let meter = app.clone();
-    let recorder = audio::Recorder::start(name, move |peak| {
-        let _ = meter.emit_to("settings", "mic-level", peak);
-    })
-    .map_err(|_| format!("無法開啟這支麥克風，請確認 {} 的麥克風權限。", crate::sys::SYSTEM))?;
-    let number = previous + 1;
-    *running = Some((number, recorder));
+    let opening = app.clone();
+    let opened = tauri::async_runtime::spawn_blocking(move || audio::Recorder::start(
+        name,
+        move || opening.state::<MicTest>().0.lock().unwrap().generation == number,
+        move |peak| { let _ = meter.emit_to("settings", "mic-level", (number, peak)); },
+    )).await.map_err(|_| "無法啟動麥克風測試。".to_string())?;
+    {
+        let mut rounds = test.0.lock().unwrap();
+        match opened {
+            Ok(recorder) => if !rounds.install(number, recorder) { return Ok(None); },
+            Err(_) if rounds.generation != number => return Ok(None),
+            Err(reason) => return Err(reason),
+        }
+    }
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(10));
         let test = app.state::<MicTest>();
-        let mut running = test.0.lock().unwrap();
-        if running.as_ref().is_some_and(|(current, _)| *current == number) {
-            running.take();
-            let _ = app.emit_to("settings", "mic-test-ended", ());
+        if test.0.lock().unwrap().expire(number) {
+            let _ = app.emit_to("settings", "mic-test-ended", number);
         }
     });
-    Ok(())
+    Ok(Some(number))
+}
+
+#[cfg(test)]
+mod mic_round_tests {
+    use super::MicRounds;
+
+    #[test]
+    fn late_device_open_cannot_restore_a_closed_or_replaced_meter() {
+        let mut rounds = MicRounds { generation: 0, running: None };
+        let old = rounds.next();
+        let current = rounds.next();
+        assert!(!rounds.install(old, "old"));
+        assert!(rounds.install(current, "current"));
+        assert!(!rounds.install(old, "stale"));
+        assert_eq!(rounds.running, Some((current, "current")));
+        rounds.next(); // closing the settings window
+        assert!(!rounds.install(current, "late"));
+        assert_eq!(rounds.running, None);
+    }
+
+    #[test]
+    fn a_timer_cannot_end_a_later_test_after_stop_or_close() {
+        let mut rounds = MicRounds { generation: 0, running: None };
+        for _ in 0..3 {
+            let old = rounds.next();
+            rounds.running = Some((old, ()));
+            rounds.running.take();
+            let fresh = rounds.next();
+            rounds.running = Some((fresh, ()));
+            assert!(!rounds.expire(old));
+            assert_eq!(rounds.running, Some((fresh, ())));
+            assert!(rounds.expire(fresh));
+            assert!(!rounds.expire(fresh));
+        }
+    }
 }
 
 /// Runs the learning tool and returns whether it succeeded, with what it printed.
@@ -498,8 +639,31 @@ fn owner(app: &AppHandle) -> isize {
 /// Imports, exports or clears the learning data. None means the user closed the dialog.
 #[tauri::command(async)]
 pub fn learning_data(app: AppHandle, action: String) -> Option<bool> {
+    legacy_learning_result(learning_data_result(app, &action))
+}
+
+#[cfg(test)]
+#[test]
+fn learning_data_legacy_result_preserves_boolean_contract() {
+    assert_eq!(legacy_learning_result(None), None);
+    assert_eq!(legacy_learning_result(Some("done")), Some(true));
+    for status in ["failed", "typing_clear_failed", "dictation_clear_partial"] {
+        assert_eq!(legacy_learning_result(Some(status)), Some(false));
+    }
+}
+
+fn legacy_learning_result(result: Option<&str>) -> Option<bool> {
+    result.map(|status| status == "done")
+}
+
+#[tauri::command(async)]
+pub fn learning_clear_v1(app: AppHandle) -> Option<&'static str> {
+    learning_data_result(app, "clear")
+}
+
+fn learning_data_result(app: AppHandle, action: &str) -> Option<&'static str> {
     let owner = owner(&app);
-    let done = match action.as_str() {
+    let done = match action {
         "import" => {
             let file = dialogs::pick(owner, Kind::Table, None)?;
             learning_tool(&["import".as_ref(), file.as_os_str()])
@@ -514,23 +678,37 @@ pub fn learning_data(app: AppHandle, action: String) -> Option<bool> {
             if !dialogs::confirm(owner, "會刪除所有記住的改字習慣，無法復原。要繼續嗎？") {
                 return None;
             }
-            // What dictation learned from those habits goes with them.
-            let cleared = crate::learn::clear();
-            learning_tool(&["clear".as_ref(), "--confirm".as_ref()]).map(|(done, said)| (done && cleared, said))
+            if !learning_tool(&["clear".as_ref(), "--confirm".as_ref()]).is_some_and(|(done, _)| done) {
+                return Some("typing_clear_failed");
+            }
+            // This is a separate store; failure cannot undo the completed Windows SQLite clear.
+            return Some(if crate::learn::clear() { "done" } else { "dictation_clear_partial" });
         }
         _ => None,
     };
-    Some(done.is_some_and(|(done, _)| done))
+    Some(if done.is_some_and(|(done, _)| done) { "done" } else { "failed" })
 }
 
 #[tauri::command(async)]
-pub fn words_load(templates: bool) -> Vec<Entry> {
-    words::load(&words::own_file(templates), templates)
+pub fn words_load(templates: bool) -> Option<Vec<Entry>> {
+    words::editable(&words::own_file(templates), templates).ok()
 }
 
 #[tauri::command(async)]
 pub fn words_save(templates: bool, entries: Vec<Entry>) -> bool {
-    words::save(&words::own_file(templates), &entries, templates).is_ok()
+    words::save_editable(&words::own_file(templates), &entries, templates).is_ok()
+}
+
+#[tauri::command(async)]
+pub(crate) fn word_categories_load() -> Result<words::WordCategories, String> {
+    words::categories().map_err(|_| "無法安全讀取語音熱詞分類；原檔未變更。".to_string())
+}
+
+#[tauri::command(async)]
+pub(crate) fn word_categories_save(categories: words::WordCategories) -> Result<words::WordCategories, String> {
+    words::save_categories(&categories)
+        .map_err(|_| "無法儲存語音熱詞分類。請檢查重複名稱、上限或檔案狀態。".to_string())?;
+    Ok(categories)
 }
 
 /// The readings of each character in `word`, most common first. None when the word list is missing;
@@ -577,13 +755,27 @@ pub fn replacements_export(app: AppHandle, rules: Vec<Replacement>) -> Option<bo
 }
 
 #[tauri::command(async)]
-pub fn app_rules_load() -> Vec<AppRule> {
-    apps::load(&apps::own_file())
+pub fn app_rules_load() -> Result<Vec<AppRule>, String> {
+    apps::editable(&apps::own_file()).map_err(|_| "無法安全讀取依程式設定，原檔未變更。".into())
 }
 
 #[tauri::command(async)]
-pub fn app_rules_save(rules: Vec<AppRule>) -> bool {
-    apps::save(&apps::own_file(), &rules).is_ok()
+pub fn app_rules_save(rules: Vec<AppRule>) -> Result<(), String> {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writing = WRITE.lock().map_err(|_| "依程式設定無法儲存。".to_string())?;
+    apps::validate_profiles(&rules)?;
+    let rules = apps::cleaned(rules);
+    let file = apps::own_file();
+    let before = apps::editable(&file).map_err(|_| "無法安全讀取依程式設定，原檔未變更。".to_string())?;
+    apps::sync_english_lock(&rules).map_err(|_| "無法套用英文鎖定。請用有效的 .exe 檔名，最多 32 個。".to_string())?;
+    if apps::save(&file, &rules).is_err() {
+        return if apps::sync_english_lock(&before).is_ok() {
+            Err("無法寫入依程式設定，原選擇未變更。".into())
+        } else {
+            Err("無法寫入依程式設定，英文鎖定亦未能還原；請重開聽字後確認。".into())
+        };
+    }
+    Ok(())
 }
 
 /// The programs with a window on screen, offered as names when the user adds a rule.

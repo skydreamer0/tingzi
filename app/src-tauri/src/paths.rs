@@ -1,5 +1,7 @@
 //! Where the installed program and the user's data live.
 
+pub(crate) mod storage;
+
 use std::path::PathBuf;
 
 pub use crate::sys::{data, install};

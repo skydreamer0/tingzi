@@ -6,6 +6,81 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
 use std::io;
 
+// Scoped engine/provider patches and full form writes share one read-modify-write lock.
+static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Local preferences only. Keeping a choice never connects a provider, selects an engine,
+/// or sends a word list. `use_claude_login` is the user's consent for one engine to read this
+/// computer's Claude Code sign-in; even that connects nothing until a recording starts.
+/// Provider support must be checked separately before use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClaudeDictation {
+    pub language: String,
+    pub keyterms: Vec<String>,
+    /// Claudio's "Play sound when recording starts/stops" (`soundFeedback`, on by default).
+    pub sound: bool,
+    /// Claudio's trigger key. None keeps the app's own recording shortcut, which is the default.
+    pub trigger_key: Option<crate::claudio_trigger::Key>,
+    /// Claudio's "Hold to talk" or "Press to toggle".
+    pub trigger_mode: crate::claudio_trigger::Mode,
+    /// Claudio's hold delay before a held key records, 50-600 ms.
+    pub hold_delay_ms: u32,
+    /// The user's consent to this unofficial integration: lets a round sign in with the
+    /// Claude Code login on this computer. Off until turned on, and saving the engine choice
+    /// is not this consent.
+    pub use_claude_login: bool,
+}
+
+impl Default for ClaudeDictation {
+    fn default() -> Self {
+        Self {
+            language: String::new(),
+            keyterms: Vec::new(),
+            sound: true,
+            trigger_key: None,
+            trigger_mode: crate::claudio_trigger::Mode::Hold,
+            hold_delay_ms: crate::claudio_trigger::DEFAULT_DELAY_MS,
+            use_claude_login: false,
+        }
+    }
+}
+
+impl ClaudeDictation {
+    pub fn checked(self) -> Result<Self, &'static str> {
+        if !matches!(self.language.as_str(), "" | "zh-TW" | "en") {
+            return Err("請選擇清單中的辨識語言。");
+        }
+        let mut result = Vec::new();
+        let mut bytes = 0;
+        for line in &self.keyterms {
+            let term = line.trim();
+            if term.is_empty() { continue; }
+            if term.chars().any(char::is_control) || term.chars().count() > 80 {
+                return Err("每個詞彙請寫在一行，最多 80 個字。");
+            }
+            if result.iter().any(|saved| saved == term) { continue; }
+            bytes += term.len();
+            if result.len() == 32 || bytes > 4096 {
+                return Err("最多可儲存 32 個詞彙，合計不超過 4 KiB。");
+            }
+            result.push(term.to_owned());
+        }
+        Ok(Self {
+            language: self.language,
+            keyterms: result,
+            hold_delay_ms: crate::claudio_trigger::clamp_delay(self.hold_delay_ms),
+            ..self
+        })
+    }
+}
+
+// A future or malformed optional preference must not reset the rest of the installed user's settings.
+fn read_claude_dictation<'de, D: Deserializer<'de>>(source: D) -> Result<ClaudeDictation, D::Error> {
+    let value = serde_json::Value::deserialize(source)?;
+    Ok(serde_json::from_value::<ClaudeDictation>(value).ok().and_then(|saved| saved.checked().ok()).unwrap_or_default())
+}
+
 /// Where recordings are recognised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -16,6 +91,20 @@ pub enum Engine {
     Codex,
     /// A transcription service that speaks the OpenAI API, with the user's own key.
     Api,
+    /// Direct Claude dictation; selecting or storing a preference does not establish availability.
+    Claude,
+}
+
+/// The engine to run in place of a saved one that this version does not offer. A Claude choice kept
+/// from a test build, or from before an upgrade, would otherwise turn every recording into an error;
+/// Codex is the usual online engine. The file keeps the saved choice until the user saves another.
+fn usable_engine(engine: Engine, claude_available: bool) -> Engine {
+    if engine == Engine::Claude && !claude_available { Engine::Codex } else { engine }
+}
+
+/// The engine a saved choice runs as in this version.
+pub(crate) fn offered_engine(engine: Engine) -> Engine {
+    usable_engine(engine, crate::recognise::claude::product_available())
 }
 
 /// An engine this version does not know, from a newer version's file, is read as unset
@@ -57,6 +146,18 @@ fn lenient_hotkey<'de, D: Deserializer<'de>>(source: D) -> Result<Option<Hotkey>
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
+/// Automatic presentation only. The tray can still explicitly retrieve a pending result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FloatVisibility {
+    Hidden,
+    Always,
+    Follow,
+    #[default]
+    #[serde(other)]
+    Brief,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Settings {
@@ -66,6 +167,8 @@ pub struct Settings {
     /// Where recordings are recognised; None in files from before there was a choice of three.
     #[serde(deserialize_with = "lenient_engine")]
     pub engine: Option<Engine>,
+    #[serde(deserialize_with = "read_claude_dictation")]
+    pub claude_dictation: ClaudeDictation,
     pub streaming_asr: bool,
     /// The service's address, up to and including the version, such as `https://api.openai.com/v1`.
     pub api_url: String,
@@ -82,8 +185,15 @@ pub struct Settings {
     /// The recording shortcut, which may be any keys `Hotkey` allows; None in files from before it could.
     #[serde(deserialize_with = "lenient_hotkey")]
     pub hotkey: Option<Hotkey>,
+    pub right_alt_tap: bool,
+    pub next_voice_script: bool,
     /// Preview text size in points: 18, 20 or 24.
     pub text_size: u32,
+    pub float_captions: bool,
+    pub float_visibility: FloatVisibility,
+    /// Whether a result that was typed or copied is shown briefly in the slim pill before it goes.
+    /// Off, the window goes as soon as the result is dealt with. Results that need the user still open.
+    pub result_notice: bool,
     pub microphone_id: Option<String>,
     pub microphone_name: Option<String>,
     pub noise_suppression: bool,
@@ -104,6 +214,8 @@ pub struct Settings {
     pub tidy: bool,
     /// Whether recent dictations are kept on this computer.
     pub keep_history: bool,
+    /// Claude final transcripts require a separate opt-in, including on existing installations.
+    pub keep_claude_history: bool,
     /// Whether a word typed with Zhuyin to fix a dictation is used to correct later dictations.
     pub learn_fixes: bool,
     /// Whether recognised text is sent to a language model to be tidied into written text. Off unless the user turns it on.
@@ -121,6 +233,8 @@ pub struct Settings {
     /// the rule, so it is never saved with the main settings.
     #[serde(skip)]
     pub refine_app_note: String,
+    pub(crate) refine_presets: Vec<crate::refine::PromptPreset>,
+    pub refine_preset: Option<String>,
     /// Whether Ctrl+Alt+E rewrites the selected text as the user says, with the refinement service. Off unless turned on,
     /// since the selected text is sent.
     pub rewrite_selection: bool,
@@ -133,6 +247,7 @@ impl Default for Settings {
         Self {
             online: false,
             engine: None,
+            claude_dictation: ClaudeDictation::default(),
             streaming_asr: false,
             api_url: DEFAULT_API_URL.into(),
             api_model: DEFAULT_API_MODEL.into(),
@@ -141,7 +256,12 @@ impl Default for Settings {
             modifiers: 3,
             record_key: u32::from(b'R'),
             hotkey: None,
+            right_alt_tap: false,
+            next_voice_script: false,
             text_size: 20,
+            float_captions: false,
+            float_visibility: FloatVisibility::Brief,
+            result_notice: true,
             microphone_id: None,
             microphone_name: None,
             noise_suppression: false,
@@ -155,6 +275,7 @@ impl Default for Settings {
             hold_to_talk: false,
             tidy: true,
             keep_history: true,
+            keep_claude_history: false,
             learn_fixes: true,
             refine: false,
             refine_url: DEFAULT_REFINE_URL.into(),
@@ -162,6 +283,8 @@ impl Default for Settings {
             refine_note: String::new(),
             refine_language: String::new(),
             refine_app_note: String::new(),
+            refine_presets: Vec::new(),
+            refine_preset: None,
             rewrite_selection: false,
             check_updates: true,
         }
@@ -169,6 +292,10 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn claude_history_enabled(&self) -> bool {
+        self.keep_history && self.keep_claude_history
+    }
+
     pub fn segment_dictation(&self, rewriting: bool) -> bool {
         self.streaming_asr && self.engine() == Engine::Codex && !rewriting
     }
@@ -207,15 +334,50 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        std::fs::read_to_string(Self::file())
+        crate::paths::storage::text(&Self::file(), crate::paths::storage::SETTINGS)
             .ok()
-            .and_then(|text| serde_json::from_str::<Self>(&text).ok())
-            .filter(|saved| saved.problem().is_none())
+            .and_then(|text| Self::runtime_choices(&text))
             .unwrap_or_default()
+    }
+
+    fn runtime_choices(text: &str) -> Option<Self> {
+        let mut raw: serde_json::Value = serde_json::from_str(text).ok()?;
+        let fields = raw.as_object_mut()?;
+        // A malformed optional new field cannot reset legacy choices (notably
+        // history off). The editor still rejects an unreadable original.
+        for name in ["RightAltTap", "NextVoiceScript"] {
+            if fields.get(name).is_some_and(|value| !value.is_boolean()) { fields.remove(name); }
+        }
+        if fields.get("RefinePreset").is_some_and(|value| !value.is_null()
+            && !value.as_str().is_some_and(crate::words::valid_profile_id)) {
+            fields.remove("RefinePreset");
+        }
+        if fields.get("RefinePresets").is_some_and(|value| {
+            serde_json::from_value::<Vec<crate::refine::PromptPreset>>(value.clone()).ok()
+                .is_none_or(|presets| crate::refine::validate_presets(&presets).is_err())
+        }) {
+            fields.remove("RefinePresets");
+            fields.remove("RefinePreset");
+        }
+        let mut prefs: Self = serde_json::from_value(raw).ok()?;
+        if prefs.next_voice_script && prefs.hotkey() == crate::hotkey::NEXT_SCRIPT {
+            prefs.next_voice_script = false;
+        }
+        prefs.engine = prefs.engine.map(offered_engine);
+        prefs.problem().is_none().then_some(prefs)
     }
 
     /// Why these choices cannot be used, in words for the settings page; None when they are fine.
     pub fn problem(&self) -> Option<String> {
+        if self.next_voice_script && self.hotkey() == crate::hotkey::NEXT_SCRIPT {
+            return Some("Ctrl+Shift+F12 已指定給語音繁簡快切；請更換錄音鍵。".into());
+        }
+        if let Err(problem) = crate::refine::validate_presets(&self.refine_presets) {
+            return Some(problem);
+        }
+        if self.refine_preset.as_deref().is_some_and(|id| !crate::words::valid_profile_id(id)) {
+            return Some("潤稿模式識別碼無效。".into());
+        }
         if let Some(problem) = self.hotkey().problem() {
             return Some(problem);
         }
@@ -228,6 +390,57 @@ impl Settings {
         None
     }
 
+    /// A click on a recognition icon is not a settings-form submission. Preserve unknown fields,
+    /// do not rebind shortcuts, publish registry settings, or clean up any history/learning data.
+    pub fn store_engine(engine: Engine) -> std::io::Result<Self> {
+        Self::store_engine_at(&Self::file(), engine)
+    }
+
+    fn store_engine_at(file: &std::path::Path, engine: Engine) -> std::io::Result<Self> {
+        Self::patch_at(file, |object| {
+            object.insert("Engine".into(), serde_json::to_value(engine)?);
+            object.insert("Online".into(), (engine == Engine::Codex).into());
+            Ok(())
+        })
+    }
+
+    pub fn store_claude_dictation(choices: ClaudeDictation) -> Result<ClaudeDictation, String> {
+        Self::store_claude_dictation_at(&Self::file(), choices)
+    }
+
+    fn store_claude_dictation_at(file: &std::path::Path, choices: ClaudeDictation) -> Result<ClaudeDictation, String> {
+        let choices = choices.checked()?;
+        let saved = Self::patch_at(file, |object| {
+            let saved = object.entry("ClaudeDictation").or_insert_with(|| serde_json::json!({}));
+            let fields = saved.as_object_mut().ok_or(io::ErrorKind::InvalidData)?;
+            let known = serde_json::to_value(choices)?;
+            fields.extend(known.as_object().ok_or(io::ErrorKind::InvalidData)?.clone());
+            Ok(())
+        }).map_err(|_| "無法儲存 Claude 辨識偏好；原有設定未變更。")?;
+        Ok(saved.claude_dictation)
+    }
+
+    fn patch_at(file: &std::path::Path, patch: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> std::io::Result<()>) -> std::io::Result<Self> {
+        use std::io::{Error, ErrorKind, Write};
+        let bad = || Error::new(ErrorKind::InvalidData, "invalid existing settings");
+        let _guard = WRITER.lock().map_err(|_| io::Error::other("settings writer unavailable"))?;
+        let (mut doc, _) = Self::read_for_edit(file)?;
+        patch(doc.as_object_mut().ok_or_else(bad)?)?;
+        let prefs: Self = serde_json::from_value(doc.clone()).map_err(|_| bad())?;
+        if prefs.problem().is_some() { return Err(bad()); }
+        // This consent-only patch already requires an fsync before replacement. Keep the
+        // stronger guarantee; use the same size ceiling as other preference writes.
+        let parent = file.parent().ok_or_else(bad)?;
+        std::fs::create_dir_all(parent)?;
+        let mut draft = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(&mut draft, &doc)?;
+        draft.flush()?;
+        if draft.as_file().metadata()?.len() > crate::paths::storage::SETTINGS { return Err(bad()); }
+        draft.as_file().sync_all()?;
+        draft.persist(file)?;
+        Ok(prefs)
+    }
+
     /// Use this strict path before changing any live shortcut. The more lenient
     /// load() is only the runtime fallback, never permission to replace a file.
     pub fn load_for_edit() -> io::Result<Self> {
@@ -236,7 +449,7 @@ impl Settings {
 
     fn read_for_edit(file: &Path) -> io::Result<(serde_json::Value, Self)> {
         use serde_json::Value;
-        let raw: Value = match std::fs::read(file) {
+        let raw: Value = match crate::paths::storage::read(file, crate::paths::storage::SETTINGS) {
             Ok(raw) => serde_json::from_slice(&raw)?,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((Value::Object(Default::default()), Self::default())),
             Err(err) => return Err(err),
@@ -251,6 +464,9 @@ impl Settings {
         if let Some(keys) = fields.get("Hotkey").filter(|value| !value.is_null()) {
             serde_json::from_value::<Hotkey>(keys.clone()).map_err(|_| invalid())?;
         }
+        if let Some(value) = fields.get("ClaudeDictation") {
+            serde_json::from_value::<ClaudeDictation>(value.clone()).map_err(|_| invalid())?.checked().map_err(|_| invalid())?;
+        }
         let prefs: Self = serde_json::from_value(raw.clone())?;
         if prefs.problem().is_some() { return Err(invalid()); }
         Ok((raw, prefs))
@@ -258,7 +474,7 @@ impl Settings {
 
     /// The preference file and the OS have separate failure boundaries.
     pub fn store(&self) -> io::Result<()> {
-        if !self.store_file()? {
+        if !self.write_file(false)? {
             return Err(io::Error::other("settings readback failed"));
         }
         crate::sys::share_with_text_service(self.simplified, self.appearance)
@@ -266,14 +482,33 @@ impl Settings {
 
     /// Err means the replace did not happen; false means it happened but could not be verified.
     pub fn store_file(&self) -> io::Result<bool> {
-        static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = WRITER.lock().map_err(|_| io::Error::other("settings writer unavailable"))?;
-        self.store_file_at(&Self::file())
+        self.write_file(true)
     }
 
-    fn store_file_at(&self, file: &Path) -> io::Result<bool> {
+    fn write_file(&self, from_settings_page: bool) -> io::Result<bool> {
+        let _guard = WRITER.lock().map_err(|_| io::Error::other("settings writer unavailable"))?;
+        self.store_file_at(&Self::file(), from_settings_page)
+    }
+
+    fn store_file_at(&self, file: &Path, from_settings_page: bool) -> io::Result<bool> {
         use serde_json::Value;
-        let (mut stored, _) = Self::read_for_edit(file)?;
+        let (mut stored, before) = Self::read_for_edit(file)?;
+        let mut form = self.as_saved();
+        // The form is not a provider-consent change: only save_claude_dictation owns those keys.
+        form.claude_dictation = before.claude_dictation.clone();
+        if !from_settings_page {
+            // An unrelated operation (e.g. deleting a model) may hold an older settings snapshot.
+            form.keep_history = before.keep_history;
+            form.keep_claude_history = before.keep_claude_history;
+            form.right_alt_tap = before.right_alt_tap;
+            form.next_voice_script = before.next_voice_script;
+            form.float_visibility = before.float_visibility;
+            form.refine_presets = before.refine_presets.clone();
+            form.refine_preset = before.refine_preset.clone();
+        }
+        if before.claude_history_enabled() != form.claude_history_enabled() {
+            crate::history::invalidate_claude();
+        }
         // Patch known fields into the file; never expose additional on-disk fields to the webview.
         fn update(old: &mut Value, value: Value) {
             match (old, value) {
@@ -283,14 +518,10 @@ impl Settings {
                 (slot, value) => *slot = value,
             }
         }
-        update(&mut stored, serde_json::to_value(self.as_saved())?);
-        if let Some(folder) = file.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let draft = file.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::write(&draft, serde_json::to_vec(&stored)?)?;
-        std::fs::rename(&draft, file).inspect_err(|_| { let _ = std::fs::remove_file(&draft); })?;
-        Ok(std::fs::read(file).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()).as_ref() == Some(&stored))
+        update(&mut stored, serde_json::to_value(form)?);
+        use crate::paths::storage;
+        storage::replace(file, storage::SETTINGS, |out| Ok(serde_json::to_writer(out, &stored)?))?;
+        Ok(storage::read(file, storage::SETTINGS).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()).as_ref() == Some(&stored))
     }
 
     pub fn mode(&self) -> Mode {
@@ -309,23 +540,86 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overlay_policy_upgrades_without_changing_captions_or_allowing_a_stale_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"FloatCaptions":true}"#).unwrap();
+        let stale = Settings::read_for_edit(&file).unwrap().1;
+        assert_eq!(stale.float_visibility, FloatVisibility::Brief);
+        for mode in [FloatVisibility::Hidden, FloatVisibility::Always, FloatVisibility::Brief, FloatVisibility::Follow] {
+            assert!(Settings { float_visibility: mode, ..stale.clone() }.store_file_at(&file, true).unwrap());
+            assert!(stale.store_file_at(&file, false).unwrap());
+            let prefs = Settings::read_for_edit(&file).unwrap().1;
+            assert_eq!(prefs.float_visibility, mode);
+            assert!(prefs.float_captions);
+        }
+    }
+
+    #[test]
+    fn scoped_and_general_saves_preserve_unknown_claude_fields_and_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let raw = serde_json::json!({"Engine":"codex","KeepHistory":true,"KeepClaudeHistory":false,
+            "ClaudeDictation":{"language":"en","Future":17,"use_claude_login":false}});
+        std::fs::write(&file, raw.to_string()).unwrap();
+        let stale = Settings::read_for_edit(&file).unwrap().1;
+        let choice = ClaudeDictation { use_claude_login: true, language: "zh-TW".into(), ..Default::default() };
+        Settings::store_claude_dictation_at(&file, choice).unwrap();
+        let prefs = Settings { keep_claude_history: true, ..stale.clone() };
+        assert!(prefs.store_file_at(&file, true).unwrap());
+        assert!(stale.store_file_at(&file, false).unwrap());
+        let (raw, final_prefs) = Settings::read_for_edit(&file).unwrap();
+        assert_eq!(raw["ClaudeDictation"]["Future"], 17);
+        assert!(final_prefs.claude_dictation.use_claude_login && final_prefs.claude_history_enabled());
+        assert_eq!(final_prefs.claude_dictation.language, "zh-TW");
+        let damaged = r#"{"ClaudeDictation":{"trigger_key":"new-unknown-key"}}"#;
+        std::fs::write(&file, damaged).unwrap();
+        assert!(Settings::store_engine_at(&file, Engine::Local).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
+    }
+
+    #[test]
+    fn old_history_preference_is_not_consent_for_claude() {
+        let legacy: Settings = serde_json::from_str(r#"{"KeepHistory":true}"#).unwrap();
+        assert!(legacy.keep_history);
+        assert!(!legacy.claude_history_enabled());
+        let yes = Settings { keep_claude_history: true, ..legacy };
+        assert!(yes.claude_history_enabled());
+        assert!(!Settings { keep_history: false, ..yes }.claude_history_enabled());
+    }
+
+    #[test]
+    fn r05_oversize_settings_remain_untouched_instead_of_becoming_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        // The Windows append-only handle cannot resize an existing file.
+        // Build an oversized but otherwise valid JSON fixture and close it before editing.
+        let mut oversized = vec![b' '; crate::paths::storage::SETTINGS as usize + 1];
+        oversized[..2].copy_from_slice(b"{}");
+        std::fs::write(&file, &oversized).unwrap();
+        assert_eq!(Settings::read_for_edit(&file).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(Settings::default().store_file_at(&file, true).is_err());
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), crate::paths::storage::SETTINGS + 1);
+    }
+
+    #[test]
     fn save_preserves_future_fields_and_refuses_damaged_settings() {
         let dir = std::env::temp_dir().join(format!("tingzi-save-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("voice.json");
         std::fs::write(&file, r#"{"Future":[1,{"name":"甲"}],"Hotkey":{"Modifiers":3,"Key":82,"FutureKey":5}}"#).unwrap();
-        assert!(Settings::default().store_file_at(&file).unwrap());
+        assert!(Settings::default().store_file_at(&file, true).unwrap());
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(saved["Future"][1]["name"], "甲");
         assert_eq!(saved["Hotkey"]["FutureKey"], 5);
         for broken in ["{", "[]", r#"{"KeepHistory":"yes"}"#, r#"{"Engine":"future-provider"}"#, r#"{"Hotkey":{"FutureChord":[1,2]}}"#] {
             std::fs::write(&file, broken).unwrap();
             assert!(Settings::read_for_edit(&file).is_err());
-            assert!(Settings::default().store_file_at(&file).is_err());
+            assert!(Settings::default().store_file_at(&file, true).is_err());
             assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
         }
         std::fs::remove_file(file).unwrap();
-        assert!(Settings::default().store_file_at(&dir).is_err());
+        assert!(Settings::default().store_file_at(&dir, true).is_err());
         std::fs::remove_dir(dir).unwrap();
     }
 
@@ -365,6 +659,136 @@ mod tests {
         assert_eq!(saved.problem(), None);
         assert!(saved.use_phrases);
         assert_eq!(saved.engine(), Engine::Codex);
+    }
+
+    #[test]
+    fn a_saved_claude_choice_runs_codex_while_claude_is_not_offered() {
+        assert_eq!(usable_engine(Engine::Claude, false), Engine::Codex);
+        assert_eq!(usable_engine(Engine::Claude, true), Engine::Claude);
+        for engine in [Engine::Local, Engine::Codex, Engine::Api] {
+            assert_eq!(usable_engine(engine, false), engine);
+        }
+        // An upgrade from a Claude test build: the file says Claude, the recording uses Codex,
+        // and the rest of the user's choices load unchanged.
+        let prefs = Settings::runtime_choices(r#"{"Engine":"claude","Online":false,"KeepHistory":false}"#).unwrap();
+        assert!(!crate::recognise::claude::product_available());
+        assert_eq!(prefs.engine(), Engine::Codex);
+        assert!(!prefs.keep_history);
+        assert_eq!(Settings::runtime_choices(r#"{"Engine":"local"}"#).unwrap().engine(), Engine::Local);
+    }
+
+    #[test]
+    fn engine_icon_persists_only_the_choice_and_never_overwrites_invalid_state() {
+        let t=tempfile::tempdir().unwrap();
+        let file=t.path().join("settings.json");
+        std::fs::write(&file, br#"{"Engine":"codex","Online":true,"KeepHistory":false,"FutureChoice":{"value":7}}"#).unwrap();
+        let prefs=Settings::store_engine_at(&file, Engine::Claude).unwrap();
+        assert_eq!(prefs.engine(),Engine::Claude);
+        let raw:serde_json::Value=serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(raw,serde_json::json!({"Engine":"claude","Online":false,"KeepHistory":false,"FutureChoice":{"value":7}}));
+        std::fs::write(&file,b"broken").unwrap();
+        assert!(Settings::store_engine_at(&file,Engine::Codex).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(),b"broken");
+    }
+
+    #[test]
+    fn saving_claude_preferences_preserves_other_settings_and_the_current_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let old = serde_json::json!({"Engine":"codex","Online":true,"FutureKey":[3],"RefineLanguage":"en"});
+        std::fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
+        let choices = ClaudeDictation { language: "zh-TW".into(), keyterms: [" 台大醫院 ", "TNF-α inhibitor", "台大醫院", "", "🧪"]
+            .into_iter().map(str::to_owned).collect(), sound: false, ..Default::default() };
+        let saved = Settings::store_claude_dictation_at(&file, choices).unwrap();
+        assert_eq!(saved.keyterms, ["台大醫院", "TNF-α inhibitor", "🧪"]);
+        let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(serde_json::from_value::<Settings>(raw.clone()).unwrap().claude_dictation, saved);
+        raw.as_object_mut().unwrap().remove("ClaudeDictation");
+        assert_eq!(raw, old);
+    }
+
+    #[test]
+    fn damaged_new_choices_do_not_reenable_legacy_history_or_overwrite_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("voice-settings.json");
+        let bytes = r#"{"KeepHistory":false,"RefinePreset":{},"RightAltTap":"unexpected","RefinePresets":[{"Id":"shared","Name":"one","Note":"","Language":""},{"Id":"shared","Name":"two","Note":"","Language":""}]}"#;
+        std::fs::write(&file, bytes).unwrap();
+        let effective = Settings::runtime_choices(bytes).unwrap();
+        assert!(!effective.keep_history && !effective.right_alt_tap);
+        assert!(effective.refine_preset.is_none() && effective.refine_presets.is_empty());
+        assert!(Settings::read_for_edit(&file).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn earlier_preferences_keep_optional_shortcuts_off() {
+        let prefs: Settings = serde_json::from_str(r#"{"RecordKey":82,"Modifiers":3}"#).unwrap();
+        assert!(!prefs.right_alt_tap && !prefs.next_voice_script);
+        assert!(prefs.refine_presets.is_empty() && prefs.refine_preset.is_none());
+        let reserved = Settings { hotkey: Some(crate::hotkey::NEXT_SCRIPT), ..prefs };
+        assert_eq!(reserved.problem(), None);
+        assert!(Settings { next_voice_script: true, ..reserved }.problem().is_some());
+    }
+
+    #[test]
+    fn the_consent_to_use_claude_code_s_login_is_stored_like_the_other_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, br#"{"Engine":"codex","Online":true}"#).unwrap();
+        let saved = Settings::store_claude_dictation_at(
+            &file,
+            ClaudeDictation { use_claude_login: true, ..Default::default() },
+        )
+        .unwrap();
+        assert!(saved.use_claude_login);
+        let read = serde_json::from_slice::<Settings>(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(read.claude_dictation.use_claude_login);
+        // Turning it back off is stored too; nothing remembers the first yes.
+        Settings::store_claude_dictation_at(
+            &file,
+            ClaudeDictation { use_claude_login: false, ..saved },
+        )
+        .unwrap();
+        let off = serde_json::from_slice::<Settings>(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(!off.claude_dictation.use_claude_login);
+    }
+
+    #[test]
+    fn claudio_choices_default_like_claudio_and_keep_the_delay_on_its_slider() {
+        let saved: Settings = serde_json::from_str(r#"{"ClaudeDictation":{"language":"en"}}"#).unwrap();
+        let claude = &saved.claude_dictation;
+        assert!(claude.sound);
+        assert_eq!((claude.trigger_key, claude.trigger_mode, claude.hold_delay_ms), (None, crate::claudio_trigger::Mode::Hold, 200));
+        // An install from before the consent switch has no key for it, and stays off: nothing
+        // already saved, least of all the engine choice, can stand in for that consent.
+        assert!(!claude.use_claude_login);
+        let read: Settings = serde_json::from_str(
+            r#"{"ClaudeDictation":{"sound":false,"trigger_key":"f13","trigger_mode":"toggle","hold_delay_ms":5}}"#,
+        ).unwrap();
+        let claude = &read.claude_dictation;
+        assert_eq!(
+            (claude.sound, claude.trigger_key, claude.trigger_mode, claude.hold_delay_ms),
+            (false, Some(crate::claudio_trigger::Key::F13), crate::claudio_trigger::Mode::Toggle, 50)
+        );
+    }
+
+    #[test]
+    fn invalid_claude_preferences_do_not_change_the_file_or_reset_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let old = br#"{"Engine":"codex","ClaudeDictation":{"keyterms":false}}"#;
+        std::fs::write(&file, old).unwrap();
+        let prefs: Settings = serde_json::from_slice(old).unwrap();
+        assert_eq!(prefs.engine(), Engine::Codex);
+        assert_eq!(prefs.claude_dictation, ClaudeDictation::default());
+        for (lang, terms) in [
+            ("auto?", vec![]), ("", vec!["ab\ncd".into()]),
+            ("", vec!["字".repeat(81)]), ("", (0..33).map(|n| n.to_string()).collect()),
+            ("", (0..20).map(|n| format!("{n}{}", "字".repeat(78))).collect()),
+        ] {
+            assert!(Settings::store_claude_dictation_at(&file, ClaudeDictation { language: lang.into(), keyterms: terms, ..Default::default() }).is_err());
+            assert_eq!(std::fs::read(&file).unwrap(), old);
+        }
     }
 
     #[test]

@@ -1,18 +1,28 @@
 //! Microphone capture: records the chosen input and hands back 16 kHz mono WAV bytes.
 
+#[cfg(target_os = "macos")]
+use cpal_coreaudio as cpal;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::borrow::Cow;
+use std::io::{ErrorKind, Read};
+use std::ops::Range;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+pub(crate) mod b2;
+#[path = "audio/b2/native.rs"]
+pub(crate) mod b2_native;
 mod denoise;
+mod meter_lease;
+mod pcm;
 mod segments;
+use pcm::{filter_radius, mono_frames, resample_span, s16le, TARGET_RATE};
 use segments::Segmenter;
 
-const TARGET_RATE: u32 = 16_000;
 const DAMAGED: &str = "錄音資料損毀";
 const INTERRUPTED: &str = "錄音中斷";
 pub const MICROPHONE_LOST: &str = "麥克風在錄音中斷線";
@@ -74,11 +84,29 @@ pub struct SegmentAudio {
 }
 
 impl SegmentAudio {
-    pub fn encode(&self, range: std::ops::Range<usize>) -> Result<Vec<u8>, String> {
-        let samples = self.samples.lock().map_err(|_| DAMAGED.to_string())?
-            .get(range).ok_or_else(|| DAMAGED.to_string())?.to_vec();
-        let rms = sound(&samples, self.rate).map(|(start, end)| levels(&samples[start..end]).1);
-        Ok(encode(&samples, self.rate, rms, self.noise_suppression).0)
+    pub fn encode(&self, range: Range<usize>) -> Result<Vec<u8>, String> {
+        let (samples, origin, range) = self.snapshot(range.start, Some(range.end))?;
+        let body = &samples[range.start - origin..range.end - origin];
+        let rms = sound(body, self.rate).map(|(start, end)| levels(&body[start..end]).1);
+        Ok(encode_span(&samples, self.rate, origin, range, rms, self.noise_suppression).0)
+    }
+
+    fn snapshot(&self, start: usize, end: Option<usize>) -> Result<(Vec<f32>, usize, Range<usize>), String> {
+        let samples = self.samples.lock().map_err(|_| DAMAGED.to_string())?;
+        let range = start..end.unwrap_or(samples.len());
+        if samples.get(range.clone()).is_none() {
+            return Err(DAMAGED.into());
+        }
+        let margin = if self.rate == TARGET_RATE {
+            0
+        } else {
+            // A rounded output boundary can start just before the requested input;
+            // supply that sample and the FIR's neighbours, bounded by what was captured.
+            filter_radius(self.rate) + self.rate.div_ceil(TARGET_RATE) as usize + 1
+        };
+        let origin = range.start.saturating_sub(margin);
+        let end = range.end.saturating_add(margin).min(samples.len());
+        Ok((samples[origin..end].to_vec(), origin, range))
     }
 
     /// How long this many samples of the recording last.
@@ -89,15 +117,20 @@ impl SegmentAudio {
     /// The recording from sample `start` to its end, trimmed like a whole recording; None when too
     /// little sound is left there to be worth recognising. Call it after the recording has stopped.
     pub fn encode_from(&self, start: usize) -> Result<Option<Vec<u8>>, String> {
-        let samples = self.samples.lock().map_err(|_| DAMAGED.to_string())?
-            .get(start..).ok_or_else(|| DAMAGED.to_string())?.to_vec();
-        let Some((first, last)) = sound(&samples, self.rate) else { return Ok(None) };
+        let (samples, origin, range) = self.snapshot(start, None)?;
+        let body = &samples[range.start - origin..range.end - origin];
+        let Some((first, last)) = sound(body, self.rate) else { return Ok(None) };
         if shorter_than_word(last - first, self.rate) {
             return Ok(None);
         }
-        let rms = levels(&samples[first..last]).1;
-        let kept = trim_with_sound(&samples, self.rate, Some((first, last)));
-        Ok(Some(encode(kept, self.rate, Some(rms), self.noise_suppression).0))
+        let rms = levels(&body[first..last]).1;
+        let kept = trim_range(body.len(), self.rate, Some((first, last)));
+        if start == 0 {
+            // Nothing was committed: preserve the whole-recording trim/filter behaviour.
+            return Ok(Some(encode(&body[kept], self.rate, Some(rms), self.noise_suppression).0));
+        }
+        let range = start + kept.start..start + kept.end;
+        Ok(Some(encode_span(&samples, self.rate, origin, range, Some(rms), self.noise_suppression).0))
     }
 }
 
@@ -108,8 +141,22 @@ impl Recorder {
     /// Starts recording from the microphone with this name, or the Windows default when None,
     /// and fails when that microphone cannot be used: the microphone test checks this one only.
     /// `level` receives the peak of each buffer, from 0 to 1.
-    pub fn start(microphone: Option<String>, level: impl Fn(f32) + Send + 'static) -> Result<Self, String> {
-        Self::start_capture(move || open(microphone.as_deref(), level).map(|opened| (opened, None)), false, None, || {})
+    pub fn start(
+        microphone: Option<String>,
+        current: impl FnOnce() -> bool + Send + 'static,
+        level: impl Fn(f32) + Send + 'static,
+    ) -> Result<Self, String> {
+        // Stop/close requests drop the Recorder without joining its device worker. A rapid
+        // restart must wait for the native stream itself, not just the old Recorder handle.
+        static DEVICE: meter_lease::Device = meter_lease::Device::new();
+        Self::start_capture(move || {
+            let lease = DEVICE.acquire(Duration::from_secs(1))
+                .ok_or("上一輪麥克風測試仍在釋放裝置，請稍後再試。")?;
+            if !current() { return Err(INTERRUPTED.into()); }
+            let Opened { stream, samples, info, failed } = open(microphone.as_deref(), level)?;
+            // Tuple fields are dropped in order: the CPAL stream closes before the lease.
+            Ok((Opened { stream: (stream, lease), samples, info, failed }, None))
+        }, false, None, || {})
     }
 
     /// Starts a dictation. When the chosen microphone is unplugged or cannot be opened, the Windows
@@ -191,9 +238,14 @@ impl Recorder {
         }
     }
 
+    /// Signal the capture owner at the stop gesture, independently of recognition setup.
+    pub fn request_stop(&self) {
+        let _ = self.stop.send(());
+    }
+
     /// Stops recording and returns the WAV and measurements, even when the clip is too short.
     pub fn finish(self) -> Result<FinishedCapture, String> {
-        let _ = self.stop.send(());
+        self.request_stop();
         self.worker.join().map_err(|_| INTERRUPTED.to_string())?
     }
 }
@@ -402,13 +454,13 @@ fn open_device(device: &cpal::Device, level: impl Fn(f32) + Send + 'static) -> R
         ),
         cpal::SampleFormat::I16 => device.build_input_stream(
             &config.into(),
-            move |data: &[i16], _: &cpal::InputCallbackInfo| keep(&mut data.iter().map(|&s| f32::from(s) / 32768.0)),
+            move |data: &[i16], _: &cpal::InputCallbackInfo| keep(&mut data.iter().copied().map(pcm::normalized_i16)),
             mark_failed,
             None,
         ),
         cpal::SampleFormat::U16 => device.build_input_stream(
             &config.into(),
-            move |data: &[u16], _: &cpal::InputCallbackInfo| keep(&mut data.iter().map(|&s| (f32::from(s) - 32768.0) / 32768.0)),
+            move |data: &[u16], _: &cpal::InputCallbackInfo| keep(&mut data.iter().copied().map(pcm::normalized_u16)),
             mark_failed,
             None,
         ),
@@ -421,19 +473,10 @@ fn open_device(device: &cpal::Device, level: impl Fn(f32) + Send + 'static) -> R
 
 fn capture_mono(samples: &mut Vec<f32>, frames: impl Iterator<Item = f32>, channels: usize, limit: usize) -> f32 {
     let mut peak = 0f32;
-    let mut sum = 0f32;
-    let mut count = 0usize;
-    for sample in frames {
-        sum += sample;
-        count += 1;
-        if count == channels {
-            let mono = sum / channels as f32;
-            peak = peak.max(mono.abs());
-            if samples.len() < limit {
-                samples.push(mono);
-            }
-            sum = 0.0;
-            count = 0;
+    for mono in mono_frames(frames, channels) {
+        peak = peak.max(mono.abs());
+        if samples.len() < limit {
+            samples.push(mono);
         }
     }
     peak
@@ -485,14 +528,15 @@ fn trim(samples: &[f32], rate: u32) -> &[f32] {
 }
 
 fn trim_with_sound(samples: &[f32], rate: u32, speech: Option<(usize, usize)>) -> &[f32] {
-    let Some((first, last)) = speech else { return samples };
+    &samples[trim_range(samples.len(), rate, speech)]
+}
+
+fn trim_range(len: usize, rate: u32, speech: Option<(usize, usize)>) -> Range<usize> {
+    let Some((first, last)) = speech else { return 0..len };
     let margin = rate as usize / 4;
     let start = first.saturating_sub(margin);
-    let end = (last + margin).min(samples.len());
-    if end - start < rate as usize * 3 / 10 {
-        return samples;
-    }
-    &samples[start..end]
+    let end = (last + margin).min(len);
+    if end - start < rate as usize * 3 / 10 { 0..len } else { start..end }
 }
 
 fn levels(samples: &[f32]) -> (f64, f64) {
@@ -504,29 +548,37 @@ fn levels(samples: &[f32]) -> (f64, f64) {
 }
 
 fn encode(samples: &[f32], rate: u32, speech_rms: Option<f64>, noise_suppression: bool) -> (Vec<u8>, i32) {
+    encode_span(samples, rate, 0, 0..samples.len(), speech_rms, noise_suppression)
+}
+
+fn encode_span(
+    samples: &[f32], rate: u32, origin: usize, range: Range<usize>,
+    speech_rms: Option<f64>, noise_suppression: bool,
+) -> (Vec<u8>, i32) {
     if noise_suppression {
-        let cleaned = denoise::suppress(&resample(samples, rate));
-        encode_with_gain(&cleaned, TARGET_RATE, speech_rms)
+        let cleaned = denoise::suppress(&resample_span(samples, rate, origin, range));
+        encode_with_gain(&cleaned, TARGET_RATE, 0, 0..cleaned.len(), speech_rms)
     } else {
-        encode_with_gain(samples, rate, speech_rms)
+        encode_with_gain(samples, rate, origin, range, speech_rms)
     }
 }
 
-fn encode_with_gain(samples: &[f32], rate: u32, speech_rms: Option<f64>) -> (Vec<u8>, i32) {
-    let Some(rms) = speech_rms else { return (wav(&resample(samples, rate)), 0) };
+fn encode_with_gain(samples: &[f32], rate: u32, origin: usize, range: Range<usize>, speech_rms: Option<f64>) -> (Vec<u8>, i32) {
+    let Some(rms) = speech_rms else { return (wav(&resample_span(samples, rate, origin, range)), 0) };
     let gain = (0.1 / rms).clamp(1.0, 10.0);
     let mut gained = if gain > 1.0 {
         Cow::Owned(samples.iter().map(|&sample| (f64::from(sample) * gain) as f32).collect())
     } else {
         Cow::Borrowed(samples)
     };
-    if exceeds_peak_limit(&gained) {
+    // FIR padding is not part of this segment's level decision.
+    if exceeds_peak_limit(&gained[range.start - origin..range.end - origin]) {
         limit_peaks(gained.to_mut());
     }
-    let mut output = resample(&gained, rate);
+    let mut output = resample_span(&gained, rate, origin, range);
     // The anti-aliasing filter can overshoot its input peaks.
     if rate > TARGET_RATE && exceeds_peak_limit(&output) {
-        limit_peaks(&mut output);
+        limit_peaks(output.to_mut());
     }
     (wav(&output), (20.0 * gain.log10()).round() as i32)
 }
@@ -548,81 +600,9 @@ fn limit_peaks(samples: &mut [f32]) {
     }
 }
 
-fn resample(samples: &[f32], rate: u32) -> Vec<f32> {
-    if rate == TARGET_RATE || samples.is_empty() {
-        return samples.to_vec();
-    }
-    let step = f64::from(rate) / f64::from(TARGET_RATE);
-    let length = (samples.len() as u64 * u64::from(TARGET_RATE) / u64::from(rate)) as usize;
-    if rate > TARGET_RATE {
-        return downsample(samples, rate, step, length);
-    }
-    (0..length)
-        .map(|i| {
-            let at = i as f64 * step;
-            let left = at as usize;
-            let right = (left + 1).min(samples.len() - 1);
-            let mix = (at - left as f64) as f32;
-            samples[left] * (1.0 - mix) + samples[right] * mix
-        })
-        .collect()
-}
-
-fn downsample(samples: &[f32], rate: u32, step: f64, length: usize) -> Vec<f32> {
-    use std::f64::consts::PI;
-
-    if length == 0 {
-        return Vec::new();
-    }
-    let cutoff = 7_400.0 / f64::from(rate);
-    let radius = ((12.0 * step).ceil() as usize).min(512);
-    let taps = 2 * radius + 1;
-    let (mut a, mut b) = (rate, TARGET_RATE);
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    // Use exact phases for common device rates, with bounded tables for unusual WAV rates.
-    let phases = (TARGET_RATE / a).min(256);
-    let mut kernels = Vec::with_capacity(phases as usize * taps);
-    for phase in 0..phases {
-        let frac = f64::from(phase) / f64::from(phases);
-        let start = kernels.len();
-        let mut sum = 0.0;
-        for tap in 0..taps {
-            let offset = tap as f64 - radius as f64 - frac;
-            let sinc_at = 2.0 * PI * cutoff * offset;
-            let sinc = if sinc_at == 0.0 { 1.0 } else { sinc_at.sin() / sinc_at };
-            let angle = PI * offset / radius as f64;
-            let window = if offset.abs() <= radius as f64 {
-                0.42 + 0.5 * angle.cos() + 0.08 * (2.0 * angle).cos()
-            } else {
-                0.0
-            };
-            let weight = 2.0 * cutoff * sinc * window;
-            sum += weight;
-            kernels.push(weight as f32);
-        }
-        for weight in &mut kernels[start..] {
-            *weight /= sum as f32;
-        }
-    }
-
-    (0..length).map(|i| {
-        let at = i as u64 * u64::from(rate);
-        let center = (at / u64::from(TARGET_RATE)) as usize;
-        let remainder = (at % u64::from(TARGET_RATE)) as u32;
-        let phase = (remainder * phases / TARGET_RATE) as usize;
-        let kernel = &kernels[phase * taps..][..taps];
-        if center >= radius && center + radius < samples.len() {
-            let frame = &samples[center - radius..][..taps];
-            frame.iter().zip(kernel).map(|(sample, weight)| sample * weight).sum()
-        } else {
-            kernel.iter().enumerate().map(|(tap, weight)| {
-                let index = (center + tap).saturating_sub(radius).min(samples.len() - 1);
-                samples[index] * weight
-            }).sum()
-        }
-    }).collect()
+#[cfg(test)]
+fn resample(samples: &[f32], rate: u32) -> Cow<'_, [f32]> {
+    resample_span(samples, rate, 0, 0..samples.len())
 }
 
 fn wav(samples: &[f32]) -> Vec<u8> {
@@ -641,14 +621,73 @@ fn wav(samples: &[f32]) -> Vec<u8> {
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data.to_le_bytes());
     for sample in samples {
-        out.extend_from_slice(&((sample.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+        out.extend_from_slice(&s16le(*sample));
     }
     out
+}
+
+// Ten minutes at 48 kHz in stereo PCM16 fits both limits. The independent mono
+// budget also bounds the extra gain buffer when a low-width or high-rate file expands.
+const MAX_IMPORT_BYTES: usize = 128 * 1024 * 1024;
+const MAX_MONO_SAMPLES: usize = MAX_IMPORT_BYTES / size_of::<f32>();
+const IMPORT_SIZE: &str = "WAV 音檔超過 128 MiB，請分段匯入";
+const IMPORT_MONO: &str = "WAV 解碼後的音訊太大，請分段匯入";
+const IMPORT_DURATION: &str = "WAV 音檔超過 10 分鐘，請分段匯入";
+
+/// Both file entry points use the same budgets, before invoking any recogniser.
+pub fn import_wav(path: &Path, noise_suppression: bool) -> Result<Vec<u8>, String> {
+    let unreadable = |_| "無法讀取這個音檔".to_string();
+    // Check the path before open (e.g. a named pipe is not a WAV file) and
+    // use the opened regular file's length, not a potentially stale path stat.
+    if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+        return Err("請選擇一般 WAV 檔案".into());
+    }
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let meta = file.metadata().map_err(unreadable)?;
+    if !meta.is_file() {
+        return Err("請選擇一般 WAV 檔案".into());
+    }
+    let bytes = read_import(file, meta.len())?;
+    normalise(&bytes, noise_suppression)
+}
+
+fn read_import(mut reader: impl Read, reported_len: u64) -> Result<Vec<u8>, String> {
+    let len = usize::try_from(reported_len).ok().filter(|&n| n <= MAX_IMPORT_BYTES)
+        .ok_or(IMPORT_SIZE)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).map_err(|_| "讀取音檔時記憶體不足")?;
+    bytes.resize(len, 0);
+    // Read at most len + one probe byte, even if the file grows. Do not
+    // silently transcribe a prefix or reserve another buffer to detect EOF.
+    let changed = "讀取時音檔不完整或已變動，請重新選取";
+    reader.read_exact(&mut bytes).map_err(|_| changed)?;
+    match reader.read_exact(&mut [0]) {
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(bytes),
+        Ok(()) => Err(changed.into()),
+        Err(_) => Err("無法讀取這個音檔".into()),
+    }
+}
+
+/// Check the actual input frames and the worst-case resampled output *before* allocating mono,
+/// gain, denoise or PCM output. Budget full input, never just its trimmed speech span.
+fn import_frame_budget(frames: usize, rate: u32) -> Result<(), &'static str> {
+    if frames > MAX_MONO_SAMPLES {
+        return Err(IMPORT_MONO);
+    }
+    let source = frames as u64;
+    let duration_limit = u64::from(rate) * LONGEST_SECONDS as u64;
+    if source > duration_limit {
+        return Err(IMPORT_DURATION);
+    }
+    // With a nonzero rate and this duration bound, resample produces at most
+    // LONGEST_SECONDS * TARGET_RATE samples (19,200,044 bytes as PCM16 WAV).
+    Ok(())
 }
 
 /// Turns any PCM or float WAV file into the 16 kHz mono form the recognisers expect.
 pub fn normalise(file: &[u8], noise_suppression: bool) -> Result<Vec<u8>, String> {
     let unreadable = || "無法讀取這個 WAV 音檔".to_string();
+    if file.len() > MAX_IMPORT_BYTES { return Err(IMPORT_SIZE.into()); }
     if file.len() < 12 || &file[0..4] != b"RIFF" || &file[8..12] != b"WAVE" {
         return Err(unreadable());
     }
@@ -656,18 +695,20 @@ pub fn normalise(file: &[u8], noise_suppression: bool) -> Result<Vec<u8>, String
     let mut at = 12;
     while at + 8 <= file.len() {
         let size = u32::from_le_bytes(file[at + 4..at + 8].try_into().unwrap()) as usize;
-        let body = &file[at + 8..(at + 8 + size).min(file.len())];
+        let start = at + 8;
+        let end = start.checked_add(size).filter(|&end| end <= file.len()).ok_or_else(unreadable)?;
+        let body = &file[start..end];
         match &file[at..at + 4] {
             b"fmt " if body.len() >= 16 => format = Some(body),
             b"data" => data = Some(body),
             _ => {}
         }
-        at += 8 + size + (size & 1);
+        at = end + (size & 1);
     }
     let (format, data) = (format.ok_or_else(unreadable)?, data.ok_or_else(unreadable)?);
     let word = |at: usize| u16::from_le_bytes([format[at], format[at + 1]]);
     let mut kind = word(0);
-    let channels = usize::from(word(2).max(1));
+    let channels = usize::from(word(2));
     let rate = u32::from_le_bytes(format[4..8].try_into().unwrap());
     let bits = word(14);
     if kind == 0xFFFE && format.len() >= 26 {
@@ -684,11 +725,14 @@ pub fn normalise(file: &[u8], noise_suppression: bool) -> Result<Vec<u8>, String
             _ => return None,
         })
     };
-    if rate == 0 || width == 0 || sample(&[0; 4]).is_none() {
+    if channels == 0 || rate == 0 || width == 0 || sample(&[0; 4]).is_none() {
         return Err("不支援這個 WAV 的格式，請轉成 PCM".into());
     }
+    let frame_bytes = width * channels; // Supported widths <= 4, channels is a u16.
+    if data.len() % frame_bytes != 0 { return Err(unreadable()); }
+    import_frame_budget(data.len() / frame_bytes, rate)?;
     let mono: Vec<f32> = data
-        .chunks_exact(width * channels)
+        .chunks_exact(frame_bytes)
         .map(|frame| frame.chunks_exact(width).filter_map(&sample).sum::<f32>() / channels as f32)
         .collect();
     if mono.is_empty() {
@@ -807,6 +851,77 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_encoded_segments_preserve_sample_phase_and_duration() {
+        for rate in [44_100, 48_000] {
+            let input: Vec<f32> = (0..12_037)
+                .map(|i| 0.25 + 0.17 * (i as f32 * 0.19).sin())
+                .collect();
+            let audio = SegmentAudio { samples: Arc::new(Mutex::new(input.clone())), rate, noise_suppression: false };
+            let cuts = [0, 1600, 3201, 4037, 7771, input.len()];
+            let whole = wav(&resample(&input, rate));
+            let mut joined = Vec::new();
+            for pair in cuts.windows(2) {
+                let encoded = audio.encode(pair[0]..pair[1]).unwrap();
+                joined.extend_from_slice(&encoded[44..]);
+            }
+            assert_eq!(joined.len(), whole.len() - 44, "{rate} Hz: inaccurate split sample count");
+            assert!(joined == whole[44..], "{rate} Hz: changed phase or FIR context at a seam");
+        }
+    }
+
+    #[test]
+    fn mature_segment_output_does_not_change_as_capture_grows() {
+        for rate in [8_000, 16_000, 44_100, 48_000] {
+            let input: Vec<f32> = (0..17_271)
+                .map(|i| 0.25 + 0.17 * (i as f32 * 0.19).sin())
+                .collect();
+            let range = 1811..8477;
+            let prefix = range.end + 128;
+            let audio = SegmentAudio {
+                samples: Arc::new(Mutex::new(input[..prefix].to_vec())),
+                rate,
+                noise_suppression: false,
+            };
+            let (snapshot, origin, span) = audio.snapshot(range.start, Some(range.end)).unwrap();
+            assert!(origin > 0, "{rate} Hz: copied earlier recording");
+            assert_eq!(span, range);
+            assert!(snapshot.len() <= range.len() + 256);
+            let first = audio.encode(range.clone()).unwrap();
+            audio.samples.lock().unwrap().extend_from_slice(&input[prefix..]);
+            assert!(first == audio.encode(range).unwrap(), "{rate} Hz: mature output changed");
+        }
+    }
+
+    #[test]
+    fn a_peak_outside_filter_support_does_not_limit_the_segment() {
+        let rate = 48_000;
+        let range = 60..6060;
+        let samples = Arc::new(Mutex::new(vec![0.85; 6120]));
+        let audio = SegmentAudio { samples: samples.clone(), rate, noise_suppression: false };
+        let expected = audio.encode(range.clone()).unwrap();
+        // It is in the snapshot's padding, but earlier than the first output's
+        // FIR support (60 - 36). It must not alter any sample of the segment.
+        samples.lock().unwrap()[22] = 1.0;
+        assert!(audio.encode(range).unwrap() == expected);
+    }
+
+    #[test]
+    fn fallback_tail_keeps_its_absolute_sample_boundary() {
+        for rate in [44_100, 48_000] {
+            let input: Vec<f32> = (0..24_037)
+                .map(|i| 0.25 + 0.17 * (i as f32 * 0.19).sin())
+                .collect();
+            let start = 3201;
+            let audio = SegmentAudio { samples: Arc::new(Mutex::new(input.clone())), rate, noise_suppression: false };
+            let full = wav(&resample(&input, rate));
+            let expected = &full[44 + (start * TARGET_RATE as usize / rate as usize) * 2..];
+            let tail = audio.encode_from(start).unwrap().unwrap();
+            assert_eq!(tail.len() - 44, expected.len(), "{rate} Hz: wrong tail sample count");
+            assert!(tail[44..] == *expected, "{rate} Hz: shifted or replayed tail");
+        }
+    }
+
+    #[test]
     fn segments_and_wav_files_use_their_own_speech_level() {
         let quiet = vec![0.02; 16_000];
         let mut samples = vec![0.5; 16_000];
@@ -825,7 +940,7 @@ mod tests {
                 .map(|i| 0.06 * (i as f32 * 0.71).sin())
                 .collect();
             let rms = Some(levels(&samples).1);
-            assert_eq!(encode(&samples, rate, rms, false), encode_with_gain(&samples, rate, rms));
+            assert_eq!(encode(&samples, rate, rms, false), encode_with_gain(&samples, rate, 0, 0..samples.len(), rms));
         }
     }
 
@@ -904,20 +1019,79 @@ mod tests {
         }
     }
 
+    struct TestMicrophone(Sender<()>);
+
+    impl Drop for TestMicrophone {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    #[test]
+    fn requesting_stop_releases_capture_while_the_recognition_caller_is_still_busy() {
+        let (closed, released) = mpsc::channel();
+        let recorder = Recorder::start_capture(
+            move || Ok((test_input(TestMicrophone(closed), Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None)),
+            false, None, || {},
+        ).unwrap();
+        recorder.request_stop();
+        // The recognition worker has not called finish() yet.
+        assert_eq!(released.recv_timeout(Duration::from_secs(2)), Ok(()));
+        assert!(recorder.finish().unwrap().wav.is_ok());
+    }
+
+    #[test]
+    fn finishing_a_short_capture_releases_the_microphone_before_draining_its_tail() {
+        let (closed, released) = mpsc::channel();
+        let (tail_seen, tail) = mpsc::channel();
+        let (complete, completion) = mpsc::channel();
+        let recorder = Recorder::start_capture(
+            move || Ok((test_input(TestMicrophone(closed), Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None)),
+            false,
+            Some((1, Box::new(move |event, _| {
+                if let SegmentEvent::Ready(segment) = event {
+                    tail_seen.send(segment).unwrap();
+                    completion.recv_timeout(Duration::from_secs(2)).unwrap();
+                }
+            }))),
+            || {},
+        ).unwrap();
+
+        assert_eq!(released.try_recv(), Err(mpsc::TryRecvError::Empty));
+        let finished = thread::spawn(move || recorder.finish());
+        let segment = tail.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!((segment.recording_id, segment.sequence, segment.end), (1, 1, 4000));
+        assert_eq!(released.try_recv(), Ok(()), "capture must be closed while the tail is still pending");
+        complete.send(()).unwrap();
+        assert!(finished.join().unwrap().unwrap().wav.is_ok());
+        assert!(tail.try_recv().is_err(), "the final segment must not be repeated");
+    }
+
+    #[test]
+    fn cancelling_a_short_capture_releases_the_microphone_without_draining() {
+        let (closed, released) = mpsc::channel();
+        let (notice, notified) = mpsc::channel();
+        let recorder = Recorder::start_capture(
+            move || Ok((test_input(TestMicrophone(closed), Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None)),
+            false,
+            Some((1, Box::new(move |event, _| { let _ = notice.send(event); }))),
+            || {},
+        ).unwrap();
+
+        assert_eq!(released.try_recv(), Err(mpsc::TryRecvError::Empty));
+        drop(recorder);
+        assert_eq!(released.recv_timeout(Duration::from_secs(2)), Ok(()));
+        assert!(matches!(notified.recv_timeout(Duration::from_secs(2)), Err(mpsc::RecvTimeoutError::Disconnected)));
+    }
+
     #[test]
     fn stream_failure_closes_capture_before_requesting_recognition() {
-        struct Stream(Sender<()>);
-        impl Drop for Stream {
-            fn drop(&mut self) {
-                self.0.send(()).unwrap();
-            }
-        }
         let (closed, stream_closed) = mpsc::channel();
         let (notify, notified) = mpsc::channel();
         let speech = vec![0.25; 4000];
         let opened_samples = Arc::new(Mutex::new(speech.clone()));
         let recorder = Recorder::start_capture(
-            move || Ok((test_input(Stream(closed), opened_samples, 16_000), None)),
+            move || Ok((test_input(TestMicrophone(closed), opened_samples, 16_000), None)),
             false,
             None,
             move || {
@@ -1056,6 +1230,48 @@ mod tests {
     }
 
     #[test]
+    fn wav_import_accepts_a_short_regular_file_without_changing_its_audio() {
+        use std::io::Write;
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("tingzi-r01-{}-{:?}.wav", std::process::id(), std::thread::current().id()));
+        let wav = wav(&vec![0.25; 4_000]);
+        std::fs::File::create_new(&path).unwrap().write_all(&wav).unwrap();
+        let actual = import_wav(&path, false);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(actual, normalise(&wav, false));
+        assert!(import_wav(&dir, false).is_err());
+    }
+
+    #[test]
+    fn wav_import_reads_only_observed_length_and_one_probe() {
+        use std::io::Cursor;
+        let data = b"abcdef";
+        let mut growing = Cursor::new(data);
+        assert_eq!(read_import(Cursor::new(data), 6).unwrap(), data);
+        assert!(read_import(Cursor::new(data), 7).is_err());
+        assert!(read_import(&mut growing, 2).is_err());
+        assert_eq!(growing.position(), 3); // never consumed the remainder
+        let mut empty = Cursor::new([]);
+        assert_eq!(read_import(&mut empty, MAX_IMPORT_BYTES as u64 + 1).unwrap_err(), IMPORT_SIZE);
+        assert_eq!(empty.position(), 0);
+    }
+
+    #[test]
+    fn wav_import_budgets_check_the_full_input_before_decoding() {
+        assert_eq!(import_frame_budget(48_000 * LONGEST_SECONDS, 48_000), Ok(()));
+        assert_eq!(import_frame_budget(48_000 * LONGEST_SECONDS + 1, 48_000), Err(IMPORT_DURATION));
+        assert_eq!(import_frame_budget(MAX_MONO_SAMPLES + 1, 96_000), Err(IMPORT_MONO));
+        // Small fixtures; no large allocation required to exercise the header checks.
+        let mut file = wav(&vec![0.25; 4_000]); // a quarter-second syllable stays valid
+        assert!(normalise(&file, false).is_ok());
+        file[24..28].copy_from_slice(&1u32.to_le_bytes());
+        file[28..32].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(normalise(&file, false).unwrap_err(), IMPORT_DURATION);
+        file.pop();
+        assert!(normalise(&file, false).is_err_and(|s| s.contains("無法讀取")));
+    }
+
+    #[test]
     fn other_wav_formats_become_16k_mono() {
         // One second of 8 kHz stereo 16-bit silence.
         let frames = 8_000u32;
@@ -1121,7 +1337,12 @@ mod tests {
     #[test]
     fn resampling_at_the_target_rate_preserves_each_sample() {
         let input = [0.125, -0.75, 0.0, 0.25];
-        assert_eq!(resample(&input, 16_000), input);
+        let full = resample(&input, 16_000);
+        assert!(matches!(full, Cow::Borrowed(_)));
+        assert_eq!(full.as_ref(), &input);
+        let offset_span = resample_span(&input, 16_000, 100, 101..103);
+        assert!(matches!(offset_span, Cow::Borrowed(_)));
+        assert_eq!(offset_span.as_ref(), &input[1..3]);
     }
 
     #[test]

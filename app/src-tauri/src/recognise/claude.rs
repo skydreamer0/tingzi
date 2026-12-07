@@ -1,0 +1,675 @@
+//! Admission fails closed while there is no supported Claude voice provider. Saved choices,
+//! consent and the local Lab cannot register an implementation in the production app.
+use super::{
+    adapter::{Adapter, Transport},
+    auth::AuthProblem,
+    claude_transport,
+    coordinator::Provider,
+    opening::{OpenSignal, OpenSlot, Opening},
+    session::Failure,
+};
+#[cfg(test)]
+use super::{auth, claude_transport::{Dial, DialError}};
+use crate::settings::ClaudeDictation;
+use std::{
+    num::NonZeroU64,
+    sync::{
+        atomic::{AtomicU8, Ordering::SeqCst},
+        Arc, LazyLock, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+pub(crate) const PRODUCT_UNAVAILABLE: &str =
+    "此版本未開放 Claude 語音辨識，不會讀取 Claude Code 的登入或傳送錄音。請選其他辨識方式。";
+pub(crate) const WAV_UNSUPPORTED: &str = "Claude 目前沒有音檔辨識入口。";
+const REWRITE_UNSUPPORTED: &str = "Claude 目前沒有語音改寫入口。";
+
+#[derive(Clone, Copy)]
+pub(crate) enum Action {
+    Dictate,
+    Wav,
+    Rewrite,
+}
+
+#[derive(Clone, Copy)]
+struct Capabilities {
+    /// Canonical explicit locales. Automatic detection is separately verified.
+    languages: &'static [&'static str],
+    auto_language: bool,
+    max_keyterms: usize,
+    max_keyterm_bytes: usize,
+}
+
+impl Capabilities {
+    fn accept(&self, choices: &ClaudeDictation) -> Result<(), &'static str> {
+        if (choices.language.is_empty() && !self.auto_language)
+            || (!choices.language.is_empty()
+                && !self.languages.contains(&choices.language.as_str()))
+        {
+            return Err("Claude 不支援目前選擇的辨識語言。");
+        }
+        if choices.keyterms.len() > self.max_keyterms
+            || choices.keyterms.iter().map(String::len).sum::<usize>() > self.max_keyterm_bytes
+        {
+            return Err("Claude 不支援目前設定的專業詞彙數量。");
+        }
+        Ok(())
+    }
+}
+
+/// The provider owns its supported auth and secure wire transport. Only explicit provider
+/// completion, translated by that transport for the bound server session, may reach the Gate.
+trait Approved: Sync {
+    fn capabilities(&self) -> Capabilities;
+    /// Check local eligibility only, with no network or new authentication flow.
+    fn readiness(&self) -> Result<(), &'static str>;
+    /// Blocking DNS/auth/upgrade is allowed only here, on the single opener thread.
+    /// Use the OpenSignal for bounded operations and abort before vs. after I/O. Return a
+    /// movable wire; production polls it without blocking the capture thread. RoundControl
+    /// remains available for cancel-aware writes after the opener has handed off the wire.
+    fn open(
+        &self,
+        run: NonZeroU64,
+        options: &ClaudeDictation,
+        cancel: RoundControl,
+        opening: OpenSignal,
+    ) -> Result<Box<dyn Transport + Send>, Failure>;
+}
+
+/// What a user has to do before this unofficial integration may run at all. Written for the
+/// settings page, so it names the controls as they appear there.
+pub(crate) const NEEDS_OPT_IN: &str =
+    "Claude 語音輸入是非官方整合，預設關閉。請先在「Claude 設定」開啟「使用 Claude Code 的登入」。";
+
+/// Registration is a product code decision, not a flag the user, environment or CLI can set.
+/// A supported provider must be explicitly registered before any sign-in checks can occur.
+fn registered() -> Option<&'static dyn Approved> {
+    None
+}
+
+pub(crate) fn product_available() -> bool {
+    registered().is_some()
+}
+
+/// Keep the historical adapter for local verification without putting a production
+/// credential source in this registration module.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct VoiceStream {
+    sign_in: &'static dyn auth::Source,
+}
+
+/// The service's answer to the last upgrade when it refused the sign-in, shown in place of the
+/// generic connection error (Claudio: the key icon). Taken once by the round that reports it.
+static REFUSED: Mutex<Option<AuthProblem>> = Mutex::new(None);
+
+fn take_refusal() -> Option<AuthProblem> {
+    REFUSED.lock().ok()?.take()
+}
+
+#[cfg(test)]
+fn user_agent() -> String {
+    // Claudio sends `claudio/1.3 (macOS)`; the port names itself and the platform it runs on.
+    format!(
+        "tingzi/{} ({})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS
+    )
+}
+
+#[cfg(test)]
+impl Approved for VoiceStream {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            // Claude Code always sends a language; Tingzi's settings offer zh-TW as well as en.
+            // Whether the service honours zh-TW, and whether it uses the vocabulary hints at all,
+            // is part of the real-service acceptance, not something verified here.
+            languages: &["en", "zh-TW"],
+            auto_language: false,
+            max_keyterms: claude_transport::MAX_KEYTERMS,
+            max_keyterm_bytes: 2048,
+        }
+    }
+
+    fn readiness(&self) -> Result<(), &'static str> {
+        auth::problem_from(self.sign_in).map_or(Ok(()), |problem| Err(problem.message()))
+    }
+
+    fn open(
+        &self,
+        run: NonZeroU64,
+        options: &ClaudeDictation,
+        cancel: RoundControl,
+        opening: OpenSignal,
+    ) -> Result<Box<dyn Transport + Send>, Failure> {
+        let bearer = auth::round_from(self.sign_in).map_err(|_| Failure::Transport)?;
+        let url =
+            claude_transport::voice_stream_url(claude_transport::VOICE_STREAM_URL, &options.language)
+                .ok_or(Failure::Protocol)?;
+        let agent = user_agent();
+        let dial = Dial {
+            url: &url,
+            bearer: bearer.expose(),
+            user_agent: &agent,
+            keyterms: &options.keyterms,
+        };
+        let stopped = || opening.cancelled() || cancel.cancelled();
+        match claude_transport::dial(run, &dial, opening.deadline(), &stopped) {
+            Ok(stream) => Ok(Box::new(stream)),
+            Err(DialError::Refused(status)) => {
+                if let (Some(problem), Ok(mut slot)) = (auth::refused(status), REFUSED.lock()) {
+                    *slot = Some(problem);
+                }
+                Err(Failure::Transport)
+            }
+            Err(other) => Err(other.into()),
+        }
+    }
+}
+
+struct Accepted {
+    service: &'static dyn Approved,
+    options: ClaudeDictation,
+}
+
+fn select(action: Action, choices: &ClaudeDictation) -> Result<Accepted, &'static str> {
+    match action {
+        Action::Dictate => {}
+        Action::Wav => return Err(WAV_UNSUPPORTED),
+        Action::Rewrite => return Err(REWRITE_UNSUPPORTED),
+    }
+    // Consent before the sign-in: a round that was never allowed should say so, not blame the login.
+    let service = registered().ok_or(PRODUCT_UNAVAILABLE)?;
+    if !choices.use_claude_login {
+        return Err(NEEDS_OPT_IN);
+    }
+    let options = choices.clone().checked()?;
+    service.capabilities().accept(&options)?;
+    service.readiness()?;
+    Ok(Accepted { service, options })
+}
+
+pub(crate) fn problem(action: Action, choices: &ClaudeDictation) -> Option<&'static str> {
+    select(action, choices).err()
+}
+
+pub(crate) fn prepare(choices: &ClaudeDictation) -> Result<Admitted, &'static str> {
+    let picked = select(Action::Dictate, choices)?;
+    Ok(Admitted {
+        picked,
+        ctl: RoundControl::default(),
+    })
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct RoundControl(Arc<AtomicU8>);
+const CONNECTING: u8 = 0;
+const RECORDING: u8 = 1;
+const STOPPING: u8 = 2;
+const CANCELLED: u8 = 3;
+
+impl RoundControl {
+    pub(crate) fn recording(&self) -> bool {
+        self.0.load(SeqCst) < STOPPING
+    }
+    fn connecting(&self) -> bool {
+        self.0.load(SeqCst) == CONNECTING
+    }
+    pub(crate) fn stopping(&self) -> bool {
+        self.0.load(SeqCst) == STOPPING
+    }
+    pub(crate) fn cancelled(&self) -> bool {
+        self.0.load(SeqCst) == CANCELLED
+    }
+    pub(crate) fn cancel(&self) {
+        self.0.store(CANCELLED, SeqCst);
+    }
+
+    fn ready_at(&self, observed: Instant, deadline: Instant) -> bool {
+        observed < deadline
+            && matches!(
+                self.0.compare_exchange(CONNECTING, RECORDING, SeqCst, SeqCst),
+                Ok(_) | Err(STOPPING)
+            )
+    }
+
+    /// A release seals the audio, even while connecting. A second stop explicitly cancels.
+    pub(crate) fn toggle(&self) {
+        let _ = self.0.fetch_update(SeqCst, SeqCst, |state| {
+            Some(if state < STOPPING {
+                STOPPING
+            } else {
+                CANCELLED
+            })
+        });
+    }
+}
+
+pub(crate) struct Admitted {
+    picked: Accepted,
+    ctl: RoundControl,
+}
+
+impl Admitted {
+    pub(crate) fn control(&self) -> RoundControl {
+        self.ctl.clone()
+    }
+
+    /// An empty preference is auto-language only when the provider declared support.
+    /// "und" is the gate's local language tag, not a forced provider wire parameter.
+    pub(crate) fn gate_language(&self) -> &str {
+        if self.picked.options.language.is_empty() {
+            "und"
+        } else {
+            &self.picked.options.language
+        }
+    }
+}
+
+static OPEN_SLOT: LazyLock<Arc<OpenSlot>> = LazyLock::new(Arc::default);
+
+struct WorkerProvider<'a> {
+    candidate: &'a Admitted,
+    connect_by: Instant,
+}
+
+impl Provider for WorkerProvider<'_> {
+    type Round = Adapter<Opening<Box<dyn Transport + Send>>>;
+
+    fn preflight(&self, _: &str) -> Result<(), Failure> {
+        if !self.candidate.ctl.recording()
+            || Instant::now() >= self.connect_by
+            || !OPEN_SLOT.available()
+        {
+            return Err(Failure::Transport);
+        }
+        self.candidate
+            .picked
+            .service
+            .readiness()
+            .map_err(|_| Failure::Transport)?;
+        if !self.candidate.ctl.recording() || Instant::now() >= self.connect_by {
+            return Err(Failure::Transport);
+        }
+        Ok(())
+    }
+
+    fn start_round(&self, run: NonZeroU64, language: &str) -> Result<Self::Round, Failure> {
+        let deadline = self.connect_by;
+        // No opener exists yet. Do not start a new session for a gesture already released.
+        if !self.candidate.ctl.recording() || Instant::now() >= deadline {
+            return Err(Failure::Transport);
+        }
+        let service = self.candidate.picked.service;
+        let options = self.candidate.picked.options.clone();
+        let cancel = self.candidate.ctl.clone();
+        let wire = Opening::start(
+            OPEN_SLOT.clone(),
+            deadline,
+            || {},
+            move |opening| {
+                if cancel.cancelled() {
+                    return Err(Failure::Transport);
+                }
+                service.open(run, &options, cancel, opening)
+            },
+        )?;
+        Adapter::with_preroll(run, language, wire, CONNECT_SECONDS)
+    }
+}
+
+#[derive(Default)]
+struct SpeakCue {
+    capture_seen: bool,
+    shown: bool,
+}
+
+impl SpeakCue {
+    /// True on the first recording tick with native frames and an open service.
+    fn tick(&mut self, step: &crate::audio::b2::source::Step, recording: bool) -> bool {
+        use crate::audio::b2::source::Step;
+        self.capture_seen |= matches!(step, Step::Consumed(n) if *n > 0);
+        if self.shown || !self.capture_seen || !recording {
+            return false;
+        }
+        self.shown = true;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speak_cue_waits_for_native_frames_and_the_service_once() {
+        use crate::audio::b2::source::Step;
+        let mut mic_first = SpeakCue::default();
+        assert!(!mic_first.tick(&Step::Consumed(64), false));
+        assert!(mic_first.tick(&Step::Closed, true));
+        assert!(!mic_first.tick(&Step::Consumed(64), true));
+        let mut network_first = SpeakCue::default();
+        assert!(!network_first.tick(&Step::Closed, true));
+        assert!(!network_first.tick(&Step::Consumed(0), true));
+        assert!(network_first.tick(&Step::Consumed(64), true));
+        let mut stopped = SpeakCue::default();
+        assert!(!stopped.tick(&Step::Consumed(64), false));
+        assert!(!stopped.tick(&Step::Closed, false));
+    }
+
+    #[test]
+    fn saved_preferences_and_consent_do_not_register_a_product_provider() {
+        assert!(!product_available());
+        for consent in [false, true] {
+            let choices = ClaudeDictation {
+                language: "zh-TW".into(),
+                keyterms: vec!["台大醫院".into()],
+                trigger_key: Some(crate::claudio_trigger::Key::Space),
+                use_claude_login: consent,
+                ..Default::default()
+            };
+            assert_eq!(problem(Action::Dictate, &choices), Some(PRODUCT_UNAVAILABLE));
+            assert_eq!(prepare(&choices).err(), Some(PRODUCT_UNAVAILABLE));
+            assert_eq!(problem(Action::Wav, &choices), Some(WAV_UNSUPPORTED));
+            assert_eq!(problem(Action::Rewrite, &choices), Some(REWRITE_UNSUPPORTED));
+        }
+    }
+
+    /// A sign-in source with nothing to give, so no round it admits can reach the network.
+    struct SignedOut;
+    impl auth::Source for SignedOut {
+        fn current(&self) -> Result<auth::SignIn, AuthProblem> {
+            Err(AuthProblem::SignedOut)
+        }
+    }
+    static SIGNED_OUT: SignedOut = SignedOut;
+
+    #[test]
+    fn the_ported_helper_needs_a_sign_in_before_any_connection() {
+        let options = ClaudeDictation {
+            language: "zh-TW".into(),
+            keyterms: vec!["台大醫院".into()],
+            ..ClaudeDictation::default()
+        };
+        let service = VoiceStream { sign_in: &SIGNED_OUT };
+        assert!(service.capabilities().accept(&options).is_ok());
+        assert_eq!(service.readiness(), Err(AuthProblem::SignedOut.message()));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let slot = Arc::new(OpenSlot::default());
+        let mut wire = Opening::start(
+            slot,
+            deadline,
+            || {},
+            move |signal| {
+                service.open(
+                    NonZeroU64::new(1).unwrap(),
+                    &options,
+                    RoundControl::default(),
+                    signal,
+                )
+            },
+        )
+        .unwrap();
+        let mut answer = Ok(());
+        while Instant::now() < deadline && answer.is_ok() {
+            answer = wire.wait();
+        }
+        assert_eq!(answer, Err(Failure::Transport));
+        assert!(take_refusal().is_none());
+        assert!(user_agent().starts_with("tingzi/"));
+    }
+
+    #[test]
+    fn the_historical_adapter_preserves_its_supported_limits() {
+        let support = VoiceStream { sign_in: &SIGNED_OUT }.capabilities();
+        assert_eq!(support.max_keyterms, claude_transport::MAX_KEYTERMS);
+        assert_eq!(support.languages, &["en", "zh-TW"]);
+    }
+
+    #[test]
+    fn unverified_language_and_terms_are_not_silently_sent_or_ignored() {
+        let support = Capabilities {
+            languages: &["en"],
+            auto_language: false,
+            max_keyterms: 1,
+            max_keyterm_bytes: 8,
+        };
+        let mut choices = ClaudeDictation::default();
+        assert!(support.accept(&choices).is_err());
+        choices.language = "zh-TW".into();
+        assert!(support.accept(&choices).is_err());
+        choices.language = "en".into();
+        assert!(support.accept(&choices).is_ok());
+        choices.keyterms = vec!["超過八元組".into()];
+        assert!(support.accept(&choices).is_err());
+        choices.keyterms = vec!["醫院".into(), "ECG".into()];
+        assert!(support.accept(&choices).is_err());
+        choices.keyterms.pop();
+        assert!(support.accept(&choices).is_ok());
+    }
+
+    #[test]
+    fn cancel_wins_against_late_ready_and_second_stop() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(2);
+        let c = RoundControl::default();
+        c.toggle();
+        assert!(c.ready_at(now, deadline));
+        assert!(c.stopping() && !c.recording());
+        c.toggle();
+        assert!(!c.ready_at(now, deadline));
+        assert!(c.cancelled());
+        let c = RoundControl::default();
+        assert!(c.ready_at(now, deadline));
+        c.toggle();
+        assert!(c.stopping() && !c.recording());
+        c.toggle();
+        assert!(c.cancelled());
+    }
+
+    #[test]
+    fn elapsed_ready_tick_cannot_activate_recording_after_start_deadline() {
+        let before_tick = Instant::now();
+        let deadline = before_tick + Duration::from_millis(1);
+        // The round was eligible before polling, but Ready processing (which can include
+        // a pre-roll write) returned at/after the deadline.
+        assert!(before_tick < deadline);
+        for observed in [deadline, deadline + Duration::from_millis(1)] {
+            let ctl = RoundControl::default();
+            assert!(!ctl.ready_at(observed, deadline));
+            ctl.toggle();
+            assert!(!ctl.ready_at(observed, deadline));
+        }
+    }
+}
+
+pub(crate) enum Update<T> {
+    Capturing,
+    Level(f32),
+    Ready,
+    /// A non-fatal service problem (Claudio's warning icon). Recording continues.
+    Notice(claude_transport::ServiceNotice),
+    Finalizing,
+    Preview(crate::streaming_preview::Preview),
+    Done(Option<(T, super::presentation::ConfirmedText)>),
+    Recovered(super::session::RecoveredDraft),
+    Cancelled,
+    Error(String),
+}
+
+/// How long a connection may take before the round gives up. Measured on the real service with this
+/// computer's Claude Code sign-in (2026-12-01): the upgrade answered in 0.85–1.33 s, so two seconds
+/// left no room for a cold lookup or slower link. Bound the captured onset to this same window;
+/// a failed or timed-out connection must never deliver a truncated result.
+pub(super) const CONNECT_SECONDS: u8 = 4;
+const CONNECT_LIMIT: Duration = Duration::from_secs(CONNECT_SECONDS as u64);
+const FINALIZATION_LIMIT: Duration = Duration::from_secs(10);
+
+impl Admitted {
+    /// Owns CPAL and the selected provider off the UI thread for this exact generation.
+    /// Completion posts the final result before the independent transport close handshake.
+    pub(crate) fn run<T>(
+        self,
+        id: NonZeroU64,
+        target: T,
+        microphone: Option<&str>,
+        mut emit: impl FnMut(Update<T>),
+    ) {
+        use super::{
+            controls::Status, coordinator::Coordinator, native_coordinator::NativeStartError,
+        };
+        use crate::audio::b2::source::Step;
+
+        let mut owner = Coordinator::default();
+        if !self.ctl.recording() {
+            return emit(Update::Cancelled);
+        }
+        let connect_by = Instant::now() + CONNECT_LIMIT;
+        let provider = WorkerProvider {
+            candidate: &self,
+            connect_by,
+        };
+        let started = owner.begin_native(
+            id,
+            Some(&provider),
+            target,
+            None,
+            self.gate_language(),
+            microphone,
+        );
+        if self.ctl.cancelled() || (started.is_err() && self.ctl.stopping()) {
+            owner.cancel(id);
+            return emit(Update::Cancelled);
+        }
+        if Instant::now() >= connect_by {
+            owner.cancel(id);
+            return emit(Update::Error("Claude 連線逾時，未開始辨識。".into()));
+        }
+        match started {
+            Ok(_) => {}
+            Err(NativeStartError::Microphone(reason)) => return emit(Update::Error(reason)),
+            Err(NativeStartError::Provider(_)) => {
+                return emit(Update::Error("無法開始 Claude 語音辨識。".into()))
+            }
+        };
+        emit(Update::Capturing);
+        let began = Instant::now();
+        let mut level_at = began;
+        let mut stop_by = None;
+        let mut version = owner.controls().preview.version();
+        let mut notices = 0;
+        let mut speak_cue = SpeakCue::default();
+        let mut ready_checked = false;
+        loop {
+            if let Some((seq, notice)) = claude_transport::latest_notice(id) {
+                if seq > notices {
+                    notices = seq;
+                    emit(Update::Notice(notice));
+                }
+            }
+            if self.ctl.cancelled() {
+                owner.cancel(id);
+                return emit(Update::Cancelled);
+            }
+            if !ready_checked && Instant::now() >= connect_by {
+                owner.cancel(id);
+                return emit(Update::Error("Claude 連線逾時，未開始辨識。".into()));
+            }
+            // Claudio ends the round when its helper reports `closed` mid-recording.
+            if self.ctl.recording() && claude_transport::take_peer_ended(id) {
+                self.ctl.toggle();
+            }
+            if self.ctl.recording()
+                && began.elapsed() >= Duration::from_secs(crate::audio::LONGEST_SECONDS as u64)
+            {
+                self.ctl.toggle();
+            }
+            if self.ctl.stopping() && stop_by.is_none() {
+                owner.stop_preserving_preroll(id);
+                stop_by = Some(Instant::now() + FINALIZATION_LIMIT);
+                emit(Update::Finalizing);
+            }
+            if stop_by.is_some_and(|at| Instant::now() >= at) {
+                owner.cancel(id);
+                return emit(Update::Error("Claude 未在期限內送回同一輪定稿。".into()));
+            }
+            match owner.tick(id) {
+                Ok((_, Some(mut complete))) => {
+                    if self.ctl.cancelled() {
+                        complete.round.cancel();
+                        return emit(Update::Cancelled);
+                    }
+                    // pump may include a bounded write; do not publish a final that arrived
+                    // after the overall stop deadline even if the provider already buffered it.
+                    if stop_by.is_some_and(|at| Instant::now() >= at) {
+                        complete.round.cancel();
+                        return emit(Update::Error("Claude 未在期限內送回同一輪定稿。".into()));
+                    }
+                    emit(match complete.result {
+                        super::controls::RoundEnd::Confirmed(delivery) => Update::Done(delivery),
+                        super::controls::RoundEnd::Recovered(draft) => Update::Recovered(draft),
+                    });
+                    complete.round.finish_close();
+                    return;
+                }
+                Ok((step, None)) => {
+                    if level_at.elapsed() >= Duration::from_millis(40) {
+                        let peak = owner.take_level();
+                        if !self.ctl.stopping() { emit(Update::Level(peak)); }
+                        level_at = Instant::now();
+                    }
+                    let ui = owner.controls();
+                    let cue = speak_cue.tick(&step, self.ctl.connecting() && ui.status == Status::Recording);
+                    // An early release cannot cue the user to speak, but its pending handshake
+                    // must still satisfy the same deadline before the recorded audio can finalize.
+                    if !ready_checked && (cue || (self.ctl.stopping()
+                        && matches!(ui.status, Status::Recording | Status::Finalizing)))
+                    {
+                        // Even a nonblocking read may be followed by the Adapter's bounded
+                        // pre-roll write. Check again before publishing Ready to the desktop.
+                        if !self.ctl.ready_at(Instant::now(), connect_by) {
+                            owner.cancel(id);
+                            return emit(if self.ctl.cancelled() {
+                                Update::Cancelled
+                            } else {
+                                Update::Error("Claude 連線逾時，未開始辨識。".into())
+                            });
+                        }
+                        ready_checked = true;
+                        if cue && self.ctl.recording() {
+                            emit(Update::Ready);
+                        }
+                    }
+                    if ui.preview.version() != version {
+                        version = ui.preview.version();
+                        if !self.ctl.cancelled() {
+                            emit(Update::Preview(ui.preview.clone()));
+                        }
+                    }
+                    if !matches!(step, Step::Consumed(_)) {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+                Err(_) if self.ctl.cancelled() => return emit(Update::Cancelled),
+                Err(Failure::CaptureTimeout) => {
+                    return emit(Update::Error("麥克風未正常停止，本輪未交付文字。".into()))
+                }
+                Err(Failure::MissingFinal) => {
+                    return emit(Update::Error("Claude 未送回同一輪定稿。".into()))
+                }
+                Err(Failure::Protocol) => {
+                    return emit(Update::Error(
+                        "Claude 語音回傳順序異常，本輪未交付文字。".into(),
+                    ))
+                }
+                Err(Failure::Transport) => {
+                    return emit(Update::Error(match take_refusal() {
+                        Some(problem) => problem.message().into(),
+                        None => "Claude 語音連線或錄音中斷，本輪未交付文字。".into(),
+                    }))
+                }
+            }
+        }
+    }
+}

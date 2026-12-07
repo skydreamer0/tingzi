@@ -154,6 +154,17 @@ pub struct Requests {
 }
 
 impl Requests {
+    /// Commit fast, in-memory live text only while the queue may still accept this answer.
+    /// The closure must not wait, call the queue, or touch the desktop.
+    pub fn commit_live<T>(&self, commit: impl FnOnce() -> T) -> Option<T> {
+        let queue = self.queue.lock().unwrap();
+        (queue.status == Status::Active).then(commit)
+    }
+
+    pub fn active(&self) -> bool {
+        self.queue.lock().unwrap().status == Status::Active
+    }
+
     pub fn submit(
         self: &Arc<Self>,
         sequence: usize,
@@ -178,7 +189,7 @@ impl Requests {
         };
         let requests = self.clone();
         std::thread::spawn(move || {
-            let cancelled = || requests.queue.lock().unwrap().status != Status::Active;
+            let cancelled = || !requests.active();
             loop {
                 if cancelled() {
                     return;
@@ -418,6 +429,84 @@ mod tests {
             wait_started.recv_timeout(Duration::from_secs(5)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
+    }
+
+    #[test]
+    fn repeated_short_sessions_quarantine_late_words_between_recordings() {
+        for cycle in 0..48 {
+            let previous = Arc::new(Requests::default());
+            let (started, running) = mpsc::channel();
+            let (release, ready) = mpsc::channel();
+            let (published, updates) = mpsc::channel();
+            let ready = Mutex::new(ready);
+            previous.submit(1, 0..1, move |_, _| {
+                started.send(()).unwrap();
+                ready.lock().unwrap().recv().unwrap();
+                Ok("old response".into())
+            }, move |queue| published.send((queue.pending(), queue.sentences().len())).unwrap());
+            running.recv_timeout(Duration::from_secs(5)).unwrap();
+            // Repeat delivery of the same sentence notification; no second request/preview.
+            previous.submit(1, 0..1, |_, _| panic!("duplicate request"), |_| panic!("duplicate preview"));
+            if cycle % 2 == 0 {
+                previous.cancel();
+                assert_eq!(previous.finish(), Transcript::Cancelled);
+            } else {
+                previous.fallback(|_| {});
+                assert_eq!(previous.finish(), Transcript::FullRecording);
+            }
+
+            // A new recording starts immediately, while the previous provider call still owns its worker.
+            let next = Arc::new(Requests::default());
+            let payload = format!("fresh {cycle}");
+            next.submit(1, 0..1, {
+                let payload = payload.clone();
+                move |_, _| Ok(payload.clone())
+            }, |_| {});
+            release.send(()).unwrap();
+            assert_eq!(next.finish(), Transcript::Sentences(payload));
+            assert_eq!(updates.recv_timeout(Duration::from_secs(5)), Ok((1, 0)));
+            assert_eq!(updates.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected));
+        }
+    }
+
+    #[test]
+    fn a_late_worker_cannot_change_live_text_or_its_audio_boundary_after_close() {
+        for cancel in [false, true] {
+            let requests = Arc::new(Requests::default());
+            let typing = Arc::new(Mutex::new(crate::live::Typing::default()));
+            assert!(requests.commit_live(|| typing.lock().unwrap().add("先前定稿", 10)).is_some());
+            let (started, in_flight) = mpsc::channel();
+            let (release, blocked) = mpsc::channel();
+            let blocked = Mutex::new(blocked);
+            let (applied, result) = mpsc::channel();
+            let worker = requests.clone();
+            let live = typing.clone();
+            requests.submit(
+                1,
+                10..20,
+                move |range, _| {
+                    started.send(()).unwrap();
+                    blocked.lock().unwrap().recv().unwrap();
+                    let text = "遲到尾句";
+                    let committed = worker.commit_live(|| live.lock().unwrap().add(text, range.end));
+                    applied.send(committed.is_some()).unwrap();
+                    Ok(text.into())
+                },
+                |_| {},
+            );
+            in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
+            if cancel {
+                requests.cancel();
+                assert_eq!(requests.finish(), Transcript::Cancelled);
+            } else {
+                requests.fallback(|_| {});
+                assert_eq!(requests.finish(), Transcript::FullRecording);
+            }
+            release.send(()).unwrap();
+            assert_eq!(result.recv_timeout(Duration::from_secs(5)), Ok(false));
+            let typing = typing.lock().unwrap();
+            assert_eq!((typing.text(), typing.heard_to()), ("先前定稿".into(), 10));
+        }
     }
 
     #[test]

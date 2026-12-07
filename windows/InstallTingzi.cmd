@@ -2,13 +2,20 @@
 setlocal EnableExtensions
 rem Run this file from a complete extracted package, using Windows Run as administrator.
 if "%ProgramW6432%"=="" exit /b 2
+if not exist "%~dp0VerifyTingzi.ps1" exit /b 4
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0VerifyTingzi.ps1" -Root "%~dp0." -FilesOnly >nul
+if errorlevel 1 exit /b 4
 set "TARGET=%ProgramW6432%\Tingzi"
+rem The installer passes /hold-upgrade when it will check the new voice program before keeping
+rem the upgrade; it then runs TingziVersion.exe confirm or revert with the folder printed here.
+set "HOLD="
+if /i "%~3"=="/hold-upgrade" set "HOLD=--hold"
 reg query "HKLM\SOFTWARE\Classes\CLSID\{B6ECF4B2-9955-4C24-9BA8-3F7641F0792B}\InprocServer32" /ve /reg:64 >nul 2>&1
 if not errorlevel 1 (
-  "%~dp0TingziVersion.exe" upgrade || exit /b
+  "%~dp0TingziVersion.exe" upgrade %HOLD% || exit /b
   rem Earlier versions did not declare these; without them Windows will not add the keyboard from Settings.
   "%~dp0TingziSetup64.exe" categories
-  call :voiceShortcuts || exit /b
+  call :voiceShortcuts "%~2" || exit /b
   call :keyboards
   exit /b 0
 )
@@ -31,13 +38,18 @@ for %%f in (Tingzi.cin phrases.txt McBopomofo-LICENSE.txt ACKNOWLEDGEMENTS.md) d
 "%TARGET%\TingziSetup32.exe" install || goto failed
 rem Each install loads its DLL and verifies its TSF profile. A new status process can still see
 rem the pre-install profile list. The upgrade below checks the persisted bindings in both views.
-"%~dp0TingziVersion.exe" upgrade || goto failed
-call :voiceShortcuts || exit /b
+"%~dp0TingziVersion.exe" upgrade || (
+  rem Incomplete rollback has its own recovery folder; do not remove these bindings.
+  if errorlevel 11 if not errorlevel 12 exit /b 11
+  goto failed
+)
+call :voiceShortcuts "%~2" || exit /b
 call :keyboards
 echo Tingzi Zhuyin and voice input installed. Use Win+Space to select it.
 if /i not "%~1"=="/quiet" pause
 exit /b 0
 :voiceShortcuts
+if /i "%~1"=="/original-user-shortcuts" exit /b 0
 powershell.exe -NoProfile -NonInteractive -File "%~dp0VoiceShortcuts.ps1"
 exit /b
 :keyboards

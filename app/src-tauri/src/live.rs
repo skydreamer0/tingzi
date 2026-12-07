@@ -10,6 +10,7 @@ use crate::streaming_asr::join;
 #[derive(Default)]
 pub struct Typing {
     rule: Option<AppRule>,
+    tidy_boundaries: bool,
     pieces: Vec<String>,
     typed: String,
     /// The sample position up to which the recording has been recognised.
@@ -19,13 +20,28 @@ pub struct Typing {
 }
 
 impl Typing {
-    pub fn new(rule: Option<AppRule>) -> Self {
-        Self { rule, ..Self::default() }
+    pub fn new(rule: Option<AppRule>, tidy_boundaries: bool) -> Self {
+        Self { rule, tidy_boundaries, ..Self::default() }
     }
 
     /// Adds the finished text of the next piece, which ends at sample `end` of the recording.
     pub fn add(&mut self, piece: &str, end: usize) {
-        self.pieces.push(piece.trim().to_owned());
+        let mut piece = piece.trim();
+        if self.tidy_boundaries {
+            if let Some(previous) = self.pieces.iter_mut().rev().find(|piece| !piece.is_empty()) {
+                if previous.ends_with('，') {
+                    // A trailing comma was held back from the field. Coalesce only
+                    // the marks straddling this seam, without revisiting typed text.
+                    piece = piece.trim_start_matches('，');
+                    if let Some(tail) = piece.strip_prefix('。').filter(|tail| !tail.starts_with('。')) {
+                        previous.pop();
+                        previous.push('。');
+                        piece = tail.trim_start_matches('，');
+                    }
+                }
+            }
+        }
+        self.pieces.push(piece.to_owned());
         self.heard_to = end;
     }
 
@@ -54,7 +70,13 @@ impl Typing {
 
     /// What to type now; None when there is nothing, the user has moved away, or the recording is over.
     pub fn next(&self) -> Option<String> {
-        Some(self.waiting()).filter(|waiting| !waiting.is_empty() && !self.away && !self.ended)
+        let mut waiting = self.waiting();
+        // Everything except the last comma can arrive immediately. Stop/fallback
+        // uses text(), which includes a comma that was never resolved by another piece.
+        if self.tidy_boundaries && waiting.ends_with('，') {
+            waiting.pop();
+        }
+        Some(waiting).filter(|waiting| !waiting.is_empty() && !self.away && !self.ended)
     }
 
     pub fn note_typed(&mut self, text: &str) {
@@ -121,10 +143,57 @@ mod tests {
         assert_eq!(typing.waiting(), "已經停止");
     }
 
+    fn capture_piece(typing: &mut Typing, heard: &str, end: usize) -> String {
+        typing.add(&crate::tidy::tidy(heard), end);
+        let appended = typing.next().unwrap_or_default();
+        typing.note_typed(&appended);
+        appended
+    }
+
+    #[test]
+    fn late_seam_marks_do_not_rewrite_already_typed_text_or_touch_numeric_punctuation() {
+        let mut typing = Typing::new(None, true);
+        assert_eq!(capture_piece(&mut typing, "前段，", 10), "前段");
+        assert_eq!(capture_piece(&mut typing, "，，。ASR 1.25 1,200", 20), "。ASR 1.25 1,200");
+        assert_eq!(typing.typed(), "前段。ASR 1.25 1,200");
+        assert_eq!(typing.waiting(), "");
+        assert_eq!(typing.heard_to(), 20);
+    }
+
+    #[test]
+    fn waiting_comma_survives_stop_and_an_unresolved_suffix() {
+        let mut typing = Typing::new(None, true);
+        assert_eq!(capture_piece(&mut typing, "前段，", 10), "前段");
+        typing.end();
+        assert_eq!(typing.next(), None);
+        assert_eq!(typing.text(), "前段，");
+        assert_eq!(typing.waiting(), "，");
+        assert_eq!(typing.heard_to(), 10);
+        typing.add("。ASR", usize::MAX); // Only the not-yet-recognised fallback audio.
+        assert_eq!(typing.typed(), "前段");
+        assert_eq!(typing.waiting(), "。ASR");
+        assert_eq!(typing.next(), None); // Fallback remains for the final delivery.
+    }
+
+    #[test]
+    fn punctuation_only_pieces_and_ellipses_do_not_drop_words_or_reorder_the_tail() {
+        let mut typing = Typing::new(None, true);
+        assert_eq!(capture_piece(&mut typing, "前段，", 10), "前段");
+        assert_eq!(capture_piece(&mut typing, "，，", 20), "");
+        assert_eq!(typing.heard_to(), 20);
+        assert_eq!(capture_piece(&mut typing, "…ASR", 30), "，…ASR");
+        let mut raw = Typing::new(None, false);
+        raw.add("前段，", 10);
+        assert_eq!(raw.next().unwrap(), "前段，");
+        raw.note_typed("前段，");
+        raw.add("。ASR", 20);
+        assert_eq!(raw.next().unwrap(), "。ASR"); // Never applies with speech cleanup off.
+    }
+
     #[test]
     fn a_dropped_closing_stop_returns_before_the_next_piece() {
         let rule = AppRule { drop_final_stop: true, ..AppRule::default() };
-        let mut typing = Typing::new(Some(rule));
+        let mut typing = Typing::new(Some(rule), false);
         typing.add("你好。", 10);
         assert_eq!(typing.next().as_deref(), Some("你好"));
         typing.note_typed("你好");

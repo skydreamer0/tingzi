@@ -1,0 +1,21 @@
+.voice-profile-controls {
+  min-inline-size: 0;
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.voice-profile-controls .group { flex-wrap: wrap; }
+.voice-profile-controls label { overflow-wrap: anywhere; }
+.voice-profile-controls input[type="search"],
+.voice-profile-controls input[type="text"],
+.voice-profile-controls textarea,
+.voice-profile-controls select { max-inline-size: 100%; }
+.voice-profile-results {
+  max-block-size: 12em;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding-inline: 8px;
+}
+.voice-profile-prompts > label { display: grid; gap: 4px; }

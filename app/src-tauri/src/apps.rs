@@ -5,7 +5,8 @@
 
 use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{io, path::{Path, PathBuf}};
+use crate::paths::storage;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
@@ -25,6 +26,11 @@ pub struct AppRule {
     pub refine_note: String,
     /// The language refined text comes out in here; None follows the main settings. Codes as in the main settings.
     pub refine_language: Option<String>,
+    pub refine_preset: Option<String>,
+    /// None follows the full list of enabled categories; Some([]) selects only ungrouped terms.
+    pub voice_word_categories: Option<Vec<String>>,
+    /// Only the installed Windows Zhuyin service consumes this field.
+    pub english_lock: bool,
 }
 
 /// The most characters a program's note may have.
@@ -35,7 +41,7 @@ pub fn own_file() -> PathBuf {
 }
 
 /// Rules without a program are dropped, and an unknown delivery mode falls back to the main setting.
-fn cleaned(rules: Vec<AppRule>) -> Vec<AppRule> {
+pub(crate) fn cleaned(rules: Vec<AppRule>) -> Vec<AppRule> {
     let mut kept: Vec<AppRule> = Vec::new();
     for mut rule in rules {
         rule.program = rule.program.trim().to_string();
@@ -52,21 +58,49 @@ fn cleaned(rules: Vec<AppRule>) -> Vec<AppRule> {
     kept
 }
 
-pub fn load(file: &Path) -> Vec<AppRule> {
-    let saved = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-    cleaned(saved)
+#[cfg(test)]
+fn load(file: &Path) -> Vec<AppRule> {
+    editable(file).unwrap_or_default()
+}
+
+pub(crate) fn editable(file: &Path) -> io::Result<Vec<AppRule>> {
+    match storage::read(file, storage::SETTINGS) {
+        Ok(bytes) => Ok(cleaned(serde_json::from_slice(&bytes)?)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Replaces the file in one step, so a crash never leaves half a list.
 pub fn save(file: &Path, rules: &[AppRule]) -> std::io::Result<()> {
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let draft = file.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&draft, serde_json::to_string_pretty(&cleaned(rules.to_vec()))?)?;
-    std::fs::rename(&draft, file).inspect_err(|_| {
-        let _ = std::fs::remove_file(&draft);
+    editable(file)?;
+    storage::replace(file, storage::SETTINGS, |out| {
+        serde_json::to_writer_pretty(out, &cleaned(rules.to_vec())).map_err(io::Error::from)
     })
+}
+
+pub(crate) fn sync_english_lock(rules: &[AppRule]) -> io::Result<()> {
+    if crate::sys::PLATFORM != "windows" { return Ok(()); }
+    crate::sys::set_english_lock_programs(&english_lock_programs(rules))
+}
+
+fn english_lock_programs(rules: &[AppRule]) -> Vec<String> {
+    rules.iter().filter(|rule| rule.english_lock).map(|rule| rule.program.clone()).collect()
+}
+
+/// Delivery may keep an old Prompt, but not an old consent or an old destination.
+pub(crate) fn permits_text_request(captured: &Settings, latest: &Settings, rule: Option<&AppRule>, rewriting: bool) -> bool {
+    let opt_in = if rewriting { latest.rewrite_selection } else { rule.and_then(|rule| rule.refine).unwrap_or(latest.refine) };
+    opt_in && captured.refine_url == latest.refine_url && captured.refine_model == latest.refine_model
+}
+
+pub(crate) fn validate_profiles(rules: &[AppRule]) -> Result<(), String> {
+    if rules.iter().any(|rule| rule.refine_preset.as_deref().is_some_and(|id| !crate::words::valid_profile_id(id))
+        || rule.voice_word_categories.as_ref().is_some_and(|ids| ids.len() > 32
+            || ids.iter().any(|id| !crate::words::valid_profile_id(id)))) {
+        return Err("選用的潤稿模式或語音熱詞分類無效。".into());
+    }
+    Ok(())
 }
 
 /// The rule for a program file name, if the user made one.
@@ -77,15 +111,21 @@ pub fn find<'a>(rules: &'a [AppRule], program: &str) -> Option<&'a AppRule> {
 
 /// The main choices with the rule's overrides on top.
 pub fn effective(prefs: &Settings, rule: Option<&AppRule>) -> Settings {
-    let Some(rule) = rule else { return prefs.clone() };
+    let mut choice = prefs.clone();
+    let preset = rule.and_then(|it| it.refine_preset.as_deref()).or(prefs.refine_preset.as_deref());
+    // An explicitly missing app preset uses the original global note and
+    // language, not a different named preset. The app's explicit language
+    // and note retain their legacy effect.
+    crate::refine::apply_preset(&mut choice, &prefs.refine_presets, preset);
+    let Some(rule) = rule else { return choice };
     Settings {
         tidy: rule.tidy.unwrap_or(prefs.tidy),
         simplified: rule.simplified.unwrap_or(prefs.simplified),
         delivery_mode: rule.delivery_mode.or(prefs.delivery_mode),
         refine: rule.refine.unwrap_or(prefs.refine),
-        refine_language: rule.refine_language.clone().unwrap_or_else(|| prefs.refine_language.clone()),
+        refine_language: rule.refine_language.clone().unwrap_or_else(|| choice.refine_language.clone()),
         refine_app_note: rule.refine_note.clone(),
-        ..prefs.clone()
+        ..choice
     }
 }
 
@@ -149,6 +189,54 @@ mod tests {
         // An unknown language follows the main settings, and a long note is cut to size.
         let odd = cleaned(vec![AppRule { refine_language: Some("klingon".into()), refine_note: "長".repeat(300), ..rule("a.exe") }]);
         assert_eq!((odd[0].refine_language.clone(), odd[0].refine_note.chars().count()), (None, LONGEST_NOTE));
+    }
+
+    #[test]
+    fn named_modes_preserve_per_app_language_and_fall_back_when_missing() {
+        let global = crate::refine::PromptPreset { id: "plain".into(), name: "口語".into(),
+            note: "精簡".into(), language: "".into() };
+        let app = crate::refine::PromptPreset { id: "business".into(), name: "商務".into(),
+            note: "正式".into(), language: "en".into() };
+        let prefs = Settings { refine_preset: Some(global.id.clone()), refine_presets: vec![global, app],
+            refine_note: "舊說明".into(), ..Settings::default() };
+        let terminal = AppRule { refine: Some(false), refine_preset: Some("business".into()),
+            refine_language: Some("zh-TW".into()), ..rule("Code.exe") };
+        let local = effective(&prefs, Some(&terminal));
+        assert_eq!((&*local.refine_note, &*local.refine_language, local.refine), ("正式", "zh-TW", false));
+        assert_eq!(effective(&prefs, None).refine_note, "精簡");
+        let stale = AppRule { refine_preset: Some("missing".into()), ..terminal };
+        assert_eq!(effective(&prefs, Some(&stale)).refine_note, "舊說明");
+    }
+
+    #[test]
+    fn a_case_insensitive_later_rule_wins_for_english_lock_too() {
+        let rules = cleaned(vec![AppRule { english_lock: true, ..rule("Code.exe") }, rule("code.exe")]);
+        assert!(english_lock_programs(&rules).is_empty());
+        assert_eq!(rules, vec![rule("code.exe")]);
+    }
+
+    #[test]
+    fn an_older_round_cannot_send_after_text_permission_or_destination_changes() {
+        let agreed = Settings { refine: true, rewrite_selection: true, refine_model: "model".into(), ..Settings::default() };
+        let withdrawn = Settings { refine: false, rewrite_selection: false, ..agreed.clone() };
+        assert!(!permits_text_request(&agreed, &withdrawn, None, false));
+        assert!(!permits_text_request(&agreed, &withdrawn, None, true));
+        assert!(!permits_text_request(&agreed, &agreed, Some(&AppRule { refine: Some(false), ..rule("Code.exe") }), false));
+        assert!(!permits_text_request(&agreed, &Settings { refine_model: "other".into(), ..agreed.clone() }, None, false));
+        assert!(permits_text_request(&agreed, &Settings { refine_note: "new".into(), ..agreed.clone() }, None, false));
+    }
+
+    #[test]
+    fn older_app_rules_keep_new_options_off_and_corrupt_files_are_not_replaced() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("app-rules.json");
+        std::fs::write(&file, r#"[{"Program":"Code.exe","Refine":false}]"#).unwrap();
+        let loaded = editable(&file).unwrap();
+        assert!(loaded[0].voice_word_categories.is_none() && loaded[0].refine_preset.is_none());
+        assert!(!loaded[0].english_lock);
+        std::fs::write(&file, b"{invalid").unwrap();
+        assert!(save(&file, &loaded).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{invalid");
     }
 
     #[test]

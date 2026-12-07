@@ -1,11 +1,17 @@
 #include "profile.h"
 #include "engine.h"
+#include <iterator>
 #include <memory>
 #include <initguid.h>
 #include <inputscope.h>
 #include "candidates.h"
 #include "composition_line.h"
 #include "journal.h"
+#include "english_lock.h"
+#include "status_bar.h"
+#ifndef TINGZI_STANDALONE
+#include "float_profile.h"
+#endif
 using namespace tingzi;
 namespace {
 HMODULE module;
@@ -32,7 +38,31 @@ public:
     STDMETHODIMP_(ULONG) Release() override {long n=InterlockedDecrement(&refs);if(!n)delete this;return n;}
     STDMETHODIMP DoEditSession(TfEditCookie ec) override;
 };
-class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCompositionSink, public ITfThreadMgrEventSink, public ITfTextLayoutSink {
+#ifndef TINGZI_STANDALONE
+class FloatRead final:public ITfEditSession {
+    long refs=1;
+    Service* owner;
+    ComPtr<ITfContext> context;
+    const std::uint64_t generation;
+    const FloatOwner window;
+public:
+    FloatRead(Service*,ITfContext*,std::uint64_t,FloatOwner);
+    ~FloatRead();
+    STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
+        if(!out)return E_POINTER;
+        *out=nullptr;if(iid!=IID_IUnknown && iid!=IID_ITfEditSession)return E_NOINTERFACE;
+        *out=static_cast<ITfEditSession*>(this);AddRef();return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override {return InterlockedIncrement(&refs);}
+    STDMETHODIMP_(ULONG) Release() override {auto n=InterlockedDecrement(&refs);if(!n)delete this;return n;}
+    STDMETHODIMP DoEditSession(TfEditCookie ec) override;
+};
+#endif
+class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCompositionSink, public ITfThreadMgrEventSink, public ITfTextLayoutSink, public ITfCompartmentEventSink, public ModeOwner
+#ifndef TINGZI_STANDALONE
+    , public ITfInputProcessorProfileActivationSink
+#endif
+{
     long refs=1;
     ComPtr<ITfThreadMgr> thread;
     TfClientId client=TF_CLIENTID_NULL;
@@ -48,30 +78,36 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
     unsigned long long compositionGeneration=0;
     DWORD activationFlags=0;
     DWORD learningStatus=0;
-    Dictionary& dictionary() {
-        static Dictionary data;
-        static const bool loaded=data.load(folder(module));
-        static const bool extended=(data.loadPairs(folder(module)+L"pairs.txt"),true);
-        static const bool user=(refreshUserWords(data,Learning().learnedWords()),true);
-        (void)user;(void)extended;(void)loaded;return data;
+    static const Dictionary& dictionary() {
+        static const Dictionary data=[] {
+            Dictionary bundled;
+            auto dir=folder(module);
+            bundled.load(dir);
+            bundled.loadPairs(dir+L"pairs.txt");
+            return bundled;
+        }();
+        return data;
     }
-    // Words added in the settings page, kept with Shift+Enter or Ctrl and a digit, or learned from
-    // picks reach programs that are already open: each new composition checks whether they changed.
-    static void refreshUserWords(Dictionary& data,const std::vector<NewWord>& learned){
-        struct Seen {
-            std::filesystem::file_time_type phrases,templates; std::vector<std::pair<Text,Text>> learned;
-            bool operator==(const Seen& o) const {return phrases==o.phrases && templates==o.templates && learned==o.learned;}
-        };
-        static std::optional<Seen> last;
+    // A service belongs to one TSF apartment. Never mutate the bundled, process-wide dictionary.
+    struct Seen {
+        std::filesystem::file_time_type phrases,templates; std::vector<std::pair<Text,Text>> learned;
+        bool operator==(const Seen& o) const {return phrases==o.phrases && templates==o.templates && learned==o.learned;}
+    };
+    std::optional<Seen> last;
+    std::shared_ptr<const Dictionary::UserPhrases> userWords;
+    // Refresh at composition boundaries; retained Input copies keep a stable view.
+    void refreshUserWords(Input& state,const std::vector<NewWord>& learned){
         auto stamp=[](const Text& file){std::error_code error;auto at=std::filesystem::last_write_time(std::filesystem::path(file),error);return error?std::filesystem::file_time_type{}:at;};
         Seen now{stamp(userPhraseFile()),stamp(userTemplateFile()),{}};
         for(const auto& word:learned)now.learned.push_back({word.reading,word.text});
-        if(last && *last==now)return;
-        last=std::move(now);
-        auto words=Dictionary::readUser(userPhraseFile());
-        for(auto& word:Dictionary::readTemplates(userTemplateFile()))words.push_back(std::move(word));
-        for(const auto& word:learned)words.push_back({word.reading,word.text,userPhraseScore});
-        data.setUserWords(words);
+        if(!last || !(*last==now)){
+            auto words=Dictionary::readUser(userPhraseFile());
+            for(auto& word:Dictionary::readTemplates(userTemplateFile()))words.push_back(std::move(word));
+            for(const auto& word:learned)words.push_back({word.reading,word.text,userPhraseScore});
+            userWords=dictionary().withUserWords(words);
+            last=std::move(now);
+        }
+        state.setUserWords(userWords);
     }
     std::unique_ptr<Input> input;
     // A standalone symbol list is selectable without any text in the composition.
@@ -86,51 +122,247 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
             SUCCEEDED(range->IsEqualEnd(ec,current.Get(),TF_ANCHOR_END,&sameEnd)) && sameEnd;
     }
     bool chinese=true, shiftPending=false;
+    bool englishLocked=false;
+    ULONGLONG refreshEnglishAfter=0;
+    static bool englishLockForProcess(){
+        static const Text exe=[] {
+            wchar_t path[32768];
+            const auto n=GetModuleFileNameW(nullptr,path,DWORD(std::size(path)));
+            if(!n || n>=std::size(path))return Text{};
+            const std::wstring_view name(path,n);
+            const auto cut=name.find_last_of(L"\\/");
+            return Text(name.substr(cut==std::wstring_view::npos?0:cut+1));
+        }();
+        wchar_t names[englishLockBuffer];
+        DWORD bytes=sizeof(names);
+        const auto rc=RegGetValueW(HKEY_CURRENT_USER,L"Software\\Tingzi\\Engine",L"EnglishLockPrograms",
+                                   RRF_RT_REG_MULTI_SZ,nullptr,names,&bytes);
+        return rc==ERROR_SUCCESS && bytes<=sizeof(names) && bytes%sizeof(wchar_t)==0 &&
+            englishLockListed(exe,names,bytes/sizeof(wchar_t));
+    }
+    void refreshEnglishLock(){
+        // A settings change cannot take a key or force-update an active composition/candidate,
+        // nor steal the release of a Shift that has already entered the existing mode gesture.
+        if(!input || losingFocus || composition || input->active() || input->selecting() || shiftPending)return;
+        const auto now=GetTickCount64();
+        if(now<refreshEnglishAfter)return;
+        refreshEnglishAfter=now+250;
+        const bool chosen=!(activationFlags&(TF_TMAE_SECUREMODE|TF_TMAE_COMLESS|TF_TMAE_CONSOLE)) && englishLockForProcess();
+        if(chosen!=englishLocked){englishLocked=chosen;indicateMode();}
+    }
     // Letters, digits and the space bar come out full-width while this is on; Shift+Space switches it.
+    // Every program shares the choice, and it is kept for the next sign-in.
     bool fullWidth=false;
+    void loadFullWidth(){
+        DWORD on=0,bytes=sizeof(on);
+        fullWidth=RegGetValueW(HKEY_CURRENT_USER,tingzi::engineKey,L"FullWidth",RRF_RT_REG_DWORD,nullptr,&on,&bytes)==ERROR_SUCCESS && on;
+    }
+    void saveFullWidth() const {
+        const DWORD on=fullWidth?1:0;
+        RegSetKeyValueW(HKEY_CURRENT_USER,tingzi::engineKey,L"FullWidth",REG_DWORD,&on,sizeof(on));
+    }
+    // Full-width cannot change in the middle of a composition or a list, the same as with Shift+Space.
+    bool canChangeWidth() const {return !losingFocus && input && !input->active() && !input->selecting();}
+    void switchWidth(){fullWidth=!fullWidth;saveFullWidth();indicateMode();}
+    // GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION. Windows' own Shift+Space ("shape toggle") for Traditional
+    // Chinese changes its full-shape flag before the key reaches this input method, so the flag is followed too.
+    static constexpr GUID conversionId={0xccf05dd8,0x4a87,0x11d7,{0xa6,0xe2,0x00,0x06,0x5b,0x84,0x43,0x5c}};
+    ComPtr<ITfCompartment> conversion;
+    DWORD conversionCookie=TF_INVALID_COOKIE;
+    LONG conversionValue() const {
+        return (chinese && !englishLocked?TF_CONVERSIONMODE_NATIVE:0)|(fullWidth && !englishLocked?TF_CONVERSIONMODE_FULLSHAPE:0);
+    }
+    void publishConversion(){
+        if(!conversion || client==TF_CLIENTID_NULL)return;
+        VARIANT now;VariantInit(&now);
+        if(SUCCEEDED(conversion->GetValue(&now)) && now.vt==VT_I4 && now.lVal==conversionValue())return;
+        VariantClear(&now);
+        VARIANT next;VariantInit(&next);next.vt=VT_I4;next.lVal=conversionValue();
+        conversion->SetValue(client,&next);
+    }
+    void watchConversion(){
+        ComPtr<ITfCompartmentMgr> compartments;
+        if(!thread || FAILED(thread.As(&compartments)) || FAILED(compartments->GetCompartment(conversionId,&conversion)) || !conversion){conversion.Reset();return;}
+        ComPtr<ITfSource> source;
+        if(FAILED(conversion.As(&source)) ||
+           FAILED(source->AdviseSink(__uuidof(ITfCompartmentEventSink),static_cast<ITfCompartmentEventSink*>(this),&conversionCookie)))
+            conversionCookie=TF_INVALID_COOKIE;
+        publishConversion();
+    }
+    void unwatchConversion(){
+        ComPtr<ITfSource> source;
+        if(conversion && conversionCookie!=TF_INVALID_COOKIE && SUCCEEDED(conversion.As(&source)))source->UnadviseSink(conversionCookie);
+        conversionCookie=TF_INVALID_COOKIE;conversion.Reset();
+    }
+    // When Windows switched for this Shift+Space already, the same key reaching this input method must not switch back.
+    ULONGLONG shapeSwitchedAt=0;
+    StatusBar statusBar;
+    bool showsStatusBar() const {return !(activationFlags&(TF_TMAE_SECUREMODE|TF_TMAE_COMLESS|TF_TMAE_CONSOLE)) && input;}
+    // This thread has the keyboard and Windows sends its keys to this input method.
+    bool ownsKeyboard() const {
+        if(!thread || !GetFocus())return false;
+        ComPtr<ITfKeystrokeMgr> keys;CLSID foreground{};
+        return SUCCEEDED(thread.As(&keys)) && keys->GetForeground(&foreground)==S_OK && foreground==serviceId;
+    }
+    // Switching to this keyboard in a window that already has focus, a field getting focus, or a
+    // composition starting all show the bar, not only a window coming to the front.
+    void refreshStatusBar(){
+        if(!statusBar.visible() && showsStatusBar() && ownsKeyboard())statusBar.show(module,this);
+    }
+    ModeButton* modeButton=nullptr;
+    void addModeButton(){
+        ComPtr<ITfLangBarItemMgr> items;
+        if(!thread || FAILED(thread.As(&items)))return;
+        auto button=new ModeButton(this,module);
+        if(SUCCEEDED(items->AddItem(button)))modeButton=button;
+        else {button->detach();button->Release();}
+    }
+    void removeModeButton(){
+        if(!modeButton)return;
+        ComPtr<ITfLangBarItemMgr> items;
+        if(thread && SUCCEEDED(thread.As(&items)))items->RemoveItem(modeButton);
+        modeButton->detach();modeButton->Release();modeButton=nullptr;
+    }
     static bool otherModifier(){
         return ((GetKeyState(VK_CONTROL)|GetKeyState(VK_MENU)|GetKeyState(VK_LWIN)|GetKeyState(VK_RWIN))&0x8000)!=0;
     }
     bool widthSwitch(ITfContext* c,WPARAM k) const {
-        return k==VK_SPACE && (GetKeyState(VK_SHIFT)&0x8000) && !otherModifier() && !losingFocus && input && c && !input->active() && !input->selecting();
+        return k==VK_SPACE && (GetKeyState(VK_SHIFT)&0x8000) && !otherModifier() && c && canChangeWidth();
     }
     static WPARAM printable(WPARAM k,LPARAM flags,bool wide) {
         BYTE state[256];wchar_t typed[4];
         // Flag 4 asks Windows to translate without disturbing dead-key state.
         if(!GetKeyboardState(state) || ToUnicode(UINT(k),UINT((flags>>16)&0xff),state,typed,4,4)!=1)return 0;
         if(typed[0]<0x20 || typed[0]>0x7e)return 0;
-        if(!wide)return typed[0];
-        return typed[0]==L' '?0x3000:typed[0]+0xfee0;
+        return wide?fullWidthOf(typed[0]):typed[0];
     }
     static WPARAM withShift(WPARAM k){return (GetKeyState(VK_SHIFT)&0x8000)?(k|shiftKey):k;}
     static bool shift(WPARAM k){return k==VK_SHIFT || k==VK_LSHIFT || k==VK_RSHIFT;}
     bool canSwitch() const {return input && !input->selecting() && !otherModifier();}
-    void indicateMode(){
+    HANDLE launchingFloat=nullptr;
+    bool profileReadyPending=false;
 #ifndef TINGZI_STANDALONE
-        for(auto name:{chinese?L"Local\\TingziChinese":L"Local\\TingziEnglish",fullWidth?L"Local\\TingziFullWidth":L"Local\\TingziHalfWidth"}){
-            auto event=OpenEventW(EVENT_MODIFY_STATE,FALSE,name);
-            if(event){SetEvent(event);CloseHandle(event);}
+    friend class FloatRead;
+    FloatPresence presence;
+    std::uint64_t floatGeneration=0;
+    DWORD profileCookie=TF_INVALID_COOKIE;
+    bool keyFocus=false, profileDeactivated=false;
+    ComPtr<ITfInputProcessorProfileMgr> profileMgr;
+    static bool ordinaryProcess(){
+        HANDLE token=nullptr;
+        if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token))return false;
+        TOKEN_ELEVATION elevation{};DWORD bytes=0,container=0;
+        const bool normal=GetTokenInformation(token,TokenElevation,&elevation,sizeof(elevation),&bytes) && !elevation.TokenIsElevated
+            && GetTokenInformation(token,TokenIsAppContainer,&container,sizeof(container),&bytes) && !container;
+        CloseHandle(token);return normal;
+    }
+    FloatOwner floatOwner() const {
+        if(!keyFocus || profileDeactivated || !thread || !profileMgr ||
+           (activationFlags&(TF_TMAE_SECUREMODE|TF_TMAE_COMLESS|TF_TMAE_CONSOLE)))return {};
+        const HWND window=GetForegroundWindow(), focus=GetFocus();
+        DWORD pid=0;const DWORD tid=GetWindowThreadProcessId(window,&pid);
+        if(!window || !focus || pid!=GetCurrentProcessId() || tid!=GetCurrentThreadId() ||
+           GetWindowThreadProcessId(focus,nullptr)!=tid || GetAncestor(focus,GA_ROOT)!=window)return {};
+        GUITHREADINFO info{sizeof(info)};
+        if(!GetGUIThreadInfo(tid,&info) || info.hwndFocus!=focus ||
+           (info.flags&(GUI_INMENUMODE|GUI_SYSTEMMENUMODE|GUI_POPUPMENUMODE|GUI_INMOVESIZE)))return {};
+        TF_INPUTPROCESSORPROFILE active{};
+        // Query in the owning TSF apartment only, alongside foreground proof.
+        if(profileMgr->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&active)!=S_OK ||
+           active.dwProfileType!=TF_PROFILETYPE_INPUTPROCESSOR || active.langid!=languageId ||
+           active.clsid!=serviceId || active.guidProfile!=profileId)return {};
+        return {window,focus,pid,tid};
+    }
+    void clearPresence(){++floatGeneration;presence.clear();}
+    void trackPresence(ITfDocumentMgr* doc=nullptr){
+        clearPresence();
+        const auto owner=floatOwner();
+        if(!owner || !ordinaryProcess())return;
+        ComPtr<ITfDocumentMgr> current;
+        ComPtr<ITfContext> context;
+        if(!doc){
+            if(FAILED(thread->GetFocus(&current)) || !current)return;
+            doc=current.Get();
         }
+        if(FAILED(doc->GetTop(&context)) || !context)return;
+        auto check=new FloatRead(this,context.Get(),floatGeneration,owner);
+        HRESULT ignored=E_FAIL;
+        context->RequestEditSession(client,check,TF_ES_ASYNCDONTCARE|TF_ES_READ,&ignored);
+        check->Release(); // No lock or timer is held when the host declines the read.
+    }
+    void confirmPresence(ITfContext* c,TfEditCookie ec,std::uint64_t generation,FloatOwner owner){
+        if(generation!=floatGeneration || !(owner==floatOwner()))return;
+        ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> top;
+        if(FAILED(thread->GetFocus(&doc)) || !doc || FAILED(doc->GetTop(&top)) || top.Get()!=c)return;
+        ComPtr<ITfContextView> view;HWND document=nullptr;
+        if(FAILED(c->GetActiveView(&view)) || !view || FAILED(view->GetWnd(&document)) || !document ||
+           GetAncestor(document,GA_ROOT)!=owner.window || GetWindowThreadProcessId(document,nullptr)!=owner.thread)return;
+        TF_SELECTION selection{};ULONG count=0;
+        auto read=c->GetSelection(ec,TF_DEFAULT_SELECTION,1,&selection,&count);
+        ComPtr<ITfRange> range;range.Attach(selection.range);
+        if(FAILED(read) || count!=1 || !range || !allowsOverlay(c,ec,range.Get(),true))return;
+        // No text, selection/caret offsets, app names or credentials leave this process.
+        if(generation==floatGeneration && owner==floatOwner())presence.publish(owner);
+    }
+#endif
+    static bool signalFloat(const wchar_t* name){
+        auto event=OpenEventW(EVENT_MODIFY_STATE,FALSE,name);
+        if(!event)return false;
+        const bool sent=SetEvent(event)!=FALSE;
+        CloseHandle(event);return sent;
+    }
+    void indicateMode(){
+        if(modeButton)modeButton->changed();
+        statusBar.update();publishConversion();
+#ifndef TINGZI_STANDALONE
+        signalFloat(chinese&&!englishLocked?L"Local\\TingziChinese":L"Local\\TingziEnglish");
+        signalFloat(fullWidth&&!englishLocked?L"Local\\TingziFullWidth":L"Local\\TingziHalfWidth");
 #endif
     }
     void startFloat(){
 #ifndef TINGZI_STANDALONE
         if(activationFlags&(TF_TMAE_SECUREMODE|TF_TMAE_COMLESS|TF_TMAE_CONSOLE))return;
-        static bool tried=false;
-        if(tried)return;
-        tried=true;
-        HANDLE running=OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\TingziFloat020");
-        if(running){CloseHandle(running);return;}
+        DWORD foreground=0;
+        GetWindowThreadProcessId(GetForegroundWindow(),&foreground);
+        if(foreground!=GetCurrentProcessId())return;
         HANDLE token=nullptr;
         if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token))return;
         TOKEN_ELEVATION elevation{};DWORD bytes=0,container=0;
         bool normal=GetTokenInformation(token,TokenElevation,&elevation,sizeof(elevation),&bytes) && !elevation.TokenIsElevated
             && GetTokenInformation(token,TokenIsAppContainer,&container,sizeof(container),&bytes) && !container;
         CloseHandle(token);if(!normal)return;
-        Text dir=folder(module)+L"TingziFloat";Text app=dir+L"\\TingziFloat.exe";
+        HANDLE running=OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\TingziFloat020");
+        if(running){
+            CloseHandle(running);
+            if(profileReadyPending){
+                if(signalFloat(L"Local\\TingziFloatProfileReady"))profileReadyPending=false;
+            }else signalFloat(L"Local\\TingziFloatReveal");
+            return;
+        }
+        if(GetLastError()!=ERROR_FILE_NOT_FOUND)return;
+        if(launchingFloat){
+            if(WaitForSingleObject(launchingFloat,0)!=WAIT_OBJECT_0)return;
+            CloseHandle(launchingFloat);launchingFloat=nullptr;
+        }
+        // Do not start an executable next to this DLL: an input host can still
+        // hold a DLL from a previous cohort after installation.
+        wchar_t programFiles[MAX_PATH];DWORD pathBytes=sizeof(programFiles);
+        if(RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion",
+                        L"ProgramFilesDir",RRF_RT_REG_SZ|RRF_SUBKEY_WOW6464KEY,
+                        nullptr,programFiles,&pathBytes)!=ERROR_SUCCESS)return;
+        Text dir=programFiles;
+        if(dir.size()<3 || dir[1]!=L':' || dir[2]!=L'\\')return;
+        dir+=L"\\Tingzi";
+        const DWORD directory=GetFileAttributesW(dir.c_str());
+        if(directory==INVALID_FILE_ATTRIBUTES || !(directory&FILE_ATTRIBUTE_DIRECTORY) ||
+           (directory&FILE_ATTRIBUTE_REPARSE_POINT))return;
+        Text app=dir+L"\\TingziLauncher.exe";
+        const DWORD executable=GetFileAttributesW(app.c_str());
+        if(executable==INVALID_FILE_ATTRIBUTES || (executable&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return;
         STARTUPINFOW info{sizeof(info)}; PROCESS_INFORMATION proc{};
-        if(CreateProcessW(app.c_str(),nullptr,nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&info,&proc)){
-            CloseHandle(proc.hThread);CloseHandle(proc.hProcess);
+        Text command=L"\""+app+(profileReadyPending?L"\" --profile-ready":L"\" --reveal");
+        if(CreateProcessW(app.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&info,&proc)){
+            CloseHandle(proc.hThread);launchingFloat=proc.hProcess;profileReadyPending=false;
         }
 #endif
     }
@@ -143,25 +375,26 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
         }
         layoutCookie=TF_INVALID_COOKIE;
     }
-    bool allowsOverlay(ITfContext* c,TfEditCookie ec,ITfRange* range) const {
+    bool allowsOverlay(ITfContext* c,TfEditCookie ec,ITfRange* range,bool requireKnown=false) const {
         if(losingFocus || (activationFlags&(TF_TMAE_SECUREMODE|TF_TMAE_CONSOLE|TF_TMAE_COMLESS)))return false;
         TF_STATUS status{};
-        if(SUCCEEDED(c->GetStatus(&status)) && (status.dwDynamicFlags&TF_SD_READONLY))return false;
+        const auto statusResult=c->GetStatus(&status);
+        if((requireKnown && FAILED(statusResult)) || (SUCCEEDED(statusResult) && (status.dwDynamicFlags&TF_SD_READONLY)))return false;
         HWND focus=GetFocus();wchar_t cls[64]{};
         GetClassNameW(focus,cls,64);
-        if((!_wcsicmp(cls,L"Edit") || !_wcsnicmp(cls,L"RichEdit",8)) &&
-            (GetWindowLongPtrW(focus,GWL_STYLE)&(ES_PASSWORD|ES_READONLY)))return false;
+        const bool plainEdit=!_wcsicmp(cls,L"Edit") || !_wcsnicmp(cls,L"RichEdit",8);
+        if(plainEdit && (GetWindowLongPtrW(focus,GWL_STYLE)&(ES_PASSWORD|ES_READONLY)))return false;
         ComPtr<ITfReadOnlyProperty> prop;
-        if(FAILED(c->GetAppProperty(GUID_PROP_INPUTSCOPE,&prop)) || !prop)return true;
+        if(FAILED(c->GetAppProperty(GUID_PROP_INPUTSCOPE,&prop)) || !prop)return !requireKnown || plainEdit;
         VARIANT value;VariantInit(&value);
         HRESULT hr=prop->GetValue(ec,range,&value);
         ComPtr<ITfInputScope> scope;
         if(SUCCEEDED(hr) && value.vt==VT_UNKNOWN && value.punkVal)value.punkVal->QueryInterface(IID_PPV_ARGS(&scope));
         VariantClear(&value);
-        if(!scope)return true;
+        if(!scope)return !requireKnown || plainEdit;
         InputScope* types=nullptr;UINT n=0;
         if(FAILED(scope->GetInputScopes(&types,&n)))return false;
-        bool ok=true;
+        bool ok=!requireKnown || plainEdit || n>0;
         for(UINT i=0;i<n;++i){
             switch(types[i]){
             case IS_PASSWORD:case IS_PRIVATE:case IS_NUMERIC_PASSWORD:case IS_NUMERIC_PIN:
@@ -270,6 +503,11 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
             return !(GetKeyState(VK_SHIFT)&0x8000) && input->wants(kept)?kept:0;
         }
         const WPARAM typed=withShift(key);
+        if(fullWidth && (typed&shiftKey) && key>='A' && key<='Z' && input->active() && input->wants(letterKey|key)){
+            // A capital typed into a Chinese sentence is full-width too.
+            const WPARAM ch=printable(key,flags,true);
+            if(ch)return letterKey|ch;
+        }
         if(input->wants(typed))return typed;
         if(fullWidth && !input->active() && !input->selecting()){
             const WPARAM ch=printable(key,flags,true);
@@ -285,8 +523,35 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
         c->RequestEditSession(client,session,TF_ES_ASYNCDONTCARE|TF_ES_READWRITE,&hr);session->Release();
     }
 public:
+    InputMode inputMode() const override {return {chinese,fullWidth,englishLocked};}
+    // The taskbar indicator's choices; a Chinese list being picked from keeps its mode, like Shift.
+    void chooseChinese(bool on) override {
+        if(englishLocked || !input || input->selecting() || chinese==on)return;
+        chinese=on;shiftPending=false;indicateMode();
+    }
+    void chooseFullWidth(bool on) override {
+        if(englishLocked || !canChangeWidth() || fullWidth==on)return;
+        switchWidth();
+    }
+    void chooseStatusBar(bool shown) override {
+        saveStatusBarWanted(shown);
+        if(shown && showsStatusBar())statusBar.show(module,this);else statusBar.hide();
+    }
+    STDMETHODIMP OnChange(REFGUID which) override {
+        if(which!=conversionId || !conversion)return S_OK;
+        VARIANT value;VariantInit(&value);
+        if(FAILED(conversion->GetValue(&value)) || value.vt!=VT_I4){VariantClear(&value);return S_OK;}
+        const bool wide=(value.lVal&TF_CONVERSIONMODE_FULLSHAPE)!=0;
+        if(wide==fullWidth)return S_OK;
+        // Only Shift+Space switches here. Programs that set the flag themselves when a field gets focus
+        // (spreadsheets, for one) would otherwise change the choice for every program.
+        const bool shapeKey=(GetAsyncKeyState(VK_SHIFT)&0x8000) && (GetAsyncKeyState(VK_SPACE)&0x8000);
+        if(shapeKey && !englishLocked && canChangeWidth()){switchWidth();shapeSwitchedAt=GetTickCount64();}
+        else publishConversion();
+        return S_OK;
+    }
     Service(){InterlockedIncrement(&liveObjects);}
-    ~Service(){hideCompositionUI();InterlockedDecrement(&liveObjects);}
+    ~Service(){if(launchingFloat)CloseHandle(launchingFloat);hideCompositionUI();InterlockedDecrement(&liveObjects);}
     STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
         if(!out)return E_POINTER;
         *out=nullptr;
@@ -295,6 +560,10 @@ public:
         else if(iid==IID_ITfCompositionSink)*out=static_cast<ITfCompositionSink*>(this);
         else if(iid==IID_ITfThreadMgrEventSink)*out=static_cast<ITfThreadMgrEventSink*>(this);
         else if(iid==IID_ITfTextLayoutSink)*out=static_cast<ITfTextLayoutSink*>(this);
+        else if(iid==__uuidof(ITfCompartmentEventSink))*out=static_cast<ITfCompartmentEventSink*>(this);
+#ifndef TINGZI_STANDALONE
+        else if(iid==__uuidof(ITfInputProcessorProfileActivationSink))*out=static_cast<ITfInputProcessorProfileActivationSink*>(this);
+#endif
         else return E_NOINTERFACE;
         AddRef();return S_OK;
     }
@@ -310,7 +579,7 @@ public:
         // The standalone keyboard has no voice window to fall back to.
         if(data.byCode.empty())return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
 #else
-        if(data.byCode.empty()){note(L"找不到注音詞庫，只開啟語音浮窗");startFloat();return S_OK;}
+        if(data.byCode.empty()){note(L"找不到注音詞庫，只開啟語音浮窗");profileReadyPending=true;startFloat();return S_OK;}
 #endif
         ComPtr<ITfKeystrokeMgr> keys;
         HRESULT hr=mgr->QueryInterface(IID_PPV_ARGS(&keys));if(FAILED(hr))return hr;
@@ -321,24 +590,81 @@ public:
             if(SUCCEEDED(hr))hr=source->AdviseSink(IID_ITfThreadMgrEventSink,static_cast<ITfThreadMgrEventSink*>(this),&focusCookie);
             if(FAILED(hr)){keys->UnadviseKeyEventSink(id);note(L"無法接收焦點變化 "+hex(hr));return hr;}
             thread=mgr;client=id;input=std::make_unique<Input>(data);
+            loadFullWidth();addModeButton();watchConversion();
+#ifndef TINGZI_STANDALONE
+            profileDeactivated=false;
+            if(!(flags&(TF_TMAE_SECUREMODE|TF_TMAE_COMLESS|TF_TMAE_CONSOLE))){
+                if(FAILED(source->AdviseSink(__uuidof(ITfInputProcessorProfileActivationSink),static_cast<ITfInputProcessorProfileActivationSink*>(this),&profileCookie)))
+                    profileCookie=TF_INVALID_COOKIE;
+                CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&profileMgr));
+                // Some hosts report keyboard focus before returning from AdviseKeyEventSink.
+                // Reuse that report, but still check current profile, owner and scope.
+                trackPresence();
+            }
+#endif
+            refreshUserWords(*input,Learning().learnedWords());
             Text mode;
             if(flags&TF_TMAE_SECUREMODE)mode+=L"，安全模式";
             if(flags&TF_TMAE_CONSOLE)mode+=L"，主控台";
             if(flags&TF_TMAE_COMLESS)mode+=L"，無 COM";
+            // ActivateEx may arrive while the Windows picker owns focus. Carry the
+            // cue to the first eligible foreground callback, not every focus change.
+            profileReadyPending=true;
+            startFloat();
+            refreshStatusBar();
             noteOften(activations,L"啟用"+mode);
         } else note(L"無法接收按鍵 "+hex(hr));
         return hr;
     }
     STDMETHODIMP Deactivate() override {
-        endLater();detachLayout(); ComPtr<ITfKeystrokeMgr> keys;
+        profileReadyPending=false;
+#ifndef TINGZI_STANDALONE
+        keyFocus=false;profileDeactivated=true;clearPresence();
+        ComPtr<ITfSource> profiles;
+        if(thread && profileCookie!=TF_INVALID_COOKIE && SUCCEEDED(thread.As(&profiles)))profiles->UnadviseSink(profileCookie);
+        profileCookie=TF_INVALID_COOKIE;profileMgr.Reset();
+#endif
+        endLater();detachLayout();removeModeButton();unwatchConversion();statusBar.hide(); ComPtr<ITfKeystrokeMgr> keys;
         ComPtr<ITfSource> source;
         if(thread && focusCookie!=TF_INVALID_COOKIE && SUCCEEDED(thread.As(&source)))source->UnadviseSink(focusCookie);
         focusCookie=TF_INVALID_COOKIE;
         if(thread && SUCCEEDED(thread.As(&keys)))keys->UnadviseKeyEventSink(client);
         thread.Reset();return S_OK;
     }
-    STDMETHODIMP OnSetFocus(BOOL foreground) override {shiftPending=false;if(!foreground || losingFocus)endLater();else {startFloat();indicateMode();}return S_OK;}
+#ifndef TINGZI_STANDALONE
+    STDMETHODIMP OnActivated(DWORD type,LANGID lang,REFCLSID cls,REFGUID category,REFGUID profile,HKL,DWORD flags) override {
+        const bool ours=type==TF_PROFILETYPE_INPUTPROCESSOR && lang==languageId && cls==serviceId && profile==profileId;
+        const bool selected=(flags&TF_IPSINK_FLAG_ACTIVE)!=0;
+        if(ours){profileDeactivated=!selected;if(selected){trackPresence();refreshStatusBar();}else{clearPresence();statusBar.hide();}}
+        else if(selected && (type==TF_PROFILETYPE_KEYBOARDLAYOUT || category==GUID_TFCAT_TIP_KEYBOARD)){
+            // Recheck the actual selection; another apartment's late notification
+            // must not replace newer foreground evidence with a bare profile name.
+            trackPresence();
+        }
+        return S_OK;
+    }
+#endif
+    STDMETHODIMP OnSetFocus(BOOL foreground) override {
+#ifndef TINGZI_STANDALONE
+        keyFocus=foreground!=FALSE;
+        if(keyFocus)trackPresence();else clearPresence();
+#endif
+        shiftPending=false;
+        if(!foreground)statusBar.hide();
+        if(!foreground || losingFocus)endLater();
+        else {
+            refreshEnglishAfter=0;refreshEnglishLock();loadFullWidth();startFloat();
+            if(showsStatusBar())statusBar.show(module,this);
+            indicateMode();
+        }
+        return S_OK;
+    }
     STDMETHODIMP OnSetFocus(ITfDocumentMgr* doc,ITfDocumentMgr*) override {
+        if(doc && profileReadyPending)startFloat();
+        if(doc)refreshStatusBar();
+#ifndef TINGZI_STANDALONE
+        if(doc)trackPresence(doc);else clearPresence();
+#endif
         if(!composingIn)return S_OK;
         ComPtr<ITfContext> next;if(doc)doc->GetTop(&next);
         if(next.Get()!=composingIn.Get())endLater();
@@ -346,21 +672,38 @@ public:
     }
     STDMETHODIMP OnInitDocumentMgr(ITfDocumentMgr*) override {return S_OK;}
     STDMETHODIMP OnUninitDocumentMgr(ITfDocumentMgr*) override {return S_OK;}
-    STDMETHODIMP OnPushContext(ITfContext* c) override {if(composingIn && c!=composingIn.Get())endLater();return S_OK;}
-    STDMETHODIMP OnPopContext(ITfContext* c) override {if(c==composingIn.Get())endLater();return S_OK;}
+    STDMETHODIMP OnPushContext(ITfContext* c) override {
+#ifndef TINGZI_STANDALONE
+        trackPresence();
+#endif
+        if(composingIn && c!=composingIn.Get())endLater();return S_OK;
+    }
+    STDMETHODIMP OnPopContext(ITfContext* c) override {
+#ifndef TINGZI_STANDALONE
+        clearPresence();
+#endif
+        if(c==composingIn.Get())endLater();return S_OK;
+    }
     STDMETHODIMP OnTestKeyDown(ITfContext* c,WPARAM k,LPARAM flags,BOOL* eat) override {
         if(!eat)return E_POINTER;
+        refreshEnglishLock();
+        if(englishLocked){*eat=FALSE;return S_OK;}
         if(!shift(k))shiftPending=false;
         *eat=shift(k)?canSwitch():(widthSwitch(c,k) || engineKey(c,k,flags));return S_OK;
     }
     STDMETHODIMP OnKeyDown(ITfContext* c,WPARAM k,LPARAM flags,BOOL* eat) override {
         if(!eat)return E_POINTER;
+        refreshEnglishLock();
+        if(englishLocked){*eat=FALSE;return S_OK;}
         if(shift(k)){
             if(!(flags&(1L<<30)))shiftPending=canSwitch();
             *eat=canSwitch();return S_OK;
         }
         shiftPending=false;
-        if(widthSwitch(c,k)){fullWidth=!fullWidth;indicateMode();*eat=TRUE;return S_OK;}
+        if(widthSwitch(c,k)){
+            if(!(flags&(1L<<30)) && GetTickCount64()-shapeSwitchedAt>500)switchWidth(); // Not again while the key repeats.
+            *eat=TRUE;return S_OK;
+        }
         const WPARAM typed=engineKey(c,k,flags);
         *eat=FALSE;if(!typed)return S_OK;
         auto session=new KeyEdit(this,c,typed);HRESULT result=E_FAIL;
@@ -373,10 +716,14 @@ public:
     }
     STDMETHODIMP OnTestKeyUp(ITfContext*,WPARAM k,LPARAM,BOOL* e) override {
         if(!e)return E_POINTER;
+        refreshEnglishLock();
+        if(englishLocked){*e=FALSE;return S_OK;}
         *e=shift(k)&&shiftPending&&canSwitch();return S_OK;
     }
     STDMETHODIMP OnKeyUp(ITfContext*,WPARAM k,LPARAM,BOOL* e) override {
         if(!e)return E_POINTER;
+        refreshEnglishLock();
+        if(englishLocked){*e=FALSE;return S_OK;}
         *e=shift(k)&&shiftPending&&canSwitch();
         if(*e){chinese=!chinese;indicateMode();}
         shiftPending=false;return S_OK;
@@ -428,7 +775,6 @@ public:
     HRESULT edit(ITfContext* c,WPARAM key,TfEditCookie ec,std::optional<unsigned long long> expected={}){
         if(expected && *expected!=compositionGeneration){if(key)noteOften(staleEdits,L"點選的候選字晚到，那一段組字已經結束，略過");return S_FALSE;}
         if(key && losingFocus){noteOften(keysWhileEnding,L"還在結束上一段組字時收到按鍵，這個鍵直接交給程式");return S_FALSE;}
-        if(key)startFloat();
         if(!input || (composingIn && composingIn.Get()!=c))return S_FALSE;
         if(!key && !composition)return S_FALSE;
         Input next=*input;
@@ -450,6 +796,7 @@ public:
             if(FAILED(hr) || !composition){noteOften(editFailures,L"無法開始組字 "+hex(hr));hideCompositionUI();return FAILED(hr)?hr:E_FAIL;}
             composingIn=c;
             ++compositionGeneration;
+            refreshStatusBar();
             losingFocus=false;
             ComPtr<ITfSource> source;
             if(SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&source))) &&
@@ -461,11 +808,11 @@ public:
         const bool staleMenu=key && wasMenuOnly && (!allowsOverlay(c,ec,range.Get()) || !atSelection(c,ec,range.Get()));
         if(staleMenu)key=0;
         bool allowed=learnable(c,ec,range.Get(),activationFlags);
-        if(!allowed){next.setPreferences(nullptr);next.setFavorites(nullptr);next.setSentences(nullptr);learningStatus=1;}
+        if(!allowed){next.setPreferences(nullptr);next.setFavorites(nullptr);next.setSentences(nullptr);next.setRecentSymbols(nullptr);learningStatus=1;}
         else if(!input->active() && !wasMenuOnly && !opensMenuOnly){
             Learning store;
             bool enabled=store.enabled();learningStatus=enabled?3:2;
-            refreshUserWords(dictionary(),store.learnedWords());
+            refreshUserWords(next,store.learnedWords());
             next.setPreferences(enabled?std::make_shared<const Preferences>(store.ranks()):nullptr);
             next.setFavorites(enabled?std::make_shared<const Favorites>(store.favorites()):nullptr);
             next.setSentences(enabled?std::make_shared<const std::vector<Sentence>>(store.sentences()):nullptr);
@@ -474,6 +821,13 @@ public:
         auto fresh=next.newWords();
         Text commit;
         if(key)commit=next.press(key);else next.clear();
+        if(allowed && next.inSymbolTable() && !input->inSymbolTable()){
+            Learning store;
+            const bool enabled=store.enabled();
+            learningStatus=enabled?3:2;
+            next.setRecentSymbols(enabled?std::make_shared<const std::vector<Text>>(store.recentSymbols()):nullptr);
+        }
+        const auto symbol=key?next.pickedSymbol():std::nullopt;
         auto added=next.addedWord();
         auto said=next.committedSentence();
         auto typed=next.typedWord();
@@ -493,16 +847,24 @@ public:
             }
         }
         input=std::make_unique<Input>(std::move(next));
-        if(input->active() || input->selecting()){present(ec,c,range.Get(),true);return S_OK;}
+        if(input->active() || input->selecting()){
+            if(allowed && symbol)Learning().saveSymbol(*symbol);
+            present(ec,c,range.Get(),true);return S_OK;
+        }
         hideCompositionUI();auto done=composition;hr=done->EndComposition(ec);
         if(FAILED(hr))noteOften(editFailures,L"無法結束組字 "+hex(hr));
         if(SUCCEEDED(hr)){detachLayout();composition.Reset();composingIn.Reset();++compositionGeneration;losingFocus=false;if(allowed && !commit.empty()){
-                if(!edits.empty() || !fresh.empty() || said){Learning store;store.save(edits);store.saveWords(fresh);if(said)store.saveSentence(*said);}
+                if(!edits.empty() || !fresh.empty() || said || symbol){Learning store;store.save(edits);store.saveWords(fresh);if(said)store.saveSentence(*said);if(symbol)store.saveSymbol(*symbol);}
                 if(typed)noteFix(ec,range.Get(),commit,*typed);
             }}
         return staleMenu && SUCCEEDED(hr) ? S_FALSE : hr;
     }
 };
+#ifndef TINGZI_STANDALONE
+FloatRead::FloatRead(Service* service,ITfContext* c,std::uint64_t g,FloatOwner target):owner(service),context(c),generation(g),window(target){owner->AddRef();}
+FloatRead::~FloatRead(){owner->Release();}
+HRESULT FloatRead::DoEditSession(TfEditCookie ec){owner->confirmPresence(context.Get(),ec,generation,window);return S_OK;}
+#endif
 KeyEdit::KeyEdit(Service* s,ITfContext* c,std::optional<WPARAM> k,std::optional<unsigned long long> g):context(c),owner(s),key(k),generation(g){owner->AddRef();}
 KeyEdit::~KeyEdit(){owner->Release();}
 HRESULT KeyEdit::DoEditSession(TfEditCookie ec){return key?owner->edit(context.Get(),*key,ec,generation):owner->refresh(context.Get(),ec);}

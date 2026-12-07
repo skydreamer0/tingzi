@@ -10,9 +10,20 @@ on:
   pull_request:
     paths: ['app/**', 'windows/**', '.github/workflows/windows.yml', '.github/release_notes.py', '.github/release-notes.md', 'CHANGELOG.md']
   workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Optional full candidate commit SHA; must match the selected branch or tag
+        type: string
+        required: false
 
 permissions:
   contents: read
+
+env:
+  # GitHub's PR merge ref is not the candidate commit. Build the exact PR head;
+  # workflow_dispatch builds the selected ref's event commit, not a moving ref.
+  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  EXPECTED_CANDIDATE_SHA: ${{ inputs.candidate_sha || '' }}
 
 jobs:
   build:
@@ -21,8 +32,36 @@ jobs:
       PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify and record the candidate checkout
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:SOURCE_SHA) { throw 'Unexpected checkout commit.' }
+          if ($env:EXPECTED_CANDIDATE_SHA -and $actual -cne $env:EXPECTED_CANDIDATE_SHA) { throw 'Selected ref does not match candidate_sha.' }
+          New-Item -ItemType Directory -Force .build | Out-Null
+          Set-Content .build/checkout-sha.txt -Value $actual -Encoding ascii
+          ('Actual checkout: `' + $actual + '`') | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
       - name: Test
         run: cargo test --locked --manifest-path app/src-tauri/Cargo.toml
+      - name: Test recording feedback at the overlay event boundary
+        run: node --test app/ui/tests/recording.test.cjs
+      - name: Test component identity and mixed staging rejection
+        run: python windows/test_artifact_identity.py
+      - name: Verify launcher runtime identity on a native pipe
+        shell: pwsh
+        run: |
+          if ($env:SOURCE_SHA -cnotmatch '^[a-f0-9]{40}$') { throw 'Missing exact source SHA.' }
+          Remove-Item Env:TINGZI_RECORD_KEY -ErrorAction SilentlyContinue
+          $probe = Join-Path $env:RUNNER_TEMP "tingzi-runtime-identity.exe"
+          rustc --edition=2021 app/src-tauri/qa/runtime_identity_windows.rs -o $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test isolated B2 loopback recording (no cloud or microphone)
+        run: cargo test --locked --all-targets --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml
       - name: Test the Zhuyin engine and word choice
         shell: cmd
         run: windows\test_engine.cmd
@@ -32,6 +71,8 @@ jobs:
       - name: Build
         shell: cmd
         run: windows\build.cmd
+      - name: Verify disabled Claude entry points in the built app
+        run: python .github/check_claude_release.py .build/package/TingziFloat/TingziFloat.exe
       - name: Package the release ZIP
         run: python windows/package_release.py .build/package .build/release/Tingzi-windows-x64.zip --cargo-metadata .build/cargo-metadata.json
       - name: Make sure Inno Setup is available
@@ -39,20 +80,148 @@ jobs:
           if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
       - name: Build the installer
         run: python windows/build_installer.py .build/release/Tingzi-windows-x64.zip .build/release
+      - name: Bind the installer artifact to the build checkout
+        run: Copy-Item .build/checkout-sha.txt .build/release/checkout-sha.txt
       - name: Write the release notes a tag would get
         run: |
           $installer = Get-ChildItem .build/release/Tingzi-Setup-*-x64.exe
           $version = $installer.Name -replace '^Tingzi-Setup-(.+)-x64\.exe$', '$1'
-          git fetch --quiet --depth=1 origin '+refs/tags/v*:refs/tags/v*'
           $previous = git tag --list 'v*' --sort=-v:refname | Where-Object { $_ -ne "v$version" } | Select-Object -First 1
           python .github/release_notes.py $version $previous "$($installer.FullName).sha256" .build/release/release-notes.md
           if ($LASTEXITCODE -ne 0) { throw 'Could not write the release notes.' }
           Get-Content .build/release/release-notes.md -Encoding utf8
-      - name: Install, upgrade and remove on this machine
-        run: windows/test_installer.ps1 -Installer (Get-ChildItem .build/release/*-Setup-*-x64.exe).FullName
       - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: Tingzi-windows
           path: .build/release/*
           if-no-files-found: error
+
+  candidate-lifecycle:
+    name: Candidate clean Windows lifecycle
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tingzi-windows
+          path: .build/release
+      - name: Verify the downloaded installer checkout
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          $built = (Get-Content .build/release/checkout-sha.txt -Raw).Trim()
+          if ($actual -cne $env:SOURCE_SHA -or $built -cne $actual) { throw 'Installer provenance does not match this test checkout.' }
+      - name: Probe extraction and CMD staging from PowerShell 7
+        if: github.event_name == 'workflow_dispatch'
+        run: windows/test_installer_staging.ps1
+      - name: Clean install, reinstall and remove the candidate
+        run: windows/test_installer.ps1 -Installer (Get-ChildItem .build/release/*-Setup-*-x64.exe).FullName -CandidateManifest (Get-ChildItem .build/release/*.manifest.json).FullName -CandidateZip .build/release/Tingzi-windows-x64.zip
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Tingzi-windows-candidate-logs
+          path: .build/release/installer-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  resource-baseline:
+    name: Standby resource baseline
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tingzi-windows
+          path: .build/release
+      - name: Verify the downloaded installer checkout
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          $built = (Get-Content .build/release/checkout-sha.txt -Raw).Trim()
+          if ($actual -cne $env:SOURCE_SHA -or $built -cne $actual) { throw 'Installer provenance does not match this test checkout.' }
+      - name: Measure the installed voice window at rest in each float mode
+        run: windows/measure_idle_ci.ps1 -Installer (Get-ChildItem .build/release/*-Setup-*-x64.exe).FullName -Out .build/resources
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Tingzi-windows-resources
+          path: .build/resources
+          if-no-files-found: ignore
+          retention-days: 30
+
+  published-rollback:
+    name: Published installer upgrade and rollback
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tingzi-windows
+          path: .build/release
+      - name: Verify the downloaded installer checkout
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          $built = (Get-Content .build/release/checkout-sha.txt -Raw).Trim()
+          if ($actual -cne $env:SOURCE_SHA -or $built -cne $actual) { throw 'Installer provenance does not match this test checkout.' }
+      - name: Probe extraction and CMD staging from Windows PowerShell 5.1
+        shell: powershell
+        run: windows/test_installer_staging.ps1
+      - name: Record read-only TSF prerequisites
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+          $build = [Environment]::OSVersion.Version.Build
+          $interactive = [Environment]::UserInteractive
+          $bits = [IntPtr]::Size * 8
+          Write-Host "TSF preflight: build=$build shellBits=$bits session=$session userInteractive=$interactive"
+          try {
+            $zhTw = @(Get-WinUserLanguageList -ErrorAction Stop | Where-Object LanguageTag -eq 'zh-TW')
+            $bopomofo = '0404:{B115690A-EA02-48D5-A231-E3578D2FDF80}{B2F9C502-1742-11D4-9790-0080C882687E}'
+            $listed = $zhTw.Count -gt 0
+            $hasBopomofo = @($zhTw | ForEach-Object { $_.InputMethodTips }) -contains $bopomofo
+            Write-Host "TSF preflight: userZhTw=$listed stockBopomofoInUserList=$hasBopomofo"
+          } catch {
+            Write-Host 'TSF preflight: user language and stock input method unknown'
+          }
+          $brokers = @(Get-Process -Name ctfmon -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
+          Write-Host "TSF preflight: sameSessionCtfmon=$($brokers.Count -gt 0)"
+          foreach ($name in 'TextInputManagementService', 'TabletInputService') {
+            $service = Get-Service -Name $name -ErrorAction SilentlyContinue
+            $status = if ($service) { $service.Status } else { 'Not reported' }
+            Write-Host "TSF preflight: service=$name status=$status"
+          }
+      - name: Upgrade from and roll back to the immutable published installer
+        shell: powershell
+        run: |
+          # Use the native shell for the release whose extractor predates PowerShell 7 support.
+          $old = New-Item -ItemType Directory -Force .build/rollback-baseline
+          $previous = Join-Path $old.FullName 'Tingzi-Setup-0.10.0-x64.exe'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/skydreamer0/tingzi/releases/download/v0.10.0/Tingzi-Setup-0.10.0-x64.exe' -OutFile $previous
+          $suite = @{
+            Installer = (Get-ChildItem .build/release/*-Setup-*-x64.exe).FullName
+            PreviousInstaller = $previous
+            PreviousSha256 = '6ec6d9eee8933d9a1e90a27cdbcba82529b81b3165c6d1e7e55d68230b6a427d'
+            CandidateManifest = (Get-ChildItem .build/release/*.manifest.json).FullName
+            CandidateZip = (Resolve-Path .build/release/Tingzi-windows-x64.zip).Path
+          }
+          windows/test_installer.ps1 @suite
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Tingzi-windows-published-rollback-logs
+          path: .build/release/installer-logs
+          if-no-files-found: ignore
+          retention-days: 14
