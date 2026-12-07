@@ -37,7 +37,7 @@ Windows 上的繁體中文語音與注音輸入法。macOS 預覽版僅支援語
 
 ## 下載與安裝
 
-**公開安裝成品：[v0.10.0 預覽版](https://github.com/skydreamer0/tingzi/releases/tag/v0.10.0)。** [v0.11.0 標籤](https://github.com/skydreamer0/tingzi/releases/tag/v0.11.0) 目前只有原始碼壓縮檔，沒有 Windows 安裝程式或 macOS 磁碟映像檔。
+**公開安裝成品：[v0.10.0 預覽版](https://github.com/skydreamer0/tingzi/releases/tag/v0.10.0)。** [v0.11.0 標籤](https://github.com/skydreamer0/tingzi/releases/tag/v0.11.0) 的公開頁面目前只有原始碼壓縮檔，沒有公開的 Windows 安裝程式或 macOS 磁碟映像檔。
 
 | 平台 | 功能 | 安裝檔 |
 | --- | --- | --- |
@@ -116,7 +116,7 @@ Windows 上的繁體中文語音與注音輸入法。macOS 預覽版僅支援語
 > [!WARNING]
 > 「Codex 線上辨識」透過第三方的非官方元件 [codex-asr](https://crates.io/crates/codex-asr)，沿用這台電腦上 Codex 的 ChatGPT 登入來辨識錄音。這不是 OpenAI 提供或支援的功能，OpenAI 調整服務時可能隨時無法使用。需要穩定運作時，請改用本機 Whisper 或自選線上服務。
 >
-> Claude 串流實作保留，但這個候選未開放 Claude 語音接入。舊偏好不會開啟連線。
+> Claude 串流實作保留，但 0.11.0 未開放 Claude 語音接入。如果從 Claude 測試版升級，原本選的 Claude 會改用 Codex 線上辨識；錄音可能經 Codex 送至 ChatGPT。若想讓錄音留在電腦，錄音前請到「語音」選擇本機 Whisper，並確認「使用中」的辨識方式。
 
 開啟 AI 潤稿時，送出的是辨識出的**文字**（不是錄音），連同自訂詞和你寫的補充說明；關閉潤稿時，不會把文字送給潤稿服務；若選用線上轉寫，錄音仍依上表處理。金鑰存在 Windows 認證管理員，不寫進設定檔。辨識紀錄、從改字學到的詞和本機學習資料都只存在自己的電腦，可以在「隱私」頁清除。
 
