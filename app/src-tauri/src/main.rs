@@ -467,8 +467,8 @@ fn show(app: &AppHandle, state: Phase, message: impl Into<String>, text: impl In
         Phase::Recording | Phase::Working if now != Layout::Editor => layout::open_for_work(app),
         // The editor rolls up into the short pill first; the window shrinks once that has played.
         Phase::Recording | Phase::Working if layout::shrinking() => {}
-        // A problem keeps the pill open until the user deals with it.
-        Phase::Error | Phase::Retry if now != Layout::Editor => layout::reshape(app, Layout::Bar),
+        // A problem stays in the slim outline, grown to two lines, until the user deals with it.
+        Phase::Error | Phase::Retry => layout::alert(app),
         _ if now == Layout::Editor => layout::reshape(app, Layout::Bar),
         _ => {}
     }

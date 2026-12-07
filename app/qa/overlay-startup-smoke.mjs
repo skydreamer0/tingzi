@@ -113,6 +113,12 @@ const verify = String.raw`
     check(getComputedStyle(list).display === 'block' && mic.getBoundingClientRect().x === before.x, 'captions must open inside the same outline');
     emit('captions', false);
     check(getComputedStyle(list).display === 'none', 'the next dictation starts slim');
+    emit('alert', true);
+    show('retry', '連線逾時・點圖示改用本機辨識');
+    check(getComputedStyle(byId('discard')).display === 'grid' && getComputedStyle(byId('settings')).display === 'none',
+      'a retry in the slim outline keeps only its discard button');
+    check(getComputedStyle(document.querySelector('.key-base')).display === 'none', 'the mark drops its keycap');
+    emit('alert', false);
     show('working', '辨識中・再點一下取消');
     check(current() === '辨識中' && mic.getAttribute('aria-label') === '取消辨識', 'working phase or accessible action lost');
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) {

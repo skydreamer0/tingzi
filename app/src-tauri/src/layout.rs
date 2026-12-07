@@ -30,6 +30,8 @@ const ROW: f64 = 72.0;
 /// The slim status pill of a dictation: a small keycap and one short line of words.
 const COMPACT: (f64, f64) = (120.0, 30.0);
 const STREAMING_HEIGHT: f64 = 192.0;
+/// The slim pill with a problem in it: the same outline, wide and tall enough for two short lines.
+const ALERT: (f64, f64) = (320.0, 48.0);
 
 impl Layout {
     /// Width and height in logical pixels; `short` is the pill during a dictation.
@@ -68,6 +70,8 @@ pub struct Place {
     /// Whether a dictation is being recorded or recognised, which shortens the pill.
     short: bool,
     streaming_preview: bool,
+    /// Whether the slim pill is showing a problem, which needs two lines and its own buttons.
+    alert: bool,
     /// Whether the editor last opened above the keycap's row.
     above: bool,
 }
@@ -121,7 +125,7 @@ pub fn start() -> Mutex<Place> {
     let mut saved: Saved = std::fs::read_to_string(file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     // Earlier versions could save the parked position of a minimised window.
     saved.dock_y = saved.dock_y.filter(|y| *y > -30000);
-    Mutex::new(Place { visibility: crate::Settings::load().float_visibility, profile_here: false, passive: false, layout: Layout::Docked, saved, positioned: None, unsaved: false, short: false, streaming_preview: false, above: false })
+    Mutex::new(Place { visibility: crate::Settings::load().float_visibility, profile_here: false, passive: false, layout: Layout::Docked, saved, positioned: None, unsaved: false, short: false, streaming_preview: false, alert: false, above: false })
 }
 
 fn effective_visibility(value: FloatVisibility, platform: &str) -> FloatVisibility {
@@ -186,7 +190,12 @@ pub fn side(app: &AppHandle) -> Side {
 /// Gives the window a shape the user explicitly requested, invalidating an old auto-hide.
 pub fn arrange(app: &AppHandle, layout: Layout) {
     ROUND.fetch_add(1, Ordering::SeqCst);
-    app.state::<Mutex<Place>>().lock().unwrap_or_else(|e| e.into_inner()).passive = false;
+    {
+        let state = app.state::<Mutex<Place>>();
+        let mut place = state.lock().unwrap_or_else(|e| e.into_inner());
+        place.passive = false;
+        place.alert = false;
+    }
     place(app, layout);
 }
 
@@ -197,6 +206,7 @@ pub fn reshape(app: &AppHandle, layout: Layout) {
         let state = app.state::<Mutex<Place>>();
         let mut place = state.lock().unwrap_or_else(|e| e.into_inner());
         place.passive = true;
+        place.alert = false;
         let mode = effective_visibility(place.visibility, crate::sys::PLATFORM);
         let show = if layout == Layout::Docked {
             permits_automatic(mode, place.profile_here && (mode != FloatVisibility::Follow || crate::sys::tingzi_profile_at_focus()))
@@ -207,6 +217,21 @@ pub fn reshape(app: &AppHandle, layout: Layout) {
         show
     };
     if show { place(app, layout); } else { hide(app); }
+}
+
+/// Shows a problem in the slim pill's outline, grown to two lines, until the next dictation or result.
+pub fn alert(app: &AppHandle) {
+    // An insertion's pending fold-away must not take the problem with it.
+    ROUND.fetch_add(1, Ordering::SeqCst);
+    let show = {
+        let state = app.state::<Mutex<Place>>();
+        let mut place = state.lock().unwrap_or_else(|e| e.into_inner());
+        place.passive = true;
+        place.alert = true;
+        place.streaming_preview = false;
+        effective_visibility(place.visibility, crate::sys::PLATFORM) != FloatVisibility::Hidden
+    };
+    if show { place(app, Layout::Compact); } else { hide(app); }
 }
 
 /// Shortens the pill while a dictation is recorded or recognised, and lengthens it again for the result.
@@ -375,6 +400,8 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
         place.layout = layout;
         let (width, height) = if matches!(layout, Layout::Bar | Layout::Compact) && place.streaming_preview {
             (Layout::Bar.size(false).0, STREAMING_HEIGHT)
+        } else if layout == Layout::Compact && place.alert {
+            ALERT
         } else {
             layout.size(place.short)
         };
@@ -401,6 +428,8 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
         crate::sys::keep_on_top(&window);
     }
     let _ = app.emit("side", Side { left, above });
+    let alert = app.state::<Mutex<Place>>().lock().map(|place| place.alert && layout == Layout::Compact).unwrap_or(false);
+    let _ = app.emit("alert", alert);
     let _ = app.emit("layout", layout);
 }
 
@@ -608,7 +637,7 @@ mod tests {
     #[test]
     fn programmatic_position_does_not_become_a_drag_even_after_a_stale_move() {
         for (scale, size) in [(1.0, (120, 30)), (1.5, (180, 45))] {
-            let mut place = Place { visibility: FloatVisibility::Brief, profile_here: false, passive: false, layout: Layout::Compact, saved: Saved::default(), positioned: None, unsaved: false, short: true, streaming_preview: false, above: false };
+            let mut place = Place { visibility: FloatVisibility::Brief, profile_here: false, passive: false, layout: Layout::Compact, saved: Saved::default(), positioned: None, unsaved: false, short: true, streaming_preview: false, alert: false, above: false };
             let (center, _) = corner(place.layout, size, SCREEN, scale, &place.saved);
             place.positioned = Some(center);
             assert!(!place.may_snap(center)); // native echo of set_position
@@ -689,6 +718,20 @@ mod tests {
         let low = Saved { dock_y: Some(900), dock_left: false };
         assert_eq!(corner(Layout::Bar, size, SCREEN, 1.0, &high), ((1460, 100), false));
         assert_eq!(corner(Layout::Bar, size, SCREEN, 1.0, &low), ((1460, 780), true));
+    }
+
+    #[test]
+    fn a_problem_grows_the_slim_pill_from_its_own_row() {
+        let size = (ALERT.0 as i32, ALERT.1 as i32);
+        let (at, above) = corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default());
+        // Centred like the slim pill, keeping the slim row's top (890) when there is room below it.
+        assert_eq!(at, ((1920 - size.0) / 2, 890));
+        assert!(!above);
+        // At the bottom edge it grows upwards instead, so its lower edge stays on the slim row's (1040).
+        let low = Saved { dock_y: Some(1010), dock_left: false };
+        let (at, above) = corner(Layout::Compact, size, SCREEN, 1.0, &low);
+        assert!(above);
+        assert_eq!(at.1 + size.1, 1040);
     }
 
     #[test]

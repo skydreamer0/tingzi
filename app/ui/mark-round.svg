@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">聽字｜圓形外框中的橫耳筆畫</title>
+  <circle cx="32" cy="32" r="31" fill="#E4E8FF" stroke="#C3C7F0" stroke-width="1.5"/>
+  <g fill="none" stroke="#303897" stroke-linecap="round" stroke-linejoin="round" transform="translate(32 32) scale(0.78) translate(-29 -29.5)">
+    <path stroke-width="4" d="M46 15v29"/>
+    <path stroke-width="3" d="M17 21h29"/>
+    <path stroke-width="4" d="M12 38h34"/>
+    <path stroke-width="3.5" d="M36 21v17"/>
+    <path stroke-width="3.5" d="M27 21v17"/>
+    <path stroke-width="4" d="M18 17l-2 25"/>
+  </g>
+</svg>
