@@ -25,8 +25,10 @@ pub enum Layout {
     Editor,
 }
 
-/// The height of the keycap's row, which every shape shares, in logical pixels.
+/// The height of the keycap's row, where every shape keeps its top, in logical pixels.
 const ROW: f64 = 72.0;
+/// The pill: one outlined row as tall as its contents (style.css draws it 46 pixels high inside a 1-pixel edge).
+const BAR_HEIGHT: f64 = 48.0;
 /// The slim status pill of a dictation: a small keycap and one short line of words.
 const COMPACT: (f64, f64) = (120.0, 30.0);
 const STREAMING_HEIGHT: f64 = 192.0;
@@ -39,8 +41,8 @@ impl Layout {
         match self {
             Layout::Docked => (ROW, ROW),
             Layout::Compact => COMPACT,
-            Layout::Bar if short => (240.0, ROW),
-            Layout::Bar => (460.0, ROW),
+            Layout::Bar if short => (240.0, BAR_HEIGHT),
+            Layout::Bar => (460.0, BAR_HEIGHT),
             Layout::Editor => (460.0, 280.0),
         }
     }
@@ -213,10 +215,13 @@ pub fn reshape(app: &AppHandle, layout: Layout) {
         } else {
             mode != FloatVisibility::Hidden
         };
+        // The keycap going out of sight fades first, as the slim pill does.
+        let fade = !show && place.layout == Layout::Docked && layout == Layout::Docked;
         if !show { place.layout = layout; }
-        show
+        (show, fade)
     };
-    if show { place(app, layout); } else { hide(app); }
+    let (show, fade) = show;
+    if show { place(app, layout); } else if fade { fade_away(app); } else { hide(app); }
 }
 
 /// Shows a problem in the slim pill's outline, grown to two lines, until the next dictation or result.
@@ -235,7 +240,7 @@ pub fn alert(app: &AppHandle) {
 }
 
 /// Shortens the pill while a dictation is recorded or recognised, and lengthens it again for the result.
-/// A dictation that starts while the pill or the editor is open folds them first; see `shrink_for_work`.
+/// A dictation that starts while the pill or the editor is open shrinks them first; see `shrink_for_work`.
 pub fn shorten(app: &AppHandle, short: bool) {
     let mut closed_captions = false;
     let changed = app.state::<Mutex<Place>>().lock().ok().and_then(|mut place| {
@@ -246,7 +251,7 @@ pub fn shorten(app: &AppHandle, short: bool) {
     });
     if closed_captions { let _ = app.emit("captions", false); }
     let Some(layout) = changed else { return };
-    // Any change stops a shrink that is still waiting for its fold.
+    // Any change stops a shrink that is still waiting for the page.
     SHRINK.fetch_add(1, Ordering::SeqCst);
     // A terminal or cancellation chooses its own layout (or hides) immediately.
     // Do not flash a full-width bar on the way to that destination.
@@ -269,7 +274,7 @@ pub fn show_streaming_preview(app: &AppHandle, has_text: bool) {
         place.layout
     };
     let _ = app.emit("captions", true);
-    // A pill still folding from the editor takes the open size when it lands; see shrink_for_work.
+    // An editor still fading before it shrinks takes the open size when it lands; see shrink_for_work.
     if layout == Layout::Compact {
         place_window(app, Layout::Compact, false);
     }
@@ -281,23 +286,24 @@ const CARD_MS: u64 = 140;
 
 /// Counts the shrinks for a dictation; a newer one, or the dictation ending, makes an older one stand down.
 static SHRINK: AtomicU64 = AtomicU64::new(0);
-/// The shrink still waiting for the page's fold, or 0.
+/// The shrink still waiting for the page's fade, or 0.
 static PENDING: AtomicU64 = AtomicU64::new(0);
 
-/// Whether the window is waiting for the page to fold before it shrinks for a dictation.
+/// Whether the window is waiting for the page to fade before it shrinks for a dictation.
 pub fn shrinking() -> bool {
     let pending = PENDING.load(Ordering::SeqCst);
     pending != 0 && pending == SHRINK.load(Ordering::SeqCst)
 }
 
-/// Shrinks the open pill, or the editor, to the short pill of a dictation. The page rolls the card up and
-/// folds the pill's far end back to the short length first, then the window shrinks behind them.
+/// Shrinks the open pill, or the editor, to the slim pill of a dictation. The page fades the editor's card
+/// out first, then the window shrinks behind it.
 fn shrink_for_work(app: &AppHandle, from: Layout) {
     let round = SHRINK.fetch_add(1, Ordering::SeqCst) + 1;
     PENDING.store(round, Ordering::SeqCst);
-    let wait = if from == Layout::Editor { CARD_MS + FOLD_MS } else { FOLD_MS };
+    // Only the editor's card has something to fade before the window shrinks.
+    let wait = if from == Layout::Editor { CARD_MS } else { 0 };
     let wanted = work_layout(crate::Settings::load().float_captions);
-    let _ = app.emit("shorten", wanted.size(true).0);
+    let _ = app.emit("shorten", ());
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(wait));
@@ -312,12 +318,25 @@ fn shrink_for_work(app: &AppHandle, from: Layout) {
     });
 }
 
-/// How long the page takes to fold the pill into the keycap: `motion.base` in assets/design/tokens.json,
-/// which app.js and style.css read too.
-const FOLD_MS: u64 = 200;
-
-/// Counts the folds asked for; a newer dictation or fold makes an older one stand down.
+/// Counts the put-aways asked for; a newer dictation or put-away makes an older one stand down.
 static ROUND: AtomicU64 = AtomicU64::new(0);
+
+/// Counts the times the window was put in sight; a fade that sees a newer one leaves the window up.
+static SHOWN: AtomicU64 = AtomicU64::new(0);
+
+/// Lets the page fade the keycap out, then hides the window, unless it was shown again meanwhile.
+fn fade_away(app: &AppHandle) {
+    let shown = SHOWN.load(Ordering::SeqCst);
+    let _ = app.emit("compact-out", ());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(COMPACT_OUT_MS));
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if SHOWN.load(Ordering::SeqCst) == shown { hide(&handle); }
+        });
+    });
+}
 
 /// Hides the floating window without closing the recorder, settings or tray.
 pub fn hide(app: &AppHandle) {
@@ -427,6 +446,7 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
     if resize_window { let _ = window.set_size(LogicalSize::new(width, height)); }
     if move_window && !first { let _ = window.set_position(PhysicalPosition::new(x, y)); }
     if reveal {
+        SHOWN.fetch_add(1, Ordering::SeqCst);
         if !minimized && !window.is_visible().unwrap_or(false) { crate::sys::reveal(&window); }
         crate::sys::keep_on_top(&window);
     }
@@ -593,12 +613,6 @@ mod tests {
     }
 
     #[test]
-    fn the_fold_takes_as_long_as_the_page_plays_it() {
-        let tokens: serde_json::Value = serde_json::from_str(include_str!("../../../assets/design/tokens.json")).unwrap();
-        assert_eq!(tokens["motion"]["base"].as_u64(), Some(FOLD_MS));
-    }
-
-    #[test]
     fn the_card_rolls_up_as_fast_as_the_page_plays_it() {
         let tokens: serde_json::Value = serde_json::from_str(include_str!("../../../assets/design/tokens.json")).unwrap();
         assert_eq!(tokens["motion"]["fast"].as_u64(), Some(CARD_MS));
@@ -685,8 +699,8 @@ mod tests {
 
     #[test]
     fn the_pill_is_short_while_dictating() {
-        assert_eq!(Layout::Bar.size(true), (240.0, ROW));
-        assert_eq!(Layout::Bar.size(false), (460.0, ROW));
+        assert_eq!(Layout::Bar.size(true), (240.0, BAR_HEIGHT));
+        assert_eq!(Layout::Bar.size(false), (460.0, BAR_HEIGHT));
         // The other shapes keep their size.
         assert_eq!(Layout::Editor.size(true), Layout::Editor.size(false));
         let right = Saved { dock_y: Some(300), dock_left: false };

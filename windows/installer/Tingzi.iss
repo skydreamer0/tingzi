@@ -152,7 +152,7 @@ begin
   begin
     KnownVersion := Pos('|' + Name + '|',
       '|v0.6.0|v0.6.1|v0.6.2|v0.6.3|v0.6.4|v0.6.5|v0.6.6|v0.7.0|v0.7.1|' +
-      'v0.7.2|v0.7.3|v0.7.4|v0.7.5|v0.7.6|v0.7.7|v0.8.0|v0.9.0|v0.10.0|v{#AppVersion}|') > 0;
+      'v0.7.2|v0.7.3|v0.7.4|v0.7.5|v0.7.6|v0.7.7|v0.8.0|v0.9.0|v0.10.0|v0.11.0|v{#AppVersion}|') > 0;
     // An upgrade moves an earlier version's voice program aside (see upgrade.cpp), so its
     // folder may hold no TingziFloat.exe; the folder itself is still that version's.
     Result := KnownVersion and DirExists(Path + '\TingziFloat') and
@@ -576,7 +576,7 @@ begin
   Version := Lowercase(ExtractFileName(Directory));
   Result := Pos('|' + Version + '|',
     '|v0.6.0|v0.6.1|v0.6.2|v0.6.3|v0.6.4|v0.6.5|v0.6.6|v0.7.0|v0.7.1|' +
-    'v0.7.2|v0.7.3|v0.7.4|v0.7.5|v0.7.6|v0.7.7|v0.8.0|v0.9.0|v0.10.0|v0.11.0|') > 0;
+    'v0.7.2|v0.7.3|v0.7.4|v0.7.5|v0.7.6|v0.7.7|v0.8.0|v0.9.0|v0.10.0|v0.11.0|v{#AppVersion}|') > 0;
 end;
 
 function StopRegisteredFloat(const Image: String): Integer;

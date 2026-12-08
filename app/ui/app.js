@@ -54,7 +54,7 @@ function receiveStreamingPreview(preview) {
   if (followTail && !streamingPreview.hidden) streamingPreview.scrollTop = streamingPreview.scrollHeight;
 }
 
-let voice = { state: 'idle', recording_id: 0, capturing: false, message: '', text: '' };
+let voice = { state: 'idle', recording_id: 0, capturing: false, waiting: false, message: '', text: '' };
 let idleText = '點圖示開始錄音';
 // What the Zhuyin input method is typing, once it has said so.
 let mode = '';
@@ -65,7 +65,7 @@ const key = mic.querySelector('.key');
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 // Animation times from tokens.css; the numbers after them only stand in if the sheet failed to load.
 const motion = (name, fallback) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--motion-${name}`)) || fallback;
-const CARD_MS = motion('fast', 140), PILL_MS = motion('base', 200);
+const CARD_MS = motion('fast', 140);
 // Latest microphone level (square-rooted) and what the bars currently show.
 let heard = 0, shown = 0, frame = 0, tapTimer = 0, levelAt = 0;
 
@@ -105,9 +105,20 @@ function tap() {
   tapTimer = setTimeout(() => mic.classList.remove('tap'), CARD_MS);
 }
 
+// Only the time shows; the red outline and the moving strokes already say it is recording.
 function elapsed() {
   const seconds = Math.floor((performance.now() - recordingSince) / 1000);
-  return `錄音中 ${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+// The outline's colour follows only what Rust reports. Red starts once the microphone is really taking
+// sound, not while it is being opened; text waiting because it was not typed in, and problems, are amber.
+function edgeFor({ state, capturing, waiting }) {
+  if (state === 'recording') return capturing ? 'recording' : '';
+  if (state === 'working') return 'working';
+  if (state === 'retry' || state === 'error') return 'attention';
+  if (state === 'done' && waiting) return 'attention';
+  return '';
 }
 
 // The slim window has room for about six characters, so each outcome there gets its own short name.
@@ -127,6 +138,9 @@ function render() {
   releaseStaleLevel();
   const { state, message, text } = voice;
   capsule.dataset.state = state;
+  capsule.toggleAttribute('data-capturing', state === 'recording' && voice.capturing);
+  const edge = edgeFor(voice);
+  if (edge) capsule.dataset.edge = edge; else delete capsule.dataset.edge;
   // With a result, the text is the main line and what happened to it sits above in small type.
   // The open editor already shows the text, so the bar then says only what happened.
   const textInBar = state === 'done' && capsule.dataset.layout === 'bar';
@@ -137,8 +151,8 @@ function render() {
   const result = said || (state === 'done' ? '辨識完成' : idleText);
   const slim = capsule.dataset.layout === 'compact';
   const shown = textInBar ? text
-    : state === 'recording' && capturing ? (slim ? elapsed().replace('錄音中', '錄音') : elapsed())
-    : slim && state === 'working' ? '辨識中'
+    : state === 'recording' && capturing ? elapsed()
+    : slim && state === 'working' ? '辨識中…'
     : slim && (state === 'done' || state === 'sent') && said ? shortOutcome(said)
     : result;
   say(status, shown);
@@ -175,15 +189,12 @@ function receive(next) {
     if (wasCapturing) { stopBars(); tap(); }
     else if (next.state === 'done' && was !== 'done') tap();
   }
-  if (next.state !== 'done') stopSettling();
-  // A new dictation stops a fold that was under way, and one the page was about to start.
+  // A new dictation stops a put-away that was under way, and one the page was about to start.
   if (dictating(next.state) && (!dictating(was) || (was === 'working' && next.state === 'recording'))) {
     focusRequest = null;
     round++;
-    capsule.classList.remove('closing', 'card-closing');
+    capsule.classList.remove('card-closing');
   }
-  // A dictation that ends before its pill has shortened gives the pill back whole.
-  if (!dictating(next.state)) capsule.classList.remove('shortening');
   voice = next;
   if (editor.value !== next.text) editor.value = next.text;
   render();
@@ -239,78 +250,46 @@ function setSide(side) {
   capsule.dataset.above = String(side.above);
 }
 
-// Everything folds back the way it came: the card into the pill, then the pill into the keycap.
-// The window only shrinks once the fold has played. Both times come from tokens.css, which style.css
-// animates with too; layout.rs checks that its own copy of the pill's time matches.
 const wait = ms => new Promise(done => setTimeout(done, ms));
-const timers = { grow: 0, card: 0, compact: 0 };
 // Counts the put-aways asked for; a newer one, a new dictation or typing makes an older one stand down.
 let round = 0;
 
-// Plays the fold from the current shape towards `to`; resolves when the window may shrink.
-async function fold(to, mine = round) {
-  const from = capsule.dataset.layout;
-  if (still.matches || from === to || from === 'docked') return;
-  capsule.classList.remove('opening', 'card-opening');
-  if (from === 'editor') {
-    capsule.classList.add('card-closing');
-    await wait(CARD_MS);
-    if (mine !== round || capsule.dataset.layout !== from) return;
-  }
-  if (to === 'docked') {
-    capsule.style.setProperty('--shown', '72px');
-    capsule.classList.add('closing');
-    await wait(PILL_MS);
-  }
-}
-
-// A dictation started with the pill or the editor open: the card rolls up into the pill, then the pill's far end
-// folds back to `width`, the short pill's length. The Rust side shrinks the window once both have played.
-async function shorten(width) {
+// Every shape appears and goes with the same short fade (motion.fast in tokens.css). Rust hides the
+// window or changes its shape once a fade-out has played (COMPACT_OUT_MS in layout.rs).
+let fadeTimer = 0;
+function fadeIn() {
+  clearTimeout(fadeTimer);
+  capsule.classList.remove('fade-in', 'fade-out');
   if (still.matches) return;
-  capsule.classList.remove('opening', 'card-opening');
-  if (capsule.dataset.layout === 'editor') {
-    const mine = round;
-    capsule.classList.add('card-closing');
-    await wait(CARD_MS);
-    if (mine !== round || capsule.dataset.layout !== 'editor' || !dictating(voice.state)) return;
-  }
-  capsule.style.setProperty('--shown', `${width}px`);
-  capsule.classList.add('shortening');
+  void capsule.offsetWidth;
+  capsule.classList.add('fade-in');
+  fadeTimer = setTimeout(() => capsule.classList.remove('fade-in'), CARD_MS + 60);
+}
+function fadeOut() {
+  clearTimeout(fadeTimer);
+  capsule.classList.remove('fade-in');
+  capsule.classList.add('fade-out');
 }
 
-// Folds the window back to `to`, after `delay` so a confirmation such as "copied" can be read.
-async function putAway(to, delay = 0) {
-  stopSettling();
-  const mine = ++round;
-  if (delay) await wait(delay);
-  if (mine !== round || capsule.dataset.layout === to) return;
-  await fold(to, mine);
-  if (mine === round) invoke('arrange', { shape: to });
-}
-
-// Back to the keycap or the pill, whichever the user had before the dictation opened the window.
+// Back to the keycap or out of sight, whichever the user chose. The window fades first, as the slim pill
+// does; a dictation that has started meanwhile keeps it.
 async function goHome(delay = 0) {
   const mine = ++round;
   if (delay) await wait(delay);
-  if (mine === round) await invoke('hide_capsule');
+  if (mine !== round) return;
+  const fading = !still.matches && !dictating(voice.state);
+  const from = capsule.dataset.layout;
+  if (fading) {
+    fadeOut();
+    await wait(CARD_MS);
+    if (mine !== round) { capsule.classList.remove('fade-out'); return; }
+  }
+  await invoke('hide_capsule');
+  // Rust answers with a new shape or by hiding the window; if it did neither, the window stays in sight.
+  if (fading) setTimeout(() => {
+    if (capsule.dataset.layout === from && !capsule.classList.contains('gone')) capsule.classList.remove('fade-out');
+  }, 120);
 }
-
-// The window has already grown when this runs, so the pill is clipped back to its old width and opens from there.
-let width = innerWidth;
-addEventListener('resize', () => {
-  const from = width;
-  width = innerWidth;
-  // The window has shrunk to the folded pill, which now fills it.
-  if (innerWidth < from) capsule.classList.remove('shortening');
-  if (innerWidth <= from || still.matches || capsule.dataset.layout === 'compact') return;
-  capsule.classList.remove('closing', 'card-closing', 'opening', 'shortening');
-  capsule.style.setProperty('--shown', `${from}px`);
-  void capsule.offsetWidth;
-  capsule.classList.add('opening');
-  clearTimeout(timers.grow);
-  timers.grow = setTimeout(() => capsule.classList.remove('opening'), PILL_MS + 60);
-});
 
 // Only explicit interaction may move the keyboard. Automatic previews (even repeated
 // layout events) leave the person's input field or currently chosen control alone.
@@ -324,46 +303,28 @@ function requestEditor(target) {
   // An explicit re-open wins even when the shape was already Editor and a
   // previous copy is still waiting before hiding it.
   round++;
-  stopSettling();
   if (target === recent && capsule.dataset.layout === 'editor') loadRecent();
   focusRequest = target;
   focusRequestedEditor();
 }
 
-// The small pill fades in when it appears: from hidden, or from another shape.
-function compactIn() {
-  capsule.classList.remove('gone', 'compact-out', 'compact-in');
-  if (still.matches) return;
-  void capsule.offsetWidth;
-  capsule.classList.add('compact-in');
-  clearTimeout(timers.compact);
-  timers.compact = setTimeout(() => capsule.classList.remove('compact-in'), CARD_MS + 60);
-}
-
-// Rust hides the window once this has played (COMPACT_OUT_MS in layout.rs).
+// Rust fades the slim pill or the keycap away before it hides the window.
 function compactOut() {
-  if (capsule.dataset.layout !== 'compact') return;
-  clearTimeout(timers.compact);
-  capsule.classList.remove('compact-in');
-  capsule.classList.add('compact-out');
+  if (capsule.dataset.layout === 'compact' || capsule.dataset.layout === 'docked') fadeOut();
 }
 
 function setLayout(shape) {
   const was = capsule.dataset.layout;
-  const appearing = capsule.classList.contains('gone') || capsule.classList.contains('compact-out');
-  capsule.classList.remove('closing', 'card-closing');
-  if (shape === 'compact') {
-    capsule.classList.remove('opening', 'card-opening', 'shortening');
-    if (was !== 'compact' || appearing) compactIn();
-  } else {
-    clearTimeout(timers.compact);
-    capsule.classList.remove('gone', 'compact-in', 'compact-out');
-  }
-  // The card unrolls out of the pill, downwards or upwards, as it folds back in.
-  if (shape === 'editor' && was !== 'editor' && !still.matches) {
-    capsule.classList.add('card-opening');
-    clearTimeout(timers.card);
-    timers.card = setTimeout(() => capsule.classList.remove('card-opening'), PILL_MS + 60);
+  const appearing = capsule.classList.contains('gone') || capsule.classList.contains('fade-out');
+  capsule.classList.remove('gone', 'card-closing');
+  // The editor opening from the pill fades in only its card; anything else new fades in whole.
+  if (shape === 'editor' && was === 'bar' && !appearing) {
+    if (!still.matches) {
+      capsule.classList.add('card-opening');
+      setTimeout(() => capsule.classList.remove('card-opening'), CARD_MS + 60);
+    }
+  } else if (appearing || was !== shape) {
+    fadeIn();
   }
   capsule.dataset.layout = shape;
   if (shape === 'bar' && was !== 'bar') streamingPreview.scrollTop = streamingPreview.scrollHeight;
@@ -374,31 +335,11 @@ function setLayout(shape) {
   }
 }
 
-// When the preview opened over text that was already inserted, it folds back by itself once the user has
-// left it alone for a while. Using the window (pointing, typing, scrolling, the recent list) starts the
-// wait again; the Rust side says how long it is, and only for text that was inserted.
-let settleMs = 0, settleTimer = 0, pointerInside = false;
-function settleLater() {
-  clearTimeout(settleTimer);
-  if (settleMs) settleTimer = setTimeout(settle, settleMs);
-}
-function settle() {
-  if (!settleMs || voice.state !== 'done' || capsule.dataset.layout !== 'editor') return stopSettling();
-  // Still being read or chosen from: wait another round.
-  if (pointerInside || document.activeElement === recent) return settleLater();
-  goHome();
-}
-function stopSettling() {
-  clearTimeout(settleTimer);
-  settleMs = 0;
-}
-for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'input', 'change']) {
-  document.addEventListener(type, () => { if (settleMs) settleLater(); }, { capture: true, passive: true });
-}
+let pointerInside = false;
 document.documentElement.addEventListener('pointerenter', () => { pointerInside = true; });
-document.documentElement.addEventListener('pointerleave', () => { pointerInside = false; if (settleMs) settleLater(); });
+document.documentElement.addEventListener('pointerleave', () => { pointerInside = false; });
 
-// Copying is usually the last thing done with the text, so the window then folds back by itself.
+// Copying is usually the last thing done with the text, so the window then goes by itself.
 async function copyAndPutAway() {
   const mine = round;
   if (await invoke('copy_preview') && mine === round && voice.state === 'done') goHome(700);
@@ -441,10 +382,8 @@ byId('settings').addEventListener('click', () => invoke('open_settings'));
 editor.addEventListener('input', () => { round++; voice.text = editor.value; invoke('set_preview', { text: editor.value }); });
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && capsule.dataset.layout === 'editor') goHome(); });
 
-listen('settle', event => { settleMs = Number(event.payload) * 1000; settleLater(); });
 listen('notice', event => notice(event.payload));
 listen('microphone', event => { substitute = event.payload; render(); });
-listen('closing', () => fold('docked'));
 listen('compact-out', compactOut);
 // A problem grows the slim outline to two lines; layout.rs sends this with every shape.
 // It holds no text that could be lost, so it fades and goes by itself after a few seconds, unless the
@@ -473,8 +412,9 @@ listen('captions', event => {
   capsule.toggleAttribute('data-captions', Boolean(event.payload));
   if (event.payload) streamingPreview.scrollTop = streamingPreview.scrollHeight;
 });
-listen('hidden', () => { clearTimeout(timers.compact); capsule.classList.remove('compact-in', 'compact-out'); capsule.removeAttribute('data-captions'); capsule.classList.add('gone'); });
-listen('shorten', event => shorten(Number(event.payload)));
+listen('hidden', () => { clearTimeout(fadeTimer); capsule.classList.remove('fade-in', 'fade-out'); capsule.removeAttribute('data-captions'); capsule.classList.add('gone'); });
+// A dictation started with the editor open: its card fades first, then Rust shrinks the window to the slim pill.
+listen('shorten', () => { if (!still.matches && capsule.dataset.layout === 'editor') capsule.classList.add('card-closing'); });
 // Square root keeps quiet speech visible on the meter.
 listen('level', event => {
   if (!voice.capturing || voice.state !== 'recording' || event.payload.recording_id !== voice.recording_id) return;
@@ -526,6 +466,6 @@ Promise.all([
     }
     setLayout(facts.layout);
   }
-  if (!liveFields.has('voice')) receive({ state: facts.state, recording_id: facts.recording_id, capturing: facts.capturing, message: facts.message, text: facts.text });
+  if (!liveFields.has('voice')) receive({ state: facts.state, recording_id: facts.recording_id, capturing: facts.capturing, waiting: facts.waiting, message: facts.message, text: facts.text });
   receiveStreamingPreview(facts.streaming_preview); // It already rejects snapshots older than its event version.
 });
