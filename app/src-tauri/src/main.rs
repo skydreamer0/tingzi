@@ -116,6 +116,9 @@ struct Voice {
     recording_id: u64,
     capturing: bool,
     state: Phase,
+    /// The round's text waits for the user because it was not typed in (`Done`). The page
+    /// sees `Sent` as `done` too, so this is how it tells the two apart.
+    waiting: bool,
     message: String,
     /// The recognised text, kept so the user can edit, copy or paste it.
     text: String,
@@ -299,7 +302,7 @@ fn announce(app: &AppHandle, state: Phase, message: impl Into<String>, text: imp
             session.draft_shortcut.store(wanted, Ordering::SeqCst);
         }
     }
-    let _ = app.emit("voice", Voice { recording_id: session.run.load(Ordering::SeqCst), capturing: session.capturing.load(Ordering::SeqCst), state, message, text });
+    let _ = app.emit("voice", Voice { recording_id: session.run.load(Ordering::SeqCst), capturing: session.capturing.load(Ordering::SeqCst), state, waiting: state == Phase::Done, message, text });
     if state_changed {
         refresh_tray_tooltip(app);
     }
@@ -1563,6 +1566,7 @@ struct Facts {
     state: Phase,
     recording_id: u64,
     capturing: bool,
+    waiting: bool,
     message: String,
     text: String,
     streaming_preview: streaming_preview::Preview,
@@ -1581,6 +1585,7 @@ fn facts(app: AppHandle, keys: State<'_, Keys>, session: State<'_, Session>) -> 
         state,
         recording_id: session.run.load(Ordering::SeqCst),
         capturing: session.capturing.load(Ordering::SeqCst),
+        waiting: state == Phase::Done,
         mode: session.mode_label(),
         platform: sys::PLATFORM,
         message: session.message.lock().unwrap().clone(),

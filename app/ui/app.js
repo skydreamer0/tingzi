@@ -54,7 +54,7 @@ function receiveStreamingPreview(preview) {
   if (followTail && !streamingPreview.hidden) streamingPreview.scrollTop = streamingPreview.scrollHeight;
 }
 
-let voice = { state: 'idle', recording_id: 0, capturing: false, message: '', text: '' };
+let voice = { state: 'idle', recording_id: 0, capturing: false, waiting: false, message: '', text: '' };
 let idleText = '點圖示開始錄音';
 // What the Zhuyin input method is typing, once it has said so.
 let mode = '';
@@ -105,9 +105,20 @@ function tap() {
   tapTimer = setTimeout(() => mic.classList.remove('tap'), CARD_MS);
 }
 
+// Only the time shows; the red outline and the moving strokes already say it is recording.
 function elapsed() {
   const seconds = Math.floor((performance.now() - recordingSince) / 1000);
-  return `錄音中 ${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+// The outline's colour follows only what Rust reports. Red starts once the microphone is really taking
+// sound, not while it is being opened; text waiting because it was not typed in, and problems, are amber.
+function edgeFor({ state, capturing, waiting }) {
+  if (state === 'recording') return capturing ? 'recording' : '';
+  if (state === 'working') return 'working';
+  if (state === 'retry' || state === 'error') return 'attention';
+  if (state === 'done' && waiting) return 'attention';
+  return '';
 }
 
 // The slim window has room for about six characters, so each outcome there gets its own short name.
@@ -127,6 +138,9 @@ function render() {
   releaseStaleLevel();
   const { state, message, text } = voice;
   capsule.dataset.state = state;
+  capsule.toggleAttribute('data-capturing', state === 'recording' && voice.capturing);
+  const edge = edgeFor(voice);
+  if (edge) capsule.dataset.edge = edge; else delete capsule.dataset.edge;
   // With a result, the text is the main line and what happened to it sits above in small type.
   // The open editor already shows the text, so the bar then says only what happened.
   const textInBar = state === 'done' && capsule.dataset.layout === 'bar';
@@ -137,8 +151,8 @@ function render() {
   const result = said || (state === 'done' ? '辨識完成' : idleText);
   const slim = capsule.dataset.layout === 'compact';
   const shown = textInBar ? text
-    : state === 'recording' && capturing ? (slim ? elapsed().replace('錄音中', '錄音') : elapsed())
-    : slim && state === 'working' ? '辨識中'
+    : state === 'recording' && capturing ? elapsed()
+    : slim && state === 'working' ? '辨識中…'
     : slim && (state === 'done' || state === 'sent') && said ? shortOutcome(said)
     : result;
   say(status, shown);
@@ -452,6 +466,6 @@ Promise.all([
     }
     setLayout(facts.layout);
   }
-  if (!liveFields.has('voice')) receive({ state: facts.state, recording_id: facts.recording_id, capturing: facts.capturing, message: facts.message, text: facts.text });
+  if (!liveFields.has('voice')) receive({ state: facts.state, recording_id: facts.recording_id, capturing: facts.capturing, waiting: facts.waiting, message: facts.message, text: facts.text });
   receiveStreamingPreview(facts.streaming_preview); // It already rejects snapshots older than its event version.
 });
