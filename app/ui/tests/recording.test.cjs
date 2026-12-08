@@ -9,7 +9,8 @@ function page() {
   const nodes = new Map();
   const node = id => {
     if (!nodes.has(id)) nodes.set(id, {
-      textContent: '', value: '', hidden: true, dataset: {},
+      textContent: '', value: '', hidden: true, dataset: {}, attributes: new Set(),
+      toggleAttribute(name, on) { if (on) this.attributes.add(name); else this.attributes.delete(name); },
       style: { setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } },
       classList: { add() {}, remove() {} },
       querySelector: () => node('key'), querySelectorAll: () => [],
@@ -37,6 +38,8 @@ function page() {
     level(value) { listeners.get('level')({ payload: value }); },
     advance(ms) { now += ms; intervals.forEach(fn => fn()); },
     status: () => node('status').textContent,
+    edge: () => node('capsule').dataset.edge,
+    capturing: () => node('capsule').attributes.has('data-capturing'),
     meter: () => node('level').style.transform,
     bars() { vm.runInContext('follow()', context); return node('key').style['--level']; },
     intervals: () => intervals.size,
@@ -51,10 +54,10 @@ test('capture starts the timer before provider readiness and messages do not res
   assert.equal(p.intervals(), 0);
   p.send({ state: 'recording', recording_id: 1, capturing: true, message: '等待連線' });
   p.advance(2000);
-  assert.equal(p.status(), '錄音中 00:02');
+  assert.equal(p.status(), '00:02');
   p.send({ state: 'recording', recording_id: 1, capturing: true, message: '可以說話' });
   p.advance(1000);
-  assert.equal(p.status(), '錄音中 00:03');
+  assert.equal(p.status(), '00:03');
   assert.equal(p.intervals(), 1);
   p.send({ state: 'working', recording_id: 1, capturing: false });
   assert.equal(p.intervals(), 0);
@@ -82,5 +85,40 @@ test('real levels rise and fall, and stopped or superseded rounds cannot move th
   assert.equal(p.bars(), '0.000');
   p.advance(1000);
   p.send({ state: 'error', recording_id: 1, capturing: false, message: '舊錯誤' });
-  assert.equal(p.status(), '錄音中 00:01');
+  assert.equal(p.status(), '00:01');
+});
+
+test('the outline turns red only while sound is taken, and follows the real state after', () => {
+  const p = page();
+  p.send({ state: 'recording', recording_id: 1, capturing: false, message: '準備中…' });
+  assert.equal(p.edge(), undefined);
+  assert.equal(p.capturing(), false);
+  p.send({ state: 'recording', recording_id: 1, capturing: true });
+  assert.equal(p.edge(), 'recording');
+  assert.equal(p.capturing(), true);
+  p.advance(3000);
+  assert.equal(p.edge(), 'recording');
+  p.send({ state: 'working', recording_id: 1, capturing: false, message: '辨識中・再點一下取消' });
+  assert.equal(p.edge(), 'working');
+  assert.equal(p.capturing(), false);
+  p.send({ state: 'done', recording_id: 1, waiting: false, message: '已輸入文字', text: '好' });
+  assert.equal(p.edge(), undefined);
+  p.send({ state: 'done', recording_id: 2, waiting: true, message: '無法確認已完整輸入，請先檢查欄位；不會自動重送', text: '好' });
+  assert.equal(p.edge(), 'attention');
+  p.send({ state: 'retry', recording_id: 3, message: '線上未回傳文字・點圖示改用本機辨識' });
+  assert.equal(p.edge(), 'attention');
+  p.send({ state: 'error', recording_id: 3, message: '找不到麥克風' });
+  assert.equal(p.edge(), 'attention');
+  p.send({ state: 'idle', recording_id: 3 });
+  assert.equal(p.edge(), undefined);
+});
+
+test('an older round cannot bring back its colour or restart the timer', () => {
+  const p = page();
+  p.send({ state: 'recording', recording_id: 2, capturing: true });
+  p.advance(4000);
+  p.send({ state: 'error', recording_id: 1, message: '舊錯誤' });
+  p.send({ state: 'recording', recording_id: 1, capturing: true });
+  assert.equal(p.edge(), 'recording');
+  assert.equal(p.status(), '00:04');
 });
