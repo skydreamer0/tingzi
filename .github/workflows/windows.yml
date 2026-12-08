@@ -161,6 +161,14 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - previous: '0.10.0'
+            sha256: '6ec6d9eee8933d9a1e90a27cdbcba82529b81b3165c6d1e7e55d68230b6a427d'
+          - previous: '0.11.0'
+            sha256: '125b40c9ba69e41da03d4fb1d3501007e8090319d89857e268f6fafaa2498b67'
     steps:
       - uses: actions/checkout@v5
         with:
@@ -208,12 +216,17 @@ jobs:
         run: |
           # Use the native shell for the release whose extractor predates PowerShell 7 support.
           $old = New-Item -ItemType Directory -Force .build/rollback-baseline
-          $previous = Join-Path $old.FullName 'Tingzi-Setup-0.10.0-x64.exe'
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/skydreamer0/tingzi/releases/download/v0.10.0/Tingzi-Setup-0.10.0-x64.exe' -OutFile $previous
+          $version = '${{ matrix.previous }}'
+          $hash = '${{ matrix.sha256 }}'
+          if ($version -notin @('0.10.0', '0.11.0')) { throw "No immutable SHA-256 is defined for version $version." }
+          $previous = Join-Path $old.FullName "Tingzi-Setup-$version-x64.exe"
+          $url = "https://github.com/skydreamer0/tingzi/releases/download/v$version/Tingzi-Setup-$version-x64.exe"
+          Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $previous
           $suite = @{
             Installer = (Get-ChildItem .build/release/*-Setup-*-x64.exe).FullName
             PreviousInstaller = $previous
-            PreviousSha256 = '6ec6d9eee8933d9a1e90a27cdbcba82529b81b3165c6d1e7e55d68230b6a427d'
+            PreviousSha256 = $hash
+            PreviousVersion = $version
             CandidateManifest = (Get-ChildItem .build/release/*.manifest.json).FullName
             CandidateZip = (Resolve-Path .build/release/Tingzi-windows-x64.zip).Path
           }
@@ -221,7 +234,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: Tingzi-windows-published-rollback-logs
+          name: Tingzi-windows-published-rollback-logs-${{ matrix.previous }}
           path: .build/release/installer-logs
           if-no-files-found: ignore
           retention-days: 14

@@ -70,7 +70,7 @@ bash macos/build.sh
 
 ## 改版號
 
-版號寫在好幾個地方，要一起改：`app/src-tauri/Cargo.toml`、`Cargo.lock` 裡 `tingzi-app` 那一筆、`app/src-tauri/tauri.conf.json`、`windows/package_release.py` 的 `VERSION`、`windows/upgrade.cpp`（升級時認得的舊版目錄清單與新版目錄），以及 `README.md`、`README.en.md`、`windows/README.md`、`docs/development/README.md` 裡提到版本的文字。`CHANGELOG.md` 的「尚未發行」同時改成新版號與日期，並更新文末的比較連結。改完用 `git grep -n "<舊版號>"` 確認沒有遺漏。
+版號寫在好幾個地方，要一起改：`app/src-tauri/Cargo.toml`、`Cargo.lock` 裡 `tingzi-app` 那一筆、`app/src-tauri/tauri.conf.json`、`windows/package_release.py` 的 `VERSION`、`windows/upgrade.cpp`（升級時認得的舊版目錄清單與新版目錄）、`windows/installer/Tingzi.iss`（兩份已知舊版目錄清單都要保留前一版），以及 `README.md`、`README.en.md`、`windows/README.md`、`docs/development/README.md` 裡提到版本的文字。`CHANGELOG.md` 的「尚未發行」同時改成新版號與日期，並更新文末的比較連結。改完用 `git grep -n "<舊版號>"` 確認沒有遺漏。
 
 ## 文件
 

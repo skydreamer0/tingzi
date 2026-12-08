@@ -19,7 +19,7 @@ disable-model-invocation: true
 
 ## 2. 改版號與變更紀錄（一個 PR）
 
-1. 從 main 開分支，依 `AGENTS.md`「改版號」的清單改每一個位置，包含 `windows/upgrade.cpp` 的新版目錄與舊版目錄清單。
+1. 從 main 開分支，依 `AGENTS.md`「改版號」的清單改每一個位置，包含 `windows/upgrade.cpp` 的新版目錄與舊版目錄清單，以及 `windows/installer/Tingzi.iss` 的兩份已知舊版目錄清單。
 2. `CHANGELOG.md`：
    - 「## [尚未發行]」改成 `## [<新版>] - <今天的日期>`，上方加回一個空的 `## [尚未發行]`。
    - 文末連結：`[尚未發行]` 改為比較 `v<新版>...HEAD`，新增一行 `[<新版>]: .../compare/v<舊版>...v<新版>`。

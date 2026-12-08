@@ -1,13 +1,13 @@
 ﻿# Installs, upgrades over, and removes the single installer on a disposable Windows machine, such as the
 # GitHub runner. It really registers the input method, so do not run it on a computer you use.
-param([Parameter(Mandatory)][string]$Installer, [switch]$LockProgramFiles, [string]$PreviousInstaller, [string]$PreviousSha256, [string]$CandidateManifest, [string]$CandidateZip, [switch]$DisposableRollbackHost)
+param([Parameter(Mandatory)][string]$Installer, [switch]$LockProgramFiles, [string]$PreviousInstaller, [string]$PreviousSha256, [string]$PreviousVersion, [string]$CandidateManifest, [string]$CandidateZip, [switch]$DisposableRollbackHost)
 $ErrorActionPreference = 'Stop'
 $hostedRunner = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
 if ($PreviousInstaller -and !$DisposableRollbackHost -and !$hostedRunner) {
     throw 'Rollback changes HKLM and the current account. Run only on an approved disposable desktop; explicitly pass -DisposableRollbackHost there.'
 }
 if ($PreviousInstaller -and (![Environment]::Is64BitProcess -or $PSVersionTable.PSEdition -ne 'Desktop')) {
-    throw 'Run the published 0.10.0 rollback check under x64 Windows PowerShell 5.1.'
+    throw 'Run the published installer rollback check under x64 Windows PowerShell 5.1.'
 }
 $uninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{D8B8670C-C282-48DE-8673-AFC4631934BA}_is1'
 $serviceKey = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{B6ECF4B2-9955-4C24-9BA8-3F7641F0792B}\InprocServer32'
@@ -88,7 +88,7 @@ function CandidateIdentity($name, $version) {
 function RunPrevious($name) {
     $code = Run $name $PreviousInstaller
     $log = Join-Path $logs "$name.log"
-    if ($code -eq 7 -and (Select-String -LiteralPath $log -Pattern 'GetProfile: 0x80004005' -Quiet)) {
+    if ($PreviousVersion -eq '0.10.0' -and $code -eq 7 -and (Select-String -LiteralPath $log -Pattern 'GetProfile: 0x80004005' -Quiet)) {
         Write-Host "::warning::Official 0.10.0 Setup hit its known first-install TSF read-back failure at $name (exit 7); running it once more."
         if (Get-Command Receipt -ErrorAction SilentlyContinue) { Receipt "$name-known-0.10.0-retry" @{exit=$code; log="$name.log"} }
         $code = Run "$name-retry" $PreviousInstaller
@@ -138,10 +138,13 @@ function WaitForRemoval($name) {
 }
 
 if ($PreviousInstaller) {
-    $oldVersion = '0.10.0'
-    $officialHash = '6ec6d9eee8933d9a1e90a27cdbcba82529b81b3165c6d1e7e55d68230b6a427d'
-    if ($PreviousSha256 -ne $officialHash -or (Get-FileHash -LiteralPath $PreviousInstaller).Hash -ne $officialHash) {
-        throw 'Expected the immutable official 0.10.0 Setup SHA-256.'
+    if ($PreviousVersion -notmatch '^\d+\.\d+\.\d+$' -or $PreviousSha256 -notmatch '^[0-9a-fA-F]{64}$') {
+        throw 'Pass a valid previous version and SHA-256.'
+    }
+    $oldVersion = $PreviousVersion
+    $officialHash = $PreviousSha256
+    if ((Get-FileHash -LiteralPath $PreviousInstaller).Hash -ne $officialHash) {
+        throw 'Previous Setup SHA-256 does not match the expected hash.'
     }
     $candidateHash = (Get-FileHash -LiteralPath $Installer).Hash
     if ($candidateHash -eq $officialHash) { throw 'The candidate and the baseline are the same installer.' }
@@ -224,7 +227,7 @@ if ($PreviousInstaller) {
     try {
         Receipt 'inputs' @{previousSetup=$officialHash; candidateSetup=$candidateHash; candidateVersion=$manifest.version; manifest=(Get-FileHash -LiteralPath $CandidateManifest).Hash}
         $code = RunPrevious $stage
-        Check ($code -eq 0) "official 0.10.0 first installation (exit $code); upgrade and rollback have not run"
+        Check ($code -eq 0) "official $oldVersion first installation (exit $code); upgrade and rollback have not run"
         $previous = InstalledBinaries $oldVersion
         $stage = 'seed-baseline'
         SeedPersonalData
@@ -240,15 +243,15 @@ if ($PreviousInstaller) {
             $oldFloat = Join-Path $root "v$oldVersion\TingziFloat\TingziFloat.exe"
             $held = HeldUpgrade $stage
             Check ((Get-ItemProperty -LiteralPath $serviceKey).'(default)' -eq (Join-Path $root "v$($manifest.version)\TingziTextService64.dll")) 'the held upgrade registers the candidate'
-            Check (!(Test-Path -LiteralPath $oldFloat)) 'the held upgrade moves the 0.10.0 voice program aside, so 0.10.0 input hosts cannot start it'
+            Check (!(Test-Path -LiteralPath $oldFloat)) "the held upgrade moves the $oldVersion voice program aside, so its input hosts cannot start it"
             # When the installer cannot confirm the new voice program, it records the new version in the
-            # apps list and keeps the transaction; a later manual revert must show 0.10.0 there again.
+            # apps list and keeps the transaction; a later manual revert must show the previous version again.
             Set-ItemProperty -LiteralPath $uninstallKey -Name DisplayVersion -Value $manifest.version
             $code = FinishHeld 'revert' $held
-            Check ($code -eq 8) "revert puts 0.10.0 back (exit $code)"
+            Check ($code -eq 8) "revert puts $oldVersion back (exit $code)"
             $reverted = InstalledBinaries $oldVersion
             VerifyHashes $reverted $previous 'reverted official program'
-            Check (SameFile $launcher $launcherBefore) 'revert restores the launcher that 0.10.0 had'
+            Check (SameFile $launcher $launcherBefore) "revert restores the launcher that $oldVersion had"
             Check (!(Test-Path -LiteralPath (Join-Path $root "v$($manifest.version)"))) 'revert removes the empty candidate version folder'
             VerifyPersonalData 'after-held-revert'
             VerifyLearnedRow $oldVersion 'held-revert'
@@ -261,7 +264,7 @@ if ($PreviousInstaller) {
         CandidateIdentity $stage $manifest.version
         VerifyHashes $candidate $expected 'installed candidate program'
         Check (@($binaries | Where-Object { $candidate[$_] -ne $previous[$_] }).Count -gt 0) 'candidate binary set is not the baseline'
-        Check (!(Test-Path -LiteralPath (Join-Path $root "v$oldVersion\TingziFloat\TingziFloat.exe"))) 'the upgrade retires the 0.10.0 voice program'
+        Check (!(Test-Path -LiteralPath (Join-Path $root "v$oldVersion\TingziFloat\TingziFloat.exe"))) "the upgrade retires the $oldVersion voice program"
         VerifyPersonalData 'after-upgrade'
         VerifyLearnedRow $manifest.version 'upgrade'
 
@@ -273,7 +276,7 @@ if ($PreviousInstaller) {
 
         $stage = 'rollback-previous'
         $code = RunPrevious $stage
-        Check ($code -eq 0) "official 0.10.0 reinstall (exit $code)"
+        Check ($code -eq 0) "official $oldVersion reinstall (exit $code)"
         $restored = InstalledBinaries $oldVersion
         VerifyHashes $restored $previous 'restored official program'
         VerifyPersonalData 'after-rollback'
