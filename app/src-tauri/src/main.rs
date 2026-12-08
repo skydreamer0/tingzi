@@ -1055,9 +1055,13 @@ fn rewrite_with(app: &AppHandle, run: u64, sound: Sound, engine: Engine, target:
             (Phase::Error, reason, String::new(), false)
         }
     };
-    deliver::end();
-    session.working.store(false, Ordering::SeqCst);
-    show(app, state, microphone_result(message, failed), text, expand);
+    // Back on the UI thread, and only for this round: a cancel or a new round that came in meanwhile keeps
+    // its own message and its own delivery target.
+    post_voice_round(app, run, move |app| {
+        deliver::end();
+        app.state::<Session>().working.store(false, Ordering::SeqCst);
+        show(app, state, microphone_result(message, failed), text, expand);
+    });
 }
 
 /// Ctrl+Alt+E: copies the selected text and starts recording the command for it; pressing it again sends.
@@ -1964,6 +1968,9 @@ fn main() {
         .on_window_event(|window, event| {
             if let (WindowEvent::Destroyed, "settings") = (event, window.label()) {
                 window.state::<panel::MicTest>().stop();
+                // Closed while it listened for new keys: the page never got to give the shortcut back.
+                // Does nothing when the shortcut is already held.
+                window.state::<Keys>().rebind(window.app_handle(), &Settings::load());
             }
             // A minimised window is parked far off screen; that is not a place the user chose.
             if let (WindowEvent::Moved(to), "capsule") = (event, window.label()) {

@@ -13,9 +13,18 @@ fn wire(pid: u32, sha: Option<&str>, installed: bool, path: &str) -> Option<Stri
     (row.len() <= MAX_WIRE).then_some(row)
 }
 
+/// How long the identity server waits after a pipe could not be made or connected, before trying again.
+/// None once it has failed this many times in a row, so a broken pipe namespace does not keep a thread spinning.
+/// One failed client, such as a launcher that gave up and closed before the server got to it, must not end
+/// the server: later setup and launcher checks still need the reply.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn retry_after(failures_in_a_row: u32) -> Option<std::time::Duration> {
+    (failures_in_a_row <= 20).then(|| std::time::Duration::from_millis(50 * u64::from(failures_in_a_row.min(10))))
+}
+
 #[cfg(windows)]
 mod win {
-    use super::{wire, MAX_WIRE};
+    use super::{retry_after, wire, MAX_WIRE};
     use std::ffi::c_void;
     use std::fs::File;
     use std::io::Write;
@@ -27,6 +36,7 @@ mod win {
     const FIRST_INSTANCE: u32 = 0x0008_0000;
     const REJECT_REMOTE: u32 = 0x0000_0008;
     const PIPE_CONNECTED: u32 = 535;
+    const CLIENT_GONE: u32 = 232; // ERROR_NO_DATA
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -47,22 +57,37 @@ mod win {
     fn serve(pid: u32, session: u32, row: String) {
         let name = format!(r"\\.\pipe\Tingzi.VoiceIdentity.v1.{pid}")
             .encode_utf16().chain(std::iter::once(0)).collect::<Vec<_>>();
+        let mut failures = 0;
         loop {
             // SAFETY: name is NUL-terminated and security is null (the Win32 default).
             // Only local, same-session clients receive the small read-only identity record.
             let raw = unsafe { CreateNamedPipeW(name.as_ptr(), OUTBOUND | FIRST_INSTANCE,
                 REJECT_REMOTE, 1, MAX_WIRE as u32, 0, 0, std::ptr::null()) };
-            if raw == INVALID_HANDLE_VALUE { return; }
+            if raw == INVALID_HANDLE_VALUE {
+                failures += 1;
+                match retry_after(failures) {
+                    Some(wait) => { std::thread::sleep(wait); continue; }
+                    None => return,
+                }
+            }
             // SAFETY: this successful create supplied a fresh owned handle.
             let owner = unsafe { OwnedHandle::from_raw_handle(raw) };
             // SAFETY: synchronous pipe, so no OVERLAPPED lifetime is needed.
-            let connected = unsafe {
-                ConnectNamedPipe(raw, std::ptr::null_mut()) != 0 || GetLastError() == PIPE_CONNECTED
-            };
-            if !connected {
-                // Don't spin on an invalid/failed connection.
-                return;
+            let connected = unsafe { ConnectNamedPipe(raw, std::ptr::null_mut()) != 0 };
+            // SAFETY: read straight after the call it reports on.
+            let error = if connected { 0 } else { unsafe { GetLastError() } };
+            if !connected && error != PIPE_CONNECTED {
+                // A client that came and went before the connect (ERROR_NO_DATA) only ends this
+                // instance; the next one is made at once. Anything else waits a little first.
+                drop(owner);
+                if error == CLIENT_GONE { failures = 0; continue; }
+                failures += 1;
+                match retry_after(failures) {
+                    Some(wait) => { std::thread::sleep(wait); continue; }
+                    None => return,
+                }
             }
+            failures = 0;
             let mut client = 0;
             // SAFETY: pipe is owned and client points to a writable DWORD.
             if unsafe { GetNamedPipeClientProcessId(raw, &mut client) } != 0
@@ -91,6 +116,13 @@ pub use win::after_startup;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_failed_client_does_not_end_the_identity_server() {
+        assert_eq!(retry_after(1), Some(std::time::Duration::from_millis(50)));
+        assert_eq!(retry_after(20), Some(std::time::Duration::from_millis(500)));
+        assert_eq!(retry_after(21), None);
+    }
 
     #[test]
     fn wire_keeps_full_identity_and_unicode_path() {
