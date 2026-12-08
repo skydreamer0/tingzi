@@ -73,23 +73,22 @@ If you'd rather hold a key while you talk and send on release, choose 按住說�
 - **First-run setup**: the first time you open Tingzi, the settings window walks you through choosing and testing a microphone, choosing a recognition method, and dictating one sentence in Notepad and fixing one character with Zhuyin. You can skip any step and start again later from the 關於 (About) page.
 - **Automatic updates (Windows)**: Tingzi checks for a new version at most once a day. When it finds one, it downloads and verifies the installer in the background and asks before installing; your settings and data are kept. You can turn this off on the 關於 (About) page and check manually instead.
 
-[Candidate #102](https://github.com/skydreamer0/tingzi/issues/102) adds voice word groups, named refinement presets, and opt-in Windows controls for right Alt recording, voice output script switching, and per-app English lock in Tingzi Zhuyin. Native acceptance is pending.
-
 ### Voice input
 
-![The recording overlay: the slim pill, errors and retries, the idle icon, live captions, and the editor](docs/images/voice-bar.en.png)
+![The recording overlay: the slim pill's outline colour while listening, recognising, done and waiting for a check, plus errors and retries, the idle icon, live captions, and the editor](docs/images/voice-bar.en.png)
 
-- **The recording overlay**: while you dictate it is a slim pill about one line of text high, and it only fades in and out as it appears and goes away. Once the microphone is really capturing, the outline turns a soft red, the mark's strokes turn red and follow the input level, and only the time shows (for example 00:07). While recognising, the outline is indigo; for an error, a retry or text that could not be confirmed as inserted it is amber; finished or idle, it returns to its usual edge. After text is inserted or copied, the pill shows 已輸入 (inserted) or 已複製 (copied) and folds away after about 1.5 seconds. Turn off 完成後顯示結果 (show the result when done) under Voice → Recording overlay to have it fold away right away. Errors and retries grow the same outline to two lines with the reason. The editable panel opens only for text that was not inserted, such as after a field change or when only a preview was kept. With animation effects turned off in Windows, the overlay appears and goes away without fading, and the timer stays visible.
+- **The recording overlay**: while you dictate it is a slim pill about one line of text high, and it only fades in and out as it appears and goes away. Once the microphone is really capturing, the outline turns a soft red, the mark's strokes turn red and follow the input level, and only the time shows (for example 00:07). While recognising, the outline is indigo; for an error, a retry or text that could not be confirmed as inserted it is amber; finished or idle, it returns to its usual edge. After text is inserted or copied, the pill shows 已輸入 (inserted) or 已複製 (copied) and folds away after about 1.5 seconds. Turn off 完成後顯示結果 (show the result when done) under Voice → Recording overlay to have it fold away right away. Errors and retries grow the same outline to two lines with the reason; a hint with no text to recover hides after about four seconds, unless the pointer is over the overlay. The editable panel opens only for text that was not inserted, such as after a field change or when only a preview was kept. With animation effects turned off in Windows, the overlay appears and goes away without fading, and the timer stays visible.
 - **Live captions**: set the recording style under Voice → Recording overlay to live captions. The overlay stays a slim pill until the first words appear, then opens in the same outline until the dictation ends.
 - **When the overlay shows**: by default it appears during dictation and briefly when switching to Tingzi on Windows. Under Voice → Recording overlay, choose to suppress automatic overlays or keep a round idle icon instead. You can still open the overlay explicitly from the tray. The microphone test only shows the local input level; it does not transcribe or upload audio.
 - **No pasting into the wrong field**: Tingzi checks that the original field still has focus before pasting. If you switch fields or the app cannot identify the field, you can retrieve the text from the overlay. If a write cannot be confirmed, Tingzi keeps the result in preview so you can check the field before pasting.
 - **Spoken-language cleanup**: removes leading fillers such as 嗯 and 呃 and stuttered repeats, and adds Chinese punctuation, without rewriting the sentence.
 - **Custom words and replacement rules**: names and terms you add are spelled correctly first. For words that are always misheard, or English capitalization, add rules of the form "what was heard → what to write".
 - **Learns from your fixes**: correct a dictated word once with Zhuyin, and later dictations with the same sound will use that word.
-- **AI refinement (optional, off by default)**: sends the recognized text to an OpenAI-compatible service you configure, to tidy self-corrections, filler words and punctuation. The bar says whether each dictation was refined, history keeps the text from before refinement, and if the service fails, the original text is inserted.
-- **Recording shortcut**: **Ctrl+Alt+R** by default. Change it on the settings page by pressing the combination you want; F1 to F24 can be used on their own.
-- **History**: the last 50 results are kept only on your computer and can be recovered from the bar. **Alt+Shift+Z** pastes the previous one again.
-- **Per-app settings**: choose Traditional or Simplified output, cleanup, refinement, and what happens after recognition, for each program.
+- **AI refinement (optional, off by default)**: sends the recognized text to an OpenAI-compatible service you configure, to tidy self-corrections, filler words and punctuation. The overlay says whether each dictation was refined, history keeps the text from before refinement, and if the service fails, the original text is inserted.
+- **Word groups and refinement presets**: sort your custom words into groups in 管理自訂詞 (Manage custom words), and save AI refinement as several named presets. Both can be chosen per program in 依程式設定 (Per-app settings).
+- **Recording shortcut**: **Ctrl+Alt+R** by default. Change it on the settings page by pressing the combination you want; F1 to F24 can be used on their own. On Windows you can also turn on 單點右 Alt 錄音 (Tap right Alt to record) on the Voice page: tap right Alt to start and again to stop (US keyboard layout required).
+- **History**: the last 50 results are kept only on your computer and can be recovered from the overlay. **Alt+Shift+Z** pastes the previous one again.
+- **Per-app settings**: choose Traditional or Simplified output, cleanup, refinement, and what happens after recognition, for each program. On Windows you can also lock Tingzi Zhuyin to English in a specific program.
 
 ### Zhuyin input method
 
@@ -104,7 +103,7 @@ The full key table and settings reference are in the [Windows manual](windows/RE
 
 ### Other
 
-- **Traditional or Simplified output**: both voice results and Zhuyin text follow the setting. The bar and the tray menu can also convert the clipboard between the two.
+- **Traditional or Simplified output**: both voice results and Zhuyin text follow the setting. The overlay and the tray menu can also convert the clipboard between the two. On Windows, turn on 語音繁簡快切 (Quick script switch for voice) on the General page and press Ctrl+Shift+F12 to switch voice output in the current program between Traditional and Simplified until you leave that program.
 - **Follows the system look**: dark and light modes, and the Windows accent color.
 - **Settings apply immediately**: five pages (一般 General, 語音 Voice, 注音 Zhuyin, 隱私 Privacy, 關於 About), with no Save button.
 
