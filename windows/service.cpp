@@ -200,7 +200,7 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
     bool showsStatusBar() const {return !(activationFlags&(TF_TMAE_SECUREMODE|TF_TMAE_COMLESS|TF_TMAE_CONSOLE)) && input;}
     // This thread has the keyboard and Windows sends its keys to this input method.
     bool ownsKeyboard() const {
-        if(!thread || !GetFocus())return false;
+        if(!thread || !StatusBar::inFront(GetCurrentThreadId()))return false;
         ComPtr<ITfKeystrokeMgr> keys;CLSID foreground{};
         return SUCCEEDED(thread.As(&keys)) && keys->GetForeground(&foreground)==S_OK && foreground==serviceId;
     }

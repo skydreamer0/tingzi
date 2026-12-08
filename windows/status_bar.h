@@ -7,8 +7,14 @@ namespace tingzi {
 // A small bar that floats over the desktop while the Zhuyin keyboard is typing, like the status bar of
 // other Zhuyin input methods: 中／英 and 全／半, each switched with a click. Drag the dots on the left to
 // move it; every program puts it in the same place. The right button opens the same menu as the taskbar.
+//
+// Every program that loads the input method has its own StatusBar, so the bars keep each other in check:
+// a bar is shown only while its thread owns the foreground window, showing one tells every other bar to
+// close, and a shown bar closes itself as soon as its thread is no longer in front.
 class StatusBar {
     static constexpr wchar_t className[]=L"TingziStatusBar";
+    static constexpr UINT_PTR watchTimer=1;
+    static UINT closeMessage(){static const UINT message=RegisterWindowMessageW(L"TingziStatusBarClose");return message;}
     HWND window=nullptr;
     HMODULE module=nullptr;
     ModeOwner* owner=nullptr;
@@ -54,7 +60,11 @@ class StatusBar {
         if(m==WM_NCCREATE)SetWindowLongPtrW(w,GWLP_USERDATA,LONG_PTR(reinterpret_cast<CREATESTRUCTW*>(a)->lpCreateParams));
         auto self=reinterpret_cast<StatusBar*>(GetWindowLongPtrW(w,GWLP_USERDATA));
         if(!self)return DefWindowProcW(w,m,k,a);
+        if(m==closeMessage() && m){self->hide();return 0;}
         switch(m){
+        case WM_TIMER:
+            if(k==watchTimer && !self->dragging && !inFront(GetCurrentThreadId()))self->hide();
+            return 0;
         case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: self->paint();return 0;
@@ -128,6 +138,12 @@ class StatusBar {
         SelectObject(dc,previous);EndPaint(window,&ps);
     }
 public:
+    // The foreground window belongs to `thread`: the user is typing in it.
+    static bool inFront(DWORD thread){
+        DWORD process=0;
+        const HWND front=GetForegroundWindow();
+        return front && GetWindowThreadProcessId(front,&process)==thread;
+    }
     StatusBar()=default;
     StatusBar(const StatusBar&)=delete;
     StatusBar& operator=(const StatusBar&)=delete;
@@ -139,7 +155,7 @@ public:
     }
     // Shows the bar, or hides it when it is switched off.
     void show(HMODULE instance,ModeOwner* service){
-        if(!statusBarWanted()){hide();return;}
+        if(!statusBarWanted() || !inFront(GetCurrentThreadId())){hide();return;}
         owner=service;
         if(!window){
             module=instance;
@@ -159,7 +175,11 @@ public:
             fontDpi=dpi;
         }
         const RECT r=place(grip+cell+wide()+MulDiv(4,dpi,96));
+        // Bars left by other programs close, so there is never more than one on the screen.
+        for(HWND other=nullptr;(other=FindWindowExW(nullptr,other,className,nullptr))!=nullptr;)
+            if(other!=window)PostMessageW(other,closeMessage(),0,0);
         SetWindowPos(window,HWND_TOPMOST,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        SetTimer(window,watchTimer,300,nullptr);
         InvalidateRect(window,nullptr,FALSE);
     }
     void update(){if(window)InvalidateRect(window,nullptr,FALSE);}
