@@ -1,5 +1,6 @@
 #include "profile.h"
 #include "engine.h"
+#include <cstdint>
 #include <iterator>
 #include <memory>
 #include <initguid.h>
@@ -9,6 +10,7 @@
 #include "journal.h"
 #include "english_lock.h"
 #include "status_bar.h"
+#include "mode_hint.h"
 #ifndef TINGZI_STANDALONE
 #include "float_profile.h"
 #endif
@@ -36,6 +38,24 @@ public:
     }
     STDMETHODIMP_(ULONG) AddRef() override {return InterlockedIncrement(&refs);}
     STDMETHODIMP_(ULONG) Release() override {long n=InterlockedDecrement(&refs);if(!n)delete this;return n;}
+    STDMETHODIMP DoEditSession(TfEditCookie ec) override;
+};
+// Reads where the caret is, for the brief 中／英 全／半 hint.
+class HintRead final:public ITfEditSession {
+    long refs=1;
+    Service* owner;
+    ComPtr<ITfContext> context;
+    const std::uint64_t generation;
+public:
+    HintRead(Service*,ITfContext*,std::uint64_t);
+    ~HintRead();
+    STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
+        if(!out)return E_POINTER;
+        *out=nullptr;if(iid!=IID_IUnknown && iid!=IID_ITfEditSession)return E_NOINTERFACE;
+        *out=static_cast<ITfEditSession*>(this);AddRef();return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override {return InterlockedIncrement(&refs);}
+    STDMETHODIMP_(ULONG) Release() override {auto n=InterlockedDecrement(&refs);if(!n)delete this;return n;}
     STDMETHODIMP DoEditSession(TfEditCookie ec) override;
 };
 #ifndef TINGZI_STANDALONE
@@ -163,7 +183,7 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
     }
     // Full-width cannot change in the middle of a composition or a list, the same as with Shift+Space.
     bool canChangeWidth() const {return !losingFocus && input && !input->active() && !input->selecting();}
-    void switchWidth(){fullWidth=!fullWidth;saveFullWidth();indicateMode();}
+    void switchWidth(){fullWidth=!fullWidth;saveFullWidth();indicateMode();briefHint();}
     // GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION. Windows' own Shift+Space ("shape toggle") for Traditional
     // Chinese changes its full-shape flag before the key reaches this input method, so the flag is followed too.
     static constexpr GUID conversionId={0xccf05dd8,0x4a87,0x11d7,{0xa6,0xe2,0x00,0x06,0x5b,0x84,0x43,0x5c}};
@@ -209,6 +229,52 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
     void refreshStatusBar(){
         if(!statusBar.visible() && showsStatusBar() && ownsKeyboard())statusBar.show(module,this);
     }
+    // 切換時提示: called only after the user's own switch has taken effect, never when focus, a program's
+    // English lock or another program's choice changes the mode. A newer switch or a focus change makes
+    // a pending caret read stale.
+    ModeHint modeHint;
+    std::uint64_t hintGeneration=0;
+    void dropHint(){++hintGeneration;modeHint.hide();}
+    void briefHint(){
+        ++hintGeneration;
+        if(statusHint()!=StatusHint::Brief || !showsStatusBar() || !ownsKeyboard()){modeHint.hide();return;}
+        ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> top;
+        if(FAILED(thread->GetFocus(&doc)) || !doc || FAILED(doc->GetTop(&top)) || !top){modeHint.hide();return;}
+        auto read=new HintRead(this,top.Get(),hintGeneration);HRESULT ignored=E_FAIL;
+        if(FAILED(top->RequestEditSession(client,read,TF_ES_ASYNCDONTCARE|TF_ES_READ,&ignored)))modeHint.hide();
+        read->Release();
+    }
+public:
+    void placeHint(ITfContext* c,TfEditCookie ec,std::uint64_t generation){
+        if(generation!=hintGeneration)return;
+        if(statusHint()!=StatusHint::Brief || !input || input->selecting() || !ownsKeyboard()){modeHint.hide();return;}
+        ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> top;
+        if(FAILED(thread->GetFocus(&doc)) || !doc || FAILED(doc->GetTop(&top)) || top.Get()!=c){modeHint.hide();return;}
+        TF_SELECTION selection{};ULONG count=0;
+        const auto read=c->GetSelection(ec,TF_DEFAULT_SELECTION,1,&selection,&count);
+        ComPtr<ITfRange> range;range.Attach(selection.range);
+        // Password and PIN fields get no hint; nothing of the field's text is read.
+        if(FAILED(read) || count!=1 || !range || !allowsOverlay(c,ec,range.Get())){modeHint.hide();return;}
+        ComPtr<ITfContextView> view;HWND document=nullptr;
+        if(FAILED(c->GetActiveView(&view)) || !view){modeHint.hide();return;}
+        view->GetWnd(&document);
+        if(!document)document=GetFocus();
+        RECT caret{};BOOL clipped=FALSE;ComPtr<ITfRange> end;
+        bool found=SUCCEEDED(range->Clone(&end)) && SUCCEEDED(end->Collapse(ec,TF_ANCHOR_END)) &&
+            SUCCEEDED(view->GetTextExt(ec,end.Get(),&caret,&clipped)) && !clipped && caret.bottom>caret.top;
+        if(!found && document){
+            GUITHREADINFO info{sizeof(info)};
+            if(GetGUIThreadInfo(GetCurrentThreadId(),&info) && info.hwndCaret &&
+               GetAncestor(info.hwndCaret,GA_ROOT)==GetAncestor(document,GA_ROOT) && info.rcCaret.bottom>info.rcCaret.top){
+                caret=info.rcCaret;MapWindowPoints(info.hwndCaret,nullptr,reinterpret_cast<POINT*>(&caret),2);found=true;
+            }
+        }
+        // No caret to stand by: the taskbar indicator already shows the mode, so no place is guessed.
+        if(!found){modeHint.hide();return;}
+        const UINT dpi=document?GetDpiForWindow(document):0;
+        modeHint.show(module,inputMode(),caret,dpi,input->active() && lineSize()>0);
+    }
+private:
     ModeButton* modeButton=nullptr;
     void addModeButton(){
         ComPtr<ITfLangBarItemMgr> items;
@@ -464,6 +530,7 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
         if(menuOnly(*input))line.hide();
         else anchor=line.show(module,parent,anchor,*input,lineSize());
         if(!input->selecting()){hideMenu();return;}
+        dropHint();
         menu.show(module,parent,anchor,*input,learningStatus,this,[](void* object,WPARAM key){
             auto self=static_cast<Service*>(object);
             if(!self->composingIn)return;
@@ -527,15 +594,15 @@ public:
     // The taskbar indicator's choices; a Chinese list being picked from keeps its mode, like Shift.
     void chooseChinese(bool on) override {
         if(englishLocked || !input || input->selecting() || chinese==on)return;
-        chinese=on;shiftPending=false;indicateMode();
+        chinese=on;shiftPending=false;indicateMode();briefHint();
     }
     void chooseFullWidth(bool on) override {
         if(englishLocked || !canChangeWidth() || fullWidth==on)return;
         switchWidth();
     }
-    void chooseStatusBar(bool shown) override {
-        saveStatusBarWanted(shown);
-        if(shown && showsStatusBar())statusBar.show(module,this);else statusBar.hide();
+    void chooseStatusHint(StatusHint hint) override {
+        saveStatusHint(hint);dropHint();
+        if(hint==StatusHint::Bar && showsStatusBar())statusBar.show(module,this);else statusBar.hide();
     }
     STDMETHODIMP OnChange(REFGUID which) override {
         if(which!=conversionId || !conversion)return S_OK;
@@ -624,7 +691,7 @@ public:
         if(thread && profileCookie!=TF_INVALID_COOKIE && SUCCEEDED(thread.As(&profiles)))profiles->UnadviseSink(profileCookie);
         profileCookie=TF_INVALID_COOKIE;profileMgr.Reset();
 #endif
-        endLater();detachLayout();removeModeButton();unwatchConversion();statusBar.hide(); ComPtr<ITfKeystrokeMgr> keys;
+        endLater();detachLayout();removeModeButton();unwatchConversion();statusBar.hide();dropHint(); ComPtr<ITfKeystrokeMgr> keys;
         ComPtr<ITfSource> source;
         if(thread && focusCookie!=TF_INVALID_COOKIE && SUCCEEDED(thread.As(&source)))source->UnadviseSink(focusCookie);
         focusCookie=TF_INVALID_COOKIE;
@@ -635,7 +702,7 @@ public:
     STDMETHODIMP OnActivated(DWORD type,LANGID lang,REFCLSID cls,REFGUID category,REFGUID profile,HKL,DWORD flags) override {
         const bool ours=type==TF_PROFILETYPE_INPUTPROCESSOR && lang==languageId && cls==serviceId && profile==profileId;
         const bool selected=(flags&TF_IPSINK_FLAG_ACTIVE)!=0;
-        if(ours){profileDeactivated=!selected;if(selected){trackPresence();refreshStatusBar();}else{clearPresence();statusBar.hide();}}
+        if(ours){profileDeactivated=!selected;if(selected){trackPresence();refreshStatusBar();}else{clearPresence();statusBar.hide();dropHint();}}
         else if(selected && (type==TF_PROFILETYPE_KEYBOARDLAYOUT || category==GUID_TFCAT_TIP_KEYBOARD)){
             // Recheck the actual selection; another apartment's late notification
             // must not replace newer foreground evidence with a bare profile name.
@@ -650,7 +717,7 @@ public:
         if(keyFocus)trackPresence();else clearPresence();
 #endif
         shiftPending=false;
-        if(!foreground)statusBar.hide();
+        if(!foreground){statusBar.hide();dropHint();}
         if(!foreground || losingFocus)endLater();
         else {
             refreshEnglishAfter=0;refreshEnglishLock();loadFullWidth();startFloat();
@@ -659,7 +726,8 @@ public:
         }
         return S_OK;
     }
-    STDMETHODIMP OnSetFocus(ITfDocumentMgr* doc,ITfDocumentMgr*) override {
+    STDMETHODIMP OnSetFocus(ITfDocumentMgr* doc,ITfDocumentMgr* previous) override {
+        if(doc!=previous)dropHint();
         if(doc && profileReadyPending)startFloat();
         if(doc)refreshStatusBar();
 #ifndef TINGZI_STANDALONE
@@ -725,7 +793,7 @@ public:
         refreshEnglishLock();
         if(englishLocked){*e=FALSE;return S_OK;}
         *e=shift(k)&&shiftPending&&canSwitch();
-        if(*e){chinese=!chinese;indicateMode();}
+        if(*e){chinese=!chinese;indicateMode();briefHint();}
         shiftPending=false;return S_OK;
     }
     STDMETHODIMP OnPreservedKey(ITfContext*,REFGUID,BOOL* e) override {*e=FALSE;return S_OK;}
@@ -865,6 +933,9 @@ FloatRead::FloatRead(Service* service,ITfContext* c,std::uint64_t g,FloatOwner t
 FloatRead::~FloatRead(){owner->Release();}
 HRESULT FloatRead::DoEditSession(TfEditCookie ec){owner->confirmPresence(context.Get(),ec,generation,window);return S_OK;}
 #endif
+HintRead::HintRead(Service* s,ITfContext* c,std::uint64_t g):owner(s),context(c),generation(g){owner->AddRef();}
+HintRead::~HintRead(){owner->Release();}
+HRESULT HintRead::DoEditSession(TfEditCookie ec){owner->placeHint(context.Get(),ec,generation);return S_OK;}
 KeyEdit::KeyEdit(Service* s,ITfContext* c,std::optional<WPARAM> k,std::optional<unsigned long long> g):context(c),owner(s),key(k),generation(g){owner->AddRef();}
 KeyEdit::~KeyEdit(){owner->Release();}
 HRESULT KeyEdit::DoEditSession(TfEditCookie ec){return key?owner->edit(context.Get(),*key,ec,generation):owner->refresh(context.Get(),ec);}

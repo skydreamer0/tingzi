@@ -150,10 +150,11 @@ public:
     ~StatusBar(){hide();}
     void hide(){
         if(window){DestroyWindow(window);window=nullptr;UnregisterClassW(className,module);}
+        // The font goes with the window, so the next showing must make it again even at the same DPI.
         if(font){DeleteObject(font);font=nullptr;}
-        dragging=false;
+        fontDpi=0;dragging=false;
     }
-    // Shows the bar, or hides it when it is switched off.
+    // Shows the bar, or hides it when the status hint is not set to the bar.
     void show(HMODULE instance,ModeOwner* service){
         if(!statusBarWanted() || !inFront(GetCurrentThreadId())){hide();return;}
         owner=service;

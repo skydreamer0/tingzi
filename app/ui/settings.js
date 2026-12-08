@@ -131,6 +131,7 @@ function fill() {
   byId('segment').value = zhuyin.staged ? '1' : '0';
   byId('candidate-size').value = String(zhuyin.candidate_size);
   byId('line-size').value = String(zhuyin.line_size);
+  byId('status-hint').value = String(zhuyin.status_hint);
   byId('appearance').value = String(prefs.Appearance);
   byId('accent').value = prefs.SystemAccent ? '1' : '0';
   byId('startup').checked = panel.startup;
@@ -197,7 +198,7 @@ function collect(engineFromPage) {
       FloatCaptions: number('float-mode') === 1,
       ResultNotice: byId('result-notice').checked,
     },
-    zhuyin: { layout: number('key-layout'), staged: byId('segment').value === '1', candidate_size: number('candidate-size'), line_size: number('line-size') },
+    zhuyin: { layout: number('key-layout'), staged: byId('segment').value === '1', candidate_size: number('candidate-size'), line_size: number('line-size'), status_hint: number('status-hint') },
     startup: byId('startup').checked,
   };
 }
@@ -552,7 +553,7 @@ function store(control) {
       const receipt = await invoke('save_settings', wanted);
       if (control.id === 'hotkey' && accepted.get('hotkey') !== submittedValue) panel.shortcut_bound = true;
       panel.prefs = wanted.prefs;
-      if (!['startup', 'key-layout', 'segment', 'candidate-size', 'line-size'].includes(control.id)) {
+      if (!['startup', 'key-layout', 'segment', 'candidate-size', 'line-size', 'status-hint'].includes(control.id)) {
         accepted.set(control.id, submittedValue);
       }
       byId('startup').indeterminate = receipt.startup == null;
@@ -566,6 +567,7 @@ function store(control) {
         ['segment', receipt.zhuyin[1], Number(wanted.zhuyin.staged)],
         ['candidate-size', receipt.zhuyin[2], wanted.zhuyin.candidate_size],
         ['line-size', receipt.zhuyin[3], wanted.zhuyin.line_size],
+        ['status-hint', receipt.zhuyin[4], wanted.zhuyin.status_hint],
       ];
       for (const [id, value, sent] of actual) {
         if (value == null) continue;

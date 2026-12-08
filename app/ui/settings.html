@@ -245,8 +245,11 @@
           <div class="row">
             <div class="what"><label for="line-size">大字輸入行</label><p>打字時在游標旁放大顯示正在組的字。</p></div>
             <select id="line-size" class="wide"><option value="0">關閉</option><option value="36">36 px</option><option value="44">44 px</option><option value="52">52 px</option></select></div>
+          <div class="row">
+            <div class="what"><label for="status-hint">狀態提示</label><p>「切換時提示」在你切換中英或全形半形後，於游標旁顯示約一秒；「顯示狀態列」在右下角常駐一條可拖曳的狀態列。工作列的「中／英」一直都在。</p></div>
+            <select id="status-hint" class="wide"><option value="0">隱藏</option><option value="2">切換時提示</option><option value="1">顯示狀態列</option></select></div>
         </div>
-        <p class="note" data-windows>以上四項會立刻存下，在重新開啟的應用程式生效。</p>
+        <p class="note" data-windows>以上選項會立刻存下。狀態提示在下次切換或換到別的視窗時生效，其他選項在重新開啟的應用程式生效。</p>
         <h2>詞語</h2>
         <div class="card">
           <div class="row">
@@ -275,7 +278,7 @@
             <button id="open-language" type="button" class="button" aria-label="開啟 Windows 輸入法設定">開啟</button></div>
         </div>
         <h2 data-windows>打字時的按鍵</h2>
-        <p class="note" data-windows>Shift 加 ， 。 ？ ！ 等鍵輸入全形標點，[ ] 輸入「」，` 開啟符號表。組字時按 Tab 把第一個詞切短，選字時按 Tab 切換近音字。Shift＋Enter 送出並把這段字存成自訂詞。Shift＋空白鍵切換全形／半形；打字時右下角的狀態列和工作列的「中／英」指示也能用滑鼠切換。</p>
+        <p class="note" data-windows>Shift 加 ， 。 ？ ！ 等鍵輸入全形標點，[ ] 輸入「」，` 開啟符號表。組字時按 Tab 把第一個詞切短，選字時按 Tab 切換近音字。Shift＋Enter 送出並把這段字存成自訂詞。Shift＋空白鍵切換全形／半形；工作列的「中／英」指示和狀態列也能用滑鼠切換，按右鍵可以選擇狀態提示。</p>
       </section>
 
       <section id="page-privacy" role="tabpanel" aria-labelledby="tab-privacy" hidden>
