@@ -352,7 +352,8 @@ html, body { background: transparent; }
    state's colour instead of the keycap's base. */
 .key-base, .key-top { display: none; }
 .key { --key-ink: var(--accent-text); }
-[data-state="recording"] .key { --key-ink: var(--recording); }
+/* Red only once the microphone is really taking sound (data-capturing), not while it is being opened. */
+[data-state="recording"][data-capturing] .key { --key-ink: var(--recording); }
 [data-state="error"] .key, [data-state="retry"] .key { --key-ink: var(--danger); }
 .mic:hover .key-face { transform: none; }
 .mic:active .key-face, .mic.tap .key-face { transform: translateY(1px); }
@@ -399,3 +400,19 @@ html, body { background: transparent; }
   .capsule[data-layout="compact"][data-captions] .streaming-preview:not([hidden]) { animation: none; }
   .mic:active .key-face, .mic.tap .key-face { transform: none; }
 }
+
+/* The same 1px outline takes the round's real state: soft red while the microphone takes sound, indigo
+   while recognising, amber for a problem or for text that was not typed in. app.js sets data-edge from
+   what Rust reports; idle, preparing and finished rounds keep the theme's edge. Only the colour changes,
+   never the outline's size, and it does not follow the voice. Forced colours replace it with the system's. */
+.capsule[data-edge="recording"] { --pill-edge: var(--edge-recording); }
+.capsule[data-edge="working"] { --pill-edge: var(--edge-working); }
+.capsule[data-edge="attention"] { --pill-edge: var(--edge-attention); }
+.capsule, .bar::before { transition: border-color var(--motion-fast) ease; }
+/* The time ticks in place without the words beside it shifting. */
+.status { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) {
+  .capsule, .bar::before { transition: none; }
+}
+/* Text that was not typed in is not a success, so it never gets the finished check. */
+.capsule[data-edge="attention"] .done-badge { display: none !important; }
