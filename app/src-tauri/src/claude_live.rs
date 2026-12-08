@@ -17,9 +17,11 @@ const KEPT_IN_FIELD: &str = "已即時輸入的文字留在欄位";
 pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
     // An optional trigger can outlive an engine selection; it cannot admit an
     // unselected engine, inspect its readiness, or start a network round.
-    if prefs.engine() != Engine::Claude {
+    if prefs.engine() != Engine::Claude || crate::busy(app) {
         return false;
     }
+    // End the retained round before a preflight error replaces its alert or begin sets a new target.
+    crate::discard_kept(app);
     // Fail closed before reserving generation, target or opening I/O.
     let admitted = match claude::prepare(&prefs.claude_dictation) {
         Ok(candidate) => candidate,
@@ -29,9 +31,6 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
             return false;
         }
     };
-    if crate::busy(app) {
-        return false;
-    }
     let session = app.state::<Session>();
     let previous = session
         .run
@@ -54,7 +53,6 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
         preview.begin(id.get());
         true
     });
-    // Retained audio from an earlier engine is neither reused nor sent to Claude.
     crate::show(
         app,
         crate::Phase::Recording,

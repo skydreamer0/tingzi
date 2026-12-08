@@ -104,6 +104,10 @@ impl Phase {
         matches!(self, Phase::Idle | Phase::Sent)
     }
 
+    fn clears_on_dismiss(self) -> bool {
+        matches!(self, Phase::Retry | Phase::Error)
+    }
+
     /// A round that ends with no text has nothing waiting for the user.
     fn settled(self, text: &str) -> Phase {
         if self == Phase::Done && text.is_empty() { Phase::Sent } else { self }
@@ -498,13 +502,17 @@ fn show_voice_terminal(app: &AppHandle, state: Phase, message: String, text: Str
     layout::hide_after_insert(app);
 }
 
-/// The user has dealt with the text in the preview (copied it or folded the window), so
-/// nothing waits for them any more. The text stays for the paste shortcut.
+/// Dismisses alerts and marks preview text as dealt with, keeping the text for the paste shortcut.
 pub(crate) fn put_away(app: &AppHandle) {
     let session = app.state::<Session>();
-    if *session.state.lock().unwrap() != Phase::Done { return; }
-    let (message, text) = (session.message.lock().unwrap().clone(), session.preview.lock().unwrap().clone());
-    announce(app, Phase::Sent, message, text);
+    let state = *session.state.lock().unwrap();
+    if state.clears_on_dismiss() {
+        discard_kept(app);
+        announce(app, Phase::Idle, "", "");
+    } else if state == Phase::Done {
+        let (message, text) = (session.message.lock().unwrap().clone(), session.preview.lock().unwrap().clone());
+        announce(app, Phase::Sent, message, text);
+    }
 }
 
 fn idle(app: &AppHandle, message: &str) {
@@ -1139,9 +1147,15 @@ fn toggle_with(app: &AppHandle, from_alt_tap: bool) {
         claude_live::start_round(app, &prefs);
         return;
     }
-    if let Some((wav, choices)) = session.kept.lock().unwrap().take() {
-        recognise(app, Sound::Wav(wav), Engine::Local, Some(deliver::target()), Some(choices));
-        return;
+    let state = *session.state.lock().unwrap();
+    if state == Phase::Retry {
+        let kept = session.kept.lock().unwrap().take();
+        if let Some((wav, choices)) = kept {
+            recognise(app, Sound::Wav(wav), Engine::Local, Some(deliver::target()), Some(choices));
+            return;
+        }
+    } else {
+        discard_kept(app);
     }
     let spot = deliver::begin();
     let rewriting = session.rewrite.lock().unwrap().is_some();
@@ -1262,6 +1276,14 @@ fn stop_at_limit(app: AppHandle, run: u64) -> mpsc::Sender<()> {
     })
 }
 
+/// Releases a recording awaiting retry and its old delivery target before another round starts.
+fn discard_kept(app: &AppHandle) {
+    let discarded = app.state::<Session>().kept.lock().unwrap().take().is_some();
+    if discarded {
+        deliver::end();
+    }
+}
+
 /// Drops whatever is in progress and any kept recording or text.
 fn discard(app: &AppHandle) {
     let was_running = release_round(app);
@@ -1333,7 +1355,11 @@ fn import(app: &AppHandle, chosen: Option<std::path::PathBuf>) {
                 // Shown on the UI thread and only if no round started meanwhile, like every other result.
                 let reason = reason.to_string();
                 return post_voice_round(&app, run, move |app| {
-                    if !recording_or_working(&app.state::<Session>()) { show(app, Phase::Error, reason, "", false); }
+                    let _permit = permit;
+                    if !recording_or_working(&app.state::<Session>()) {
+                        discard_kept(app);
+                        show(app, Phase::Error, reason, "", false);
+                    }
                 });
             }
         }
@@ -1354,6 +1380,7 @@ fn import(app: &AppHandle, chosen: Option<std::path::PathBuf>) {
             let _permit = permit;
             let session = handle.state::<Session>();
             if session.run.load(Ordering::SeqCst) != run || recording_or_working(&session) { return; }
+            discard_kept(&handle);
             match sound {
                 Ok(wav) => recognise(&handle, Sound::Wav(wav), prefs.engine(), None, None),
                 Err(reason) => show(&handle, Phase::Error, reason, "", false),
@@ -1522,6 +1549,7 @@ fn history_use(app: AppHandle, index: usize, before: Option<bool>) {
         return;
     }
     let Some(item) = history::load().into_iter().nth(index) else { return };
+    discard_kept(&app);
     match item.before.filter(|_| before == Some(true)) {
         Some(text) => announce(&app, Phase::Done, "從紀錄取回潤稿前的文字・可編輯後複製", text),
         None => announce(&app, Phase::Done, "從紀錄取回・可編輯後複製", item.text),
@@ -1550,7 +1578,8 @@ fn arrange(app: AppHandle, shape: Layout) {
 /// The shape the window returns to once the text is copied or put away.
 #[tauri::command]
 fn hide_capsule(app: AppHandle) {
-    if !busy(&app) {
+    // A file picker can reserve the next round while a previous alert is still visible.
+    if !recording_or_working(&app.state::<Session>()) {
         put_away(&app);
         layout::rest(&app);
     }
@@ -2082,6 +2111,12 @@ mod tests {
         for phase in [Phase::Idle, Phase::Recording, Phase::Working, Phase::Sent, Phase::Retry, Phase::Error] {
             assert_eq!(phase.settled(""), phase);
         }
+    }
+
+    #[test]
+    fn dismissing_retry_or_error_returns_to_idle() {
+        let cleared: Vec<Phase> = PHASES.into_iter().filter(|phase| phase.clears_on_dismiss()).collect();
+        assert_eq!(cleared, [Phase::Retry, Phase::Error]);
     }
 
     #[test]
