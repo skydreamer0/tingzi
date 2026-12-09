@@ -511,10 +511,10 @@ fn expire_unseen_alert(app: &AppHandle) {
     let mine = ALERT_SHOWN.fetch_add(1, Ordering::SeqCst) + 1;
     let run = session.run.load(Ordering::SeqCst);
     let phase = *session.state.lock().unwrap();
-    check_unseen_alert(app.clone(), mine, run, phase);
+    check_unseen_alert(app.clone(), mine, run, phase, false);
 }
 
-fn check_unseen_alert(app: AppHandle, mine: u64, run: u64, phase: Phase) {
+fn check_unseen_alert(app: AppHandle, mine: u64, run: u64, phase: Phase, waited: bool) {
     std::thread::spawn(move || {
         std::thread::sleep(ALERT_MS);
         let handle = app.clone();
@@ -523,14 +523,37 @@ fn check_unseen_alert(app: AppHandle, mine: u64, run: u64, phase: Phase) {
             if ALERT_SHOWN.load(Ordering::SeqCst) != mine || !away_still_meant(session.run.load(Ordering::SeqCst), *session.state.lock().unwrap(), Some(run), Some(phase.name())) || recording_or_working(&session) {
                 return;
             }
-            if layout::in_sight(&handle) {
-                return check_unseen_alert(handle.clone(), mine, run, phase);
+            let in_sight = layout::in_sight(&handle);
+            match unseen_alert(in_sight, layout::alert_in_sight(&handle)) {
+                AlertCheck::Wait => {
+                    // Noted once per alert, so a report shows the page held it rather than that no check ran.
+                    if !waited { report::note(format!("第 {run} 輪的提示仍在畫面上，由浮窗收起")); }
+                    return check_unseen_alert(handle.clone(), mine, run, phase, true);
+                }
+                AlertCheck::PutAway { rest } => {
+                    let place = if in_sight { "浮窗沒有顯示提示" } else { "浮窗不在畫面上" };
+                    report::note(format!("{place}，收起第 {run} 輪的{}提示", if phase == Phase::Retry { "重試" } else { "錯誤" }));
+                    put_away(&handle);
+                    if rest { layout::rest(&handle); }
+                }
             }
-            report::note(format!("浮窗不在畫面上，收起第 {run} 輪的{}提示", if phase == Phase::Retry { "重試" } else { "錯誤" }));
-            put_away(&handle);
-            layout::rest(&handle);
         });
     });
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AlertCheck {
+    /// The alert is on screen: the page puts it away after its four seconds, or later while the pointer is on it.
+    Wait,
+    /// Nobody can see the alert. `rest` is false when the window is in sight with another shape, such as the
+    /// bar opened from the tray, so the user's window is not moved; the round's state still goes back to idle.
+    PutAway { rest: bool },
+}
+
+/// Only a window that shows the alert itself keeps a problem past its four seconds. A window that is hidden,
+/// or opened in another shape with no alert and so no timer of the page's, does not.
+fn unseen_alert(window_in_sight: bool, alert_in_sight: bool) -> AlertCheck {
+    if alert_in_sight { AlertCheck::Wait } else { AlertCheck::PutAway { rest: !window_in_sight } }
 }
 
 fn text_pending(app: &AppHandle) -> bool {
@@ -2221,6 +2244,15 @@ mod tests {
         // The same round has moved on, for example from a retry to an error.
         assert!(!away_still_meant(7, Phase::Error, Some(7), Some("retry")));
         assert!(!away_still_meant(7, Phase::Recording, Some(7), Some("retry")));
+    }
+
+    #[test]
+    fn only_an_alert_on_screen_keeps_a_problem_past_its_four_seconds() {
+        assert_eq!(unseen_alert(true, true), AlertCheck::Wait);
+        // Hidden by the user's choice, or put out of sight: the kept recording goes, and so does the window.
+        assert_eq!(unseen_alert(false, false), AlertCheck::PutAway { rest: true });
+        // Opened from the tray as the bar, with no alert and so no page timer: the recording goes, the window stays.
+        assert_eq!(unseen_alert(true, false), AlertCheck::PutAway { rest: false });
     }
 
     #[test]
