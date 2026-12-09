@@ -108,6 +108,18 @@ impl Phase {
         matches!(self, Phase::Retry | Phase::Error)
     }
 
+    /// The name the window knows this state by, as it is sent in `Voice`.
+    fn name(self) -> &'static str {
+        match self {
+            Phase::Idle => "idle",
+            Phase::Recording => "recording",
+            Phase::Working => "working",
+            Phase::Done | Phase::Sent => "done",
+            Phase::Retry => "retry",
+            Phase::Error => "error",
+        }
+    }
+
     /// A round that ends with no text has nothing waiting for the user.
     fn settled(self, text: &str) -> Phase {
         if self == Phase::Done && text.is_empty() { Phase::Sent } else { self }
@@ -475,10 +487,50 @@ fn show(app: &AppHandle, state: Phase, message: impl Into<String>, text: impl In
         // The editor rolls up into the short pill first; the window shrinks once that has played.
         Phase::Recording | Phase::Working if layout::shrinking() => {}
         // A problem stays in the slim outline, grown to two lines, until the user deals with it.
-        Phase::Error | Phase::Retry => layout::alert(app),
+        Phase::Error | Phase::Retry => {
+            layout::alert(app);
+            expire_unseen_alert(app);
+        }
         _ if now == Layout::Editor => layout::reshape(app, Layout::Bar),
         _ => {}
     }
+}
+
+/// How long a problem stays before it goes by itself: `ALERT_MS` in app.js, which also waits while the pointer is on it.
+const ALERT_MS: Duration = Duration::from_millis(4000);
+
+/// Counts the alerts shown; a newer one makes an older one's check stand down.
+static ALERT_SHOWN: AtomicU64 = AtomicU64::new(0);
+
+/// A problem the window is not showing, because the window is hidden by the user's choice or was put out of
+/// sight, must not keep a recording for a retry nobody can see. The page puts away an alert it shows; this puts
+/// away, from Rust, one it does not, so it does not depend on a hidden page's timers. While the window is in
+/// sight the check waits, so the alert, and clicking the mark to retry, stay the page's and the user's.
+fn expire_unseen_alert(app: &AppHandle) {
+    let session = app.state::<Session>();
+    let mine = ALERT_SHOWN.fetch_add(1, Ordering::SeqCst) + 1;
+    let run = session.run.load(Ordering::SeqCst);
+    let phase = *session.state.lock().unwrap();
+    check_unseen_alert(app.clone(), mine, run, phase);
+}
+
+fn check_unseen_alert(app: AppHandle, mine: u64, run: u64, phase: Phase) {
+    std::thread::spawn(move || {
+        std::thread::sleep(ALERT_MS);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let session = handle.state::<Session>();
+            if ALERT_SHOWN.load(Ordering::SeqCst) != mine || !away_still_meant(session.run.load(Ordering::SeqCst), *session.state.lock().unwrap(), Some(run), Some(phase.name())) || recording_or_working(&session) {
+                return;
+            }
+            if layout::in_sight(&handle) {
+                return check_unseen_alert(handle.clone(), mine, run, phase);
+            }
+            report::note(format!("浮窗不在畫面上，收起第 {run} 輪的{}提示", if phase == Phase::Retry { "重試" } else { "錯誤" }));
+            put_away(&handle);
+            layout::rest(&handle);
+        });
+    });
 }
 
 fn text_pending(app: &AppHandle) -> bool {
@@ -1096,14 +1148,30 @@ fn rewrite_key(app: &AppHandle) {
     if !prefs.rewrite_selection || refine::problem(&prefs.refine_url, &prefs.refine_model, secret::refine_exists()).is_some() {
         return show(app, Phase::Error, "用語音改寫選取的文字，要先在設定的「語音」頁填好 AI 潤稿服務", "", false);
     }
+    // The selection belongs to this press: the round and the program in front when it was made. A copy that
+    // comes back after another round began, or after the user moved to another window, is dropped, and so is
+    // its failure, so neither can start or overwrite a newer round.
+    let run = session.run.load(Ordering::SeqCst);
+    let spot = Spot::current();
     let app = app.clone();
     std::thread::spawn(move || {
-        let taken = deliver::take_selection();
+        let stale = move |app: &AppHandle| {
+            let session = app.state::<Session>();
+            session.run.load(Ordering::SeqCst) != run || session.rewrite.lock().unwrap().is_some() || busy(app)
+        };
+        let taken = deliver::take_selection(&|| stale(&app));
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             let session = handle.state::<Session>();
+            if stale(&handle) || Spot::current().window != spot.window {
+                report::note("略過過期的改寫選取結果");
+                return;
+            }
             match taken {
-                Some(selection) if !busy(&handle) => {
+                Some(selection) => {
+                    // A recording kept for a retry, and its target, belong to the round before: the command
+                    // is recorded afresh and never taken from that recording.
+                    discard_kept(&handle);
                     *session.rewrite.lock().unwrap() = Some(selection);
                     toggle(&handle);
                     if session.recorder.lock().unwrap().is_some() {
@@ -1113,7 +1181,6 @@ fn rewrite_key(app: &AppHandle) {
                         session.rewrite.lock().unwrap().take();
                     }
                 }
-                Some(_) => {}
                 None => show(&handle, Phase::Error, "請先選取要改寫的文字，再按一次", "", false),
             }
         });
@@ -1579,14 +1646,29 @@ fn arrange(app: AppHandle, shape: Layout) {
     layout::arrange(&app, shape);
 }
 
-/// The shape the window returns to once the text is copied or put away.
+/// The shape the window returns to once the text is copied or put away. The page names the round, and for an
+/// alert also its state, that it means to put away; a request for an older round or state does nothing, so a
+/// timer that fires late cannot clear a newer round's recording, target or window. Returns whether it acted.
 #[tauri::command]
-fn hide_capsule(app: AppHandle) {
-    // A file picker can reserve the next round while a previous alert is still visible.
-    if !recording_or_working(&app.state::<Session>()) {
-        put_away(&app);
-        layout::rest(&app);
+fn hide_capsule(app: AppHandle, recording_id: Option<u64>, state: Option<String>) -> bool {
+    let session = app.state::<Session>();
+    let phase = *session.state.lock().unwrap();
+    if !away_still_meant(session.run.load(Ordering::SeqCst), phase, recording_id, state.as_deref()) {
+        report::note(format!("略過過期的收起要求：第 {recording_id:?} 輪 {state:?}，目前第 {} 輪 {}", session.run.load(Ordering::SeqCst), phase.name()));
+        return false;
     }
+    // A file picker can reserve the next round while a previous alert is still visible.
+    if recording_or_working(&session) {
+        return false;
+    }
+    put_away(&app);
+    layout::rest(&app);
+    true
+}
+
+/// Whether a request to put the window away still concerns the current round, and the state it was made for.
+fn away_still_meant(run: u64, phase: Phase, recording_id: Option<u64>, state: Option<&str>) -> bool {
+    recording_id.is_none_or(|id| id == run) && state.is_none_or(|state| state == phase.name())
 }
 
 /// What the window needs to draw itself when it loads.
@@ -2118,6 +2200,27 @@ mod tests {
         for phase in [Phase::Idle, Phase::Recording, Phase::Working, Phase::Sent, Phase::Retry, Phase::Error] {
             assert_eq!(phase.settled(""), phase);
         }
+    }
+
+    #[test]
+    fn the_page_and_rust_name_each_state_alike() {
+        for phase in PHASES {
+            assert_eq!(serde_json::to_value(phase).unwrap(), serde_json::Value::from(phase.name()), "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn a_late_put_away_cannot_clear_a_newer_round_or_state() {
+        // The alert's own round and state, or a request that names no round, still put the window away.
+        assert!(away_still_meant(7, Phase::Retry, Some(7), Some("retry")));
+        assert!(away_still_meant(7, Phase::Done, Some(7), None));
+        assert!(away_still_meant(7, Phase::Retry, None, None));
+        // A timer from round 7 fires while round 8 waits for its own retry or shows its own text.
+        assert!(!away_still_meant(8, Phase::Retry, Some(7), Some("retry")));
+        assert!(!away_still_meant(8, Phase::Done, Some(7), None));
+        // The same round has moved on, for example from a retry to an error.
+        assert!(!away_still_meant(7, Phase::Error, Some(7), Some("retry")));
+        assert!(!away_still_meant(7, Phase::Recording, Some(7), Some("retry")));
     }
 
     #[test]

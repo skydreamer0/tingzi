@@ -169,7 +169,10 @@ impl Recorder {
         segments: Option<SegmentListener>,
         on_failure: impl FnOnce() + Send + 'static,
     ) -> Result<Self, String> {
-        Self::start_capture(move || open_or_default(microphone.as_deref(), level), noise_suppression, segments, on_failure)
+        // Cancelling drops the Recorder without joining its worker, so the old stream can still be closing when
+        // the next dictation starts. The next one opens its microphone only once the old stream has closed.
+        static DEVICE: meter_lease::Device = meter_lease::Device::new();
+        Self::start_capture(move || leased(&DEVICE, || open_or_default(microphone.as_deref(), level)), noise_suppression, segments, on_failure)
     }
 
     /// What the user is told when the chosen microphone gave way to the default.
@@ -248,6 +251,19 @@ impl Recorder {
         self.request_stop();
         self.worker.join().map_err(|_| INTERRUPTED.to_string())?
     }
+}
+
+const STILL_RELEASING: &str = "上一輪錄音仍在釋放麥克風，請稍後再試。";
+
+/// Opens a dictation's stream once the previous dictation's stream has closed, and holds the device until
+/// this one's stream closes too. Tuple fields are dropped in order: the stream closes before the lease.
+fn leased<Stream>(
+    device: &'static meter_lease::Device,
+    open: impl FnOnce() -> Result<(Opened<Stream>, Option<String>), String>,
+) -> Result<(Opened<(Stream, meter_lease::Lease<'static>)>, Option<String>), String> {
+    let lease = device.acquire(Duration::from_secs(1)).ok_or(STILL_RELEASING)?;
+    let (Opened { stream, samples, info, failed }, substitute) = open()?;
+    Ok((Opened { stream: (stream, lease), samples, info, failed }, substitute))
 }
 
 struct SegmentReader {
@@ -1025,6 +1041,39 @@ mod tests {
         fn drop(&mut self) {
             let _ = self.0.send(());
         }
+    }
+
+    #[test]
+    fn a_cancelled_dictation_closes_its_stream_before_the_next_one_opens() {
+        static DEVICE: meter_lease::Device = meter_lease::Device::new();
+        struct SlowClose(mpsc::Sender<&'static str>);
+        impl Drop for SlowClose {
+            fn drop(&mut self) {
+                std::thread::sleep(Duration::from_millis(150));
+                let _ = self.0.send("closed");
+            }
+        }
+        let (events, order) = mpsc::channel();
+        let first_closed = events.clone();
+        let first = Recorder::start_capture(
+            move || leased(&DEVICE, || Ok((test_input(SlowClose(first_closed), Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None))),
+            false, None, || {},
+        ).unwrap();
+        // Cancelling drops the recorder without joining its worker, as release_round does.
+        drop(first);
+        let opened = events.clone();
+        let second = Recorder::start_capture(
+            move || leased(&DEVICE, || {
+                let _ = opened.send("opened");
+                Ok((test_input((), Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None))
+            }),
+            false, None, || {},
+        ).unwrap();
+        assert_eq!(order.recv_timeout(Duration::from_secs(3)), Ok("closed"));
+        assert_eq!(order.recv_timeout(Duration::from_secs(3)), Ok("opened"));
+        assert!(second.finish().unwrap().wav.is_ok());
+        // Once the second has closed too, a third opens at once.
+        assert!(DEVICE.acquire(Duration::ZERO).is_some());
     }
 
     #[test]
