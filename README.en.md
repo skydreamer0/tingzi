@@ -121,7 +121,7 @@ Choose a recognition method on the 語音 (Voice) settings page. The active labe
 > [!WARNING]
 > Codex online recognition uses [codex-asr](https://crates.io/crates/codex-asr), an unofficial third-party component that reuses the ChatGPT sign-in of Codex on this computer to transcribe your audio. It is not provided or supported by OpenAI and may stop working at any time if OpenAI changes the service. If you need it to work reliably, use local Whisper or your own online service instead.
 >
-> The Claude streaming implementation is retained but its service connection is disabled in this candidate. Previously saved preferences do not open a connection.
+> Claude streaming remains in the code, but this version does not connect to Claude. If you upgrade from a test build with Claude selected, transcription falls back to the online Codex service and recording audio may be sent to ChatGPT. To keep recording audio on your computer, select Local Whisper in Settings before recording.
 
 With AI refinement on, Tingzi sends the recognized **text** (not the audio), with your custom words and any notes you wrote. With it off, nothing is sent. API keys are stored in Windows Credential Manager, not in the settings file. History, learned words and local learning data stay on your computer and can be cleared on the 隱私 (Privacy) page.
 

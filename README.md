@@ -120,7 +120,7 @@ Traditional Chinese voice and Zhuyin input for Windows.
 > [!WARNING]
 > 「Codex 線上辨識」透過第三方的非官方元件 [codex-asr](https://crates.io/crates/codex-asr)，沿用這台電腦上 Codex 的 ChatGPT 登入來辨識錄音。這不是 OpenAI 提供或支援的功能，OpenAI 調整服務時可能隨時無法使用。需要穩定運作時，請改用本機 Whisper 或自選線上服務。
 >
-> Claude 串流實作保留，但這個候選未開放 Claude 語音接入。舊偏好不會開啟連線。
+> Claude 串流實作保留，但本版不會連接 Claude。如果你從曾選用 Claude 的測試版升級，錄音辨識會改用 Codex 線上服務，錄音可能送往 ChatGPT。若要讓錄音留在電腦上，請先在設定選擇「本機 Whisper」，再開始錄音。
 
 開啟 AI 潤稿時，送出的是辨識出的**文字**（不是錄音），連同自訂詞和你寫的補充說明；沒開啟時不會送出。金鑰存在 Windows 認證管理員，不寫進設定檔。辨識紀錄、從改字學到的詞和本機學習資料都只存在自己的電腦，可以在「隱私」頁清除。
 

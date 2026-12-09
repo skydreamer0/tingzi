@@ -10,11 +10,15 @@ namespace tingzi {
 //
 // Every program that loads the input method has its own StatusBar, so the bars keep each other in check:
 // a bar is shown only while its thread owns the foreground window, showing one tells every other bar to
-// close, and a shown bar closes itself as soon as its thread is no longer in front.
+// close, and a shown bar closes itself as soon as its thread is no longer in front. A bar left by an older
+// version in a program that has not been restarted since the upgrade is hidden instead.
 class StatusBar {
     static constexpr wchar_t className[]=L"TingziStatusBar";
     static constexpr UINT_PTR watchTimer=1;
     static UINT closeMessage(){static const UINT message=RegisterWindowMessageW(L"TingziStatusBarClose");return message;}
+    // Marks the bars that understand closeMessage. Programs opened before an upgrade keep the 0.11.0 bar,
+    // which has the same class but neither the message nor the foreground check, so it is hidden directly.
+    static constexpr wchar_t listensMark[]=L"TingziStatusBarListens";
     HWND window=nullptr;
     HMODULE module=nullptr;
     ModeOwner* owner=nullptr;
@@ -60,8 +64,12 @@ class StatusBar {
         if(m==WM_NCCREATE)SetWindowLongPtrW(w,GWLP_USERDATA,LONG_PTR(reinterpret_cast<CREATESTRUCTW*>(a)->lpCreateParams));
         auto self=reinterpret_cast<StatusBar*>(GetWindowLongPtrW(w,GWLP_USERDATA));
         if(!self)return DefWindowProcW(w,m,k,a);
-        if(m==closeMessage() && m){self->hide();return 0;}
+        // Re-checked on arrival: a close sent just before this thread came to the front must not take its bar away.
+        if(m==closeMessage() && m){if(!inFront(GetCurrentThreadId()))self->hide();return 0;}
         switch(m){
+        case WM_DESTROY:
+            RemovePropW(w,listensMark);
+            break;
         case WM_TIMER:
             if(k==watchTimer && !self->dragging && !inFront(GetCurrentThreadId()))self->hide();
             return 0;
@@ -165,6 +173,7 @@ public:
             window=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST,className,L"聽字 狀態列",WS_POPUP,
                                    0,0,0,0,nullptr,nullptr,module,this);
             if(!window){UnregisterClassW(className,module);return;}
+            SetPropW(window,listensMark,HANDLE(1));
         }
         rounded=roundWindow(window,palette().frame);
         UINT dpi=GetDpiForWindow(window);if(!dpi)dpi=96;
@@ -178,7 +187,10 @@ public:
         const RECT r=place(grip+cell+wide()+MulDiv(4,dpi,96));
         // Bars left by other programs close, so there is never more than one on the screen.
         for(HWND other=nullptr;(other=FindWindowExW(nullptr,other,className,nullptr))!=nullptr;)
-            if(other!=window)PostMessageW(other,closeMessage(),0,0);
+            if(other!=window){
+                if(GetPropW(other,listensMark))PostMessageW(other,closeMessage(),0,0);
+                else ShowWindowAsync(other,SW_HIDE);
+            }
         SetWindowPos(window,HWND_TOPMOST,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_SHOWWINDOW);
         SetTimer(window,watchTimer,300,nullptr);
         InvalidateRect(window,nullptr,FALSE);
