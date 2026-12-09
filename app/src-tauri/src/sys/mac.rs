@@ -824,7 +824,7 @@ pub fn zhuyin_choices() -> [Option<u32>; 5] {
     [None; 5]
 }
 
-pub fn store_zhuyin_choices(_layout: u32, _staged: u32, _candidate_size: u32, _line_size: u32, _status_hint: u32) -> std::io::Result<()> {
+pub fn store_zhuyin_choices(_layout: u32, _staged: u32, _candidate_size: u32, _line_size: u32, _status_hint: Option<u32>) -> std::io::Result<()> {
     Ok(())
 }
 

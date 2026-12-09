@@ -47,6 +47,8 @@ jobs:
         run: cargo test --locked --manifest-path app/src-tauri/Cargo.toml
       - name: Test recording feedback at the overlay event boundary
         run: node --test app/ui/tests/recording.test.cjs
+      - name: Test that settings saves keep the taskbar's status hint
+        run: node --test app/ui/tests/settings-save.test.cjs
       - name: Test isolated B2 loopback recording (no cloud or microphone)
         run: cargo test --locked --all-targets --manifest-path app/src-tauri/qa/b2-loopback/Cargo.toml
       - name: Build Tingzi.app and the disk image

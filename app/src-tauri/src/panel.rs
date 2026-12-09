@@ -24,8 +24,9 @@ pub struct Zhuyin {
     candidate_size: u32,
     /// 0 turns the large composition line off.
     line_size: u32,
-    /// 0 hides it, 1 is the status bar, 2 shows 中／英 全／半 briefly after each switch.
-    status_hint: u32,
+    /// 0 hides it, 1 is the status bar, 2 shows 中／英 全／半 briefly after each switch. The taskbar
+    /// indicator and the status bar's menu change it too, so a save leaves it alone unless it is None.
+    status_hint: Option<u32>,
 }
 
 impl Zhuyin {
@@ -37,12 +38,12 @@ impl Zhuyin {
             candidate_size: candidate_size.filter(|size| [20, 24, 32].contains(size)).unwrap_or(24),
             line_size: line_size.filter(|size| [0, 36, 44, 52].contains(size)).unwrap_or(44),
             // Unset is the brief hint; like the text service, any value but 0 and 2 is the bar.
-            status_hint: status_hint.map_or(2, |hint| if hint == 0 || hint == 2 { hint } else { 1 }),
+            status_hint: Some(status_hint.map_or(2, |hint| if hint == 0 || hint == 2 { hint } else { 1 })),
         }
     }
 
     fn valid(&self) -> bool {
-        self.layout <= 1 && [20, 24, 32].contains(&self.candidate_size) && [0, 36, 44, 52].contains(&self.line_size) && self.status_hint <= 2
+        self.layout <= 1 && [20, 24, 32].contains(&self.candidate_size) && [0, 36, 44, 52].contains(&self.line_size) && self.status_hint.map_or(true, |hint| hint <= 2)
     }
 
     fn save(&self) -> std::io::Result<()> {
@@ -261,7 +262,8 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
     let mut receipt = SaveReceipt { file_verified, unconfirmed: Vec::new(), zhuyin: observed, startup: crate::sys::login_state().ok() };
     receipt.verify("注音的繁簡與外觀", shared, crate::sys::shared_choices_match(prefs.simplified, prefs.appearance));
     if crate::sys::PLATFORM == "windows" {
-        let expected = [zhuyin.layout, u32::from(zhuyin.staged), zhuyin.candidate_size, zhuyin.line_size, zhuyin.status_hint].map(Some);
+        // A hint the page did not send is whatever the text service keeps, so it is not compared.
+        let expected = [Some(zhuyin.layout), Some(u32::from(zhuyin.staged)), Some(zhuyin.candidate_size), Some(zhuyin.line_size), zhuyin.status_hint.or(observed[4])];
         receipt.verify("注音選項", zhuyin_write, observed == expected);
     }
     receipt.verify("登入時啟動", startup_write, receipt.startup == Some(startup));
@@ -861,10 +863,11 @@ mod tests {
 
     #[test]
     fn zhuyin_choices_are_checked() {
-        let fine = Zhuyin { layout: 1, staged: true, candidate_size: 32, line_size: 0, status_hint: 2 };
+        let fine = Zhuyin { layout: 1, staged: true, candidate_size: 32, line_size: 0, status_hint: Some(2) };
         assert!(fine.valid());
-        assert!(Zhuyin { status_hint: 0, ..fine }.valid());
-        assert!(!Zhuyin { status_hint: 3, ..fine }.valid());
+        assert!(Zhuyin { status_hint: Some(0), ..fine }.valid());
+        assert!(Zhuyin { status_hint: None, ..fine }.valid());
+        assert!(!Zhuyin { status_hint: Some(3), ..fine }.valid());
         assert!(!Zhuyin { candidate_size: 25, ..fine }.valid());
         assert!(!Zhuyin { layout: 2, ..fine }.valid());
     }

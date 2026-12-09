@@ -1203,12 +1203,15 @@ pub fn zhuyin_choices() -> [Option<u32>; 5] {
     ]
 }
 
-pub fn store_zhuyin_choices(layout: u32, staged: u32, candidate_size: u32, line_size: u32, status_hint: u32) -> std::io::Result<()> {
+/// `status_hint` None keeps the stored hint: the taskbar indicator may have changed it since the settings window read it.
+pub fn store_zhuyin_choices(layout: u32, staged: u32, candidate_size: u32, line_size: u32, status_hint: Option<u32>) -> std::io::Result<()> {
     let user = RegKey::predef(HKEY_CURRENT_USER);
     let (engine, _) = user.create_subkey(ENGINE_KEY)?;
     engine.set_value("KeyboardLayout", &layout)?;
     engine.set_value("StagedSegmentation", &staged)?;
-    engine.set_value("StatusBar", &status_hint)?;
+    if let Some(status_hint) = status_hint {
+        engine.set_value("StatusBar", &status_hint)?;
+    }
     let (look, _) = user.create_subkey(LOOK_KEY)?;
     look.set_value("CandidateDIP", &candidate_size)?;
     look.set_value("CompositionDIP", &line_size)
