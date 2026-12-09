@@ -46,10 +46,10 @@ jobs:
           ('Actual checkout: `' + $actual + '`') | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
       - name: Test
         run: cargo test --locked --manifest-path app/src-tauri/Cargo.toml
-      - name: Test recording feedback at the overlay event boundary
-        run: node --test app/ui/tests/recording.test.cjs
-      - name: Test that settings saves keep the taskbar's status hint
-        run: node --test app/ui/tests/settings-save.test.cjs
+      - name: Report voice lifecycle release times
+        run: cargo test --locked --manifest-path app/src-tauri/Cargo.toml lifecycle -- --nocapture
+      - name: Test recording feedback, the voice lifecycle and settings saves at the overlay event boundary
+        run: node --test "app/ui/tests/*.test.cjs"
       - name: Test component identity and mixed staging rejection
         run: python windows/test_artifact_identity.py
       - name: Verify launcher runtime identity on a native pipe

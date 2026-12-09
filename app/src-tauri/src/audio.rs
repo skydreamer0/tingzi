@@ -1427,3 +1427,260 @@ mod tests {
         assert_eq!(i16::from_le_bytes(bytes[50..52].try_into().unwrap()), 32767);
     }
 }
+
+/// Lifecycle acceptance for the SPEC's A4 and T01–T03, T08: every round's capture stream and worker end
+/// after stop, cancel or a lost microphone, before the next round needs the device, and no round's
+/// sound reaches another round. Run with `-- --nocapture` to see the release times.
+#[cfg(test)]
+mod lifecycle_acceptance {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
+
+    const RATE: u32 = 16_000;
+
+    /// Two synthetic utterances that are easy to tell apart: A is three low syllables, B five high ones.
+    pub(super) fn synthetic_voice(which: char) -> Vec<f32> {
+        let (pitch, syllables) = if which == 'A' { (220.0, 3) } else { (660.0, 5) };
+        let rate = RATE as f32;
+        let mut samples = vec![0.0; RATE as usize / 5];
+        for _ in 0..syllables {
+            let length = (0.18 * rate) as usize;
+            samples.extend((0..length).map(|i| {
+                let t = i as f32 / rate;
+                let envelope = (std::f32::consts::PI * i as f32 / length as f32).sin();
+                0.4 * envelope * (2.0 * std::f32::consts::PI * pitch * t).sin()
+            }));
+            samples.extend(std::iter::repeat_n(0.0, (0.07 * rate) as usize));
+        }
+        samples.extend(std::iter::repeat_n(0.0, RATE as usize / 5));
+        samples
+    }
+
+    /// Stands for the native stream: counts open streams and says when it was closed.
+    struct Stream { open: Arc<AtomicUsize>, closed: Sender<Instant> }
+    impl Drop for Stream {
+        fn drop(&mut self) {
+            self.open.fetch_sub(1, Ordering::SeqCst);
+            let _ = self.closed.send(Instant::now());
+        }
+    }
+
+    /// Owned by the capture worker; dropped when the worker has returned.
+    struct WorkerGone(Sender<Instant>);
+    impl Drop for WorkerGone {
+        fn drop(&mut self) {
+            let _ = self.0.send(Instant::now());
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum End { Stop, Cancel, Lost, StopThenAbandon, StopWithSentences }
+
+    #[test]
+    fn synthetic_utterances_a_and_b_are_distinguishable_after_encoding() {
+        let a = encode_recording(&synthetic_voice('A'), RATE, false, false);
+        let b = encode_recording(&synthetic_voice('B'), RATE, false, false);
+        assert!(a.levels.speech_detected && b.levels.speech_detected);
+        assert_ne!(a.wav.as_ref().unwrap(), b.wav.as_ref().unwrap());
+        assert_ne!(a.levels.kept_ms, b.levels.kept_ms);
+    }
+
+    #[test]
+    fn lifecycle_a4_a_hundred_mixed_rounds_release_the_microphone_and_the_worker() {
+        let open = Arc::new(AtomicUsize::new(0));
+        let overlaps = Arc::new(AtomicUsize::new(0));
+        let mut stream_ms = Vec::new();
+        let mut worker_ms = Vec::new();
+        let ends = [End::Stop, End::Cancel, End::Lost, End::StopThenAbandon, End::StopWithSentences];
+        for round in 0..100u64 {
+            let end = ends[round as usize % ends.len()];
+            let voice = synthetic_voice(if round % 2 == 0 { 'A' } else { 'B' });
+            let expected = encode_recording(&voice, RATE, false, false).wav.unwrap();
+            let (closed, stream_closed) = mpsc::channel();
+            let (gone, worker_gone) = mpsc::channel();
+            let (segment_seen, segments) = mpsc::channel();
+            let worker = WorkerGone(gone);
+            let counter = open.clone();
+            let overlap = overlaps.clone();
+            let samples = Arc::new(Mutex::new(voice.clone()));
+            let listener: Option<SegmentListener> = matches!(end, End::StopWithSentences).then(|| {
+                let notice: Box<dyn Fn(SegmentEvent, &SegmentAudio) + Send> = Box::new(move |event, _| {
+                    if let SegmentEvent::Ready(segment) = event { let _ = segment_seen.send(segment.recording_id); }
+                });
+                (round, notice)
+            });
+            let recorder = Recorder::start_capture(
+                move || {
+                    // A stream still open from an earlier round here would be two rounds holding the device.
+                    if counter.fetch_add(1, Ordering::SeqCst) != 0 { overlap.fetch_add(1, Ordering::SeqCst); }
+                    let input = Opened { stream: Stream { open: counter, closed }, samples, info: CaptureInfo { name: "合成麥克風".into(), rate: RATE, channels: 1, format: cpal::SampleFormat::F32 }, failed: Arc::new(AtomicBool::new(false)) };
+                    Ok((input, None))
+                },
+                false,
+                listener,
+                move || drop(worker),
+            ).expect("each round opens the microphone again");
+            let asked = Instant::now();
+            match end {
+                End::Stop | End::StopWithSentences => {
+                    recorder.request_stop();
+                    let capture = recorder.finish().unwrap();
+                    assert!(!capture.failed, "round {round}");
+                    assert_eq!(capture.wav.unwrap(), expected, "round {round} got another round's sound");
+                }
+                End::Cancel => drop(recorder),
+                End::Lost => {
+                    recorder.failed.store(true, Ordering::Relaxed);
+                    let capture = recorder.finish().unwrap();
+                    assert!(capture.failed, "round {round}");
+                    let kept = encode_recording(&voice, RATE, true, false).wav.unwrap();
+                    assert_eq!(capture.wav.unwrap(), kept, "round {round}: a lost microphone keeps this round's speech");
+                }
+                End::StopThenAbandon => {
+                    recorder.request_stop();
+                    drop(recorder);
+                }
+            }
+            let closed_at = stream_closed.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| panic!("round {round} ({end:?}) kept the microphone"));
+            let gone_at = worker_gone.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| panic!("round {round} ({end:?}) left its worker running"));
+            stream_ms.push(closed_at.duration_since(asked).as_secs_f64() * 1000.0);
+            worker_ms.push(gone_at.duration_since(asked).as_secs_f64() * 1000.0);
+            assert_eq!(open.load(Ordering::SeqCst), 0, "round {round} ({end:?})");
+            if matches!(end, End::StopWithSentences) {
+                let ids: Vec<u64> = segments.try_iter().collect();
+                assert!(!ids.is_empty() && ids.iter().all(|id| *id == round), "round {round} sentences carried {ids:?}");
+            }
+        }
+        assert_eq!(overlaps.load(Ordering::SeqCst), 0);
+        let summary = |name: &str, times: &mut Vec<f64>| {
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            println!("lifecycle-a4 {name}: n={} p50={:.2}ms p95={:.2}ms max={:.2}ms", times.len(), times[times.len() / 2], times[times.len() * 95 / 100], times[times.len() - 1]);
+            assert!(times[times.len() - 1] < 1000.0, "{name} took {:.0} ms", times[times.len() - 1]);
+        };
+        summary("microphone released", &mut stream_ms);
+        summary("worker ended", &mut worker_ms);
+    }
+
+    #[test]
+    fn lifecycle_a4_cancel_then_record_at_once_never_holds_two_streams() {
+        // release_round drops the recorder without joining it and toggle opens the next at once. Through the
+        // same device lease as start_with_segments, the next stream opens only after the old one closed.
+        static DEVICE: meter_lease::Device = meter_lease::Device::new();
+        let open = Arc::new(AtomicUsize::new(0));
+        let mut most = 0;
+        let mut waits = Vec::new();
+        let mut previous: Option<Recorder> = None;
+        for round in 0..100 {
+            let cancelled_at = Instant::now();
+            drop(previous.take());
+            let counter = open.clone();
+            let (closed, _ignored) = mpsc::channel();
+            let opened_with = Arc::new(AtomicUsize::new(0));
+            let report = opened_with.clone();
+            let recorder = Recorder::start_capture(
+                move || leased(&DEVICE, Duration::from_secs(1), move || {
+                    report.store(counter.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    Ok((Opened { stream: Stream { open: counter, closed }, samples: Arc::new(Mutex::new(synthetic_voice('A'))), info: CaptureInfo { name: "合成麥克風".into(), rate: RATE, channels: 1, format: cpal::SampleFormat::F32 }, failed: Arc::new(AtomicBool::new(false)) }, None))
+                }),
+                false, None, || {},
+            ).unwrap_or_else(|reason| panic!("round {round}: {reason}"));
+            if round > 0 { waits.push(cancelled_at.elapsed().as_secs_f64() * 1000.0); }
+            most = most.max(opened_with.load(Ordering::SeqCst));
+            previous = Some(recorder);
+        }
+        drop(previous);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while open.load(Ordering::SeqCst) != 0 && Instant::now() < deadline { thread::sleep(Duration::from_millis(5)); }
+        assert_eq!(open.load(Ordering::SeqCst), 0, "streams left open after the last round");
+        assert_eq!(most, 1, "two rounds held the microphone at once");
+        waits.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!("lifecycle-a4 cancel-then-record: next round opened after p50={:.2}ms p95={:.2}ms max={:.2}ms", waits[waits.len() / 2], waits[waits.len() * 95 / 100], waits[waits.len() - 1]);
+    }
+
+    /// On a real computer only: `cargo test --release lifecycle_real_microphone -- --ignored --nocapture`.
+    /// Opens the default microphone a hundred times the way a dictation does (`open_or_default` behind the
+    /// same one-second device lease), ends each round by stopping, cancelling, or stopping and abandoning it,
+    /// and starts the next round at once. A watch dropped right after each native stream says when that stream
+    /// really closed, so a round whose next one had to open without the lease is seen, and so is whether its
+    /// stream closed afterwards. Nothing is recognised, played, saved or copied.
+    #[test]
+    #[ignore = "needs a real microphone"]
+    fn lifecycle_real_microphone_hundred_rounds() {
+        static DEVICE: meter_lease::Device = meter_lease::Device::new();
+        /// Dropped after the native stream in the same tuple, so it marks when the stream finished closing.
+        struct Closed(usize, Sender<(usize, Instant)>, Arc<AtomicUsize>);
+        impl Drop for Closed {
+            fn drop(&mut self) {
+                self.2.fetch_sub(1, Ordering::SeqCst);
+                let _ = self.1.send((self.0, Instant::now()));
+            }
+        }
+        let open = Arc::new(AtomicUsize::new(0));
+        let (closed, closes) = mpsc::channel();
+        let mut ended_at = vec![None; 100];
+        let mut opens = Vec::new();
+        let mut finishes = Vec::new();
+        let mut overlapped = 0;
+        let mut previous: Option<Recorder> = None;
+        println!("round\tended\topen_ms\topen_while_old_open\tfinish_ms\tcaptured_ms");
+        for round in 0..100usize {
+            let opening = Instant::now();
+            let (watch, counter) = (closed.clone(), open.clone());
+            let already_open = Arc::new(AtomicUsize::new(0));
+            let seen = already_open.clone();
+            let recorder = Recorder::start_capture(
+                move || leased(&DEVICE, Duration::from_secs(1), move || {
+                    let (Opened { stream, samples, info, failed }, substitute) = open_or_default(None, |_| {})?;
+                    seen.store(counter.fetch_add(1, Ordering::SeqCst), Ordering::SeqCst);
+                    Ok((Opened { stream: (stream, Closed(round, watch, counter)), samples, info, failed }, substitute))
+                }),
+                false, None, || {},
+            ).unwrap_or_else(|reason| panic!("round {round}: the microphone did not open again: {reason}"));
+            let open_ms = opening.elapsed().as_secs_f64() * 1000.0;
+            let old_open = already_open.load(Ordering::SeqCst);
+            if old_open > 0 { overlapped += 1; }
+            opens.push(open_ms);
+            drop(previous.take());
+            thread::sleep(Duration::from_millis(150 + (round as u64 % 4) * 50));
+            let ended = ["stop", "cancel", "stop-abandon", "stop"][round % 4];
+            ended_at[round] = Some(Instant::now());
+            let (finish_ms, captured) = match ended {
+                "stop" => {
+                    recorder.request_stop();
+                    let capture = recorder.finish().unwrap_or_else(|reason| panic!("round {round}: {reason}"));
+                    (ended_at[round].unwrap().elapsed().as_secs_f64() * 1000.0, capture.levels.captured_ms)
+                }
+                "cancel" => { drop(recorder); (0.0, 0) }
+                _ => { recorder.request_stop(); previous = Some(recorder); (0.0, 0) }
+            };
+            if finish_ms > 0.0 { finishes.push(finish_ms); }
+            println!("{round}\t{ended}\t{open_ms:.1}\t{old_open}\t{finish_ms:.1}\t{captured}");
+        }
+        drop(previous);
+        // Every stream must close, including any that was still closing when the next round opened without it.
+        let mut close_ms = vec![None; 100];
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while close_ms.iter().any(Option::is_none) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match closes.recv_timeout(left) {
+                Ok((round, at)) => close_ms[round] = Some(at.duration_since(ended_at[round].unwrap()).as_secs_f64() * 1000.0),
+                Err(_) => break,
+            }
+        }
+        let never: Vec<usize> = (0..100).filter(|round| close_ms[*round].is_none()).collect();
+        println!("lifecycle-real streams still open after 15 s: {never:?}; open now {}", open.load(Ordering::SeqCst));
+        let mut closing: Vec<f64> = close_ms.iter().flatten().copied().collect();
+        let slow: Vec<String> = close_ms.iter().enumerate()
+            .filter_map(|(round, ms)| (*ms).filter(|ms| *ms >= 1000.0).map(|ms| format!("{round}:{ms:.0}ms")))
+            .collect();
+        println!("lifecycle-real streams that took 1 s or more to close: {slow:?}");
+        println!("lifecycle-real rounds that opened while an older stream was still open: {overlapped}");
+        for (name, times) in [("open", &mut opens), ("finish", &mut finishes), ("stream closed", &mut closing)] {
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            println!("lifecycle-real {name}: n={} p50={:.1}ms p95={:.1}ms max={:.1}ms", times.len(), times[times.len() / 2], times[times.len() * 95 / 100], times[times.len() - 1]);
+        }
+        assert!(never.is_empty(), "streams never closed: {never:?}");
+        assert_eq!(open.load(Ordering::SeqCst), 0);
+    }
+}
