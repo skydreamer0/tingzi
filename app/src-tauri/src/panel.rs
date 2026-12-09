@@ -24,25 +24,29 @@ pub struct Zhuyin {
     candidate_size: u32,
     /// 0 turns the large composition line off.
     line_size: u32,
+    /// 0 hides it, 1 is the status bar, 2 shows 中／英 全／半 briefly after each switch.
+    status_hint: u32,
 }
 
 impl Zhuyin {
     fn load() -> Self {
-        let [layout, staged, candidate_size, line_size] = crate::sys::zhuyin_choices();
+        let [layout, staged, candidate_size, line_size, status_hint] = crate::sys::zhuyin_choices();
         Self {
             layout: layout.filter(|layout| *layout == 1).unwrap_or(0),
             staged: staged == Some(1),
             candidate_size: candidate_size.filter(|size| [20, 24, 32].contains(size)).unwrap_or(24),
             line_size: line_size.filter(|size| [0, 36, 44, 52].contains(size)).unwrap_or(44),
+            // Unset is the brief hint; like the text service, any value but 0 and 2 is the bar.
+            status_hint: status_hint.map_or(2, |hint| if hint == 0 || hint == 2 { hint } else { 1 }),
         }
     }
 
     fn valid(&self) -> bool {
-        self.layout <= 1 && [20, 24, 32].contains(&self.candidate_size) && [0, 36, 44, 52].contains(&self.line_size)
+        self.layout <= 1 && [20, 24, 32].contains(&self.candidate_size) && [0, 36, 44, 52].contains(&self.line_size) && self.status_hint <= 2
     }
 
     fn save(&self) -> std::io::Result<()> {
-        crate::sys::store_zhuyin_choices(self.layout, u32::from(self.staged), self.candidate_size, self.line_size)
+        crate::sys::store_zhuyin_choices(self.layout, u32::from(self.staged), self.candidate_size, self.line_size, self.status_hint)
     }
 }
 
@@ -181,7 +185,7 @@ pub fn choose_engine(app: AppHandle, engine: crate::settings::Engine) -> Result<
 pub struct SaveReceipt {
     file_verified: bool,
     unconfirmed: Vec<&'static str>,
-    zhuyin: [Option<u32>; 4],
+    zhuyin: [Option<u32>; 5],
     startup: Option<bool>,
 }
 
@@ -257,7 +261,7 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
     let mut receipt = SaveReceipt { file_verified, unconfirmed: Vec::new(), zhuyin: observed, startup: crate::sys::login_state().ok() };
     receipt.verify("注音的繁簡與外觀", shared, crate::sys::shared_choices_match(prefs.simplified, prefs.appearance));
     if crate::sys::PLATFORM == "windows" {
-        let expected = [zhuyin.layout, u32::from(zhuyin.staged), zhuyin.candidate_size, zhuyin.line_size].map(Some);
+        let expected = [zhuyin.layout, u32::from(zhuyin.staged), zhuyin.candidate_size, zhuyin.line_size, zhuyin.status_hint].map(Some);
         receipt.verify("注音選項", zhuyin_write, observed == expected);
     }
     receipt.verify("登入時啟動", startup_write, receipt.startup == Some(startup));
@@ -819,7 +823,7 @@ mod tests {
 
     #[test]
     fn saved_file_does_not_mask_failed_or_unconfirmed_system_changes() {
-        let mut receipt = SaveReceipt { file_verified: true, unconfirmed: Vec::new(), zhuyin: [None; 4], startup: None };
+        let mut receipt = SaveReceipt { file_verified: true, unconfirmed: Vec::new(), zhuyin: [None; 5], startup: None };
         receipt.verify("applied", Ok(()), true);
         receipt.verify("write refused", Err(std::io::ErrorKind::PermissionDenied.into()), true);
         receipt.verify("readback differs", Ok(()), false);
@@ -857,8 +861,10 @@ mod tests {
 
     #[test]
     fn zhuyin_choices_are_checked() {
-        let fine = Zhuyin { layout: 1, staged: true, candidate_size: 32, line_size: 0 };
+        let fine = Zhuyin { layout: 1, staged: true, candidate_size: 32, line_size: 0, status_hint: 2 };
         assert!(fine.valid());
+        assert!(Zhuyin { status_hint: 0, ..fine }.valid());
+        assert!(!Zhuyin { status_hint: 3, ..fine }.valid());
         assert!(!Zhuyin { candidate_size: 25, ..fine }.valid());
         assert!(!Zhuyin { layout: 2, ..fine }.valid());
     }

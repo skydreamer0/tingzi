@@ -820,11 +820,11 @@ mod claude_login_path_tests {
 // ---- Choices kept by the system
 
 /// The Zhuyin text service is Windows only, so nothing is stored for it and every choice reads as unset.
-pub fn zhuyin_choices() -> [Option<u32>; 4] {
-    [None; 4]
+pub fn zhuyin_choices() -> [Option<u32>; 5] {
+    [None; 5]
 }
 
-pub fn store_zhuyin_choices(_layout: u32, _staged: u32, _candidate_size: u32, _line_size: u32) -> std::io::Result<()> {
+pub fn store_zhuyin_choices(_layout: u32, _staged: u32, _candidate_size: u32, _line_size: u32, _status_hint: u32) -> std::io::Result<()> {
     Ok(())
 }
 

@@ -9,6 +9,8 @@ struct InputMode {
     // The program is on the list that always types English, so neither switch applies there.
     bool englishLocked=false;
 };
+// What shows the mode besides the taskbar indicator. The numbers are the ones saved in the registry.
+enum class StatusHint:unsigned long {Hidden=0,Bar=1,Brief=2};
 inline std::wstring inputModeGlyph(const InputMode& mode){return mode.chinese && !mode.englishLocked?L"中":L"英";}
 inline std::wstring inputModeName(const InputMode& mode){
     if(mode.englishLocked)return L"英文（這個程式鎖定英文）";
@@ -16,7 +18,7 @@ inline std::wstring inputModeName(const InputMode& mode){
 }
 inline std::wstring inputModeTooltip(const InputMode& mode){
     if(mode.englishLocked)return L"聽字："+inputModeName(mode);
-    return L"聽字："+inputModeName(mode)+L"\n按一下切換中英，按右鍵切換全形／半形或顯示狀態列\nShift 切換中英，Shift＋空白鍵切換全形／半形";
+    return L"聽字："+inputModeName(mode)+L"\n按一下切換中英，按右鍵切換全形／半形或選擇狀態提示\nShift 切換中英，Shift＋空白鍵切換全形／半形";
 }
 // Turns a printable ASCII character into its full-width form; the space becomes the ideographic space.
 inline wchar_t fullWidthOf(wchar_t c){

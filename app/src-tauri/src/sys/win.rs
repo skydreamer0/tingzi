@@ -1187,18 +1187,28 @@ const LOOK_KEY: &str = r"Software\Tingzi\Appearance";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// The Zhuyin text service's choices, which it reads from the registry when an application loads it:
-/// keyboard layout, staged segmentation, candidate size and composition line size. None for one not set.
-pub fn zhuyin_choices() -> [Option<u32>; 4] {
+/// keyboard layout, staged segmentation, candidate size, composition line size and status hint. None for one not set.
+pub fn zhuyin_choices() -> [Option<u32>; 5] {
     let user = RegKey::predef(HKEY_CURRENT_USER);
     let number = |key: &str, name: &str| user.open_subkey(key).and_then(|key| key.get_value::<u32, _>(name)).ok();
-    [number(ENGINE_KEY, "KeyboardLayout"), number(ENGINE_KEY, "StagedSegmentation"), number(LOOK_KEY, "CandidateDIP"), number(LOOK_KEY, "CompositionDIP")]
+    // 0.11.0 showed the status bar without saving a choice; the text service treats a bar the user has
+    // moved as chosen, so the settings window shows the same (see windows/mode_button.h).
+    let status_hint = number(ENGINE_KEY, "StatusBar").or_else(|| number(ENGINE_KEY, "StatusBarX").map(|_| 1));
+    [
+        number(ENGINE_KEY, "KeyboardLayout"),
+        number(ENGINE_KEY, "StagedSegmentation"),
+        number(LOOK_KEY, "CandidateDIP"),
+        number(LOOK_KEY, "CompositionDIP"),
+        status_hint,
+    ]
 }
 
-pub fn store_zhuyin_choices(layout: u32, staged: u32, candidate_size: u32, line_size: u32) -> std::io::Result<()> {
+pub fn store_zhuyin_choices(layout: u32, staged: u32, candidate_size: u32, line_size: u32, status_hint: u32) -> std::io::Result<()> {
     let user = RegKey::predef(HKEY_CURRENT_USER);
     let (engine, _) = user.create_subkey(ENGINE_KEY)?;
     engine.set_value("KeyboardLayout", &layout)?;
     engine.set_value("StagedSegmentation", &staged)?;
+    engine.set_value("StatusBar", &status_hint)?;
     let (look, _) = user.create_subkey(LOOK_KEY)?;
     look.set_value("CandidateDIP", &candidate_size)?;
     look.set_value("CompositionDIP", &line_size)

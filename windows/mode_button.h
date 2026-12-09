@@ -11,15 +11,23 @@ struct ModeOwner {
     virtual InputMode inputMode() const=0;
     virtual void chooseChinese(bool chinese)=0;
     virtual void chooseFullWidth(bool fullWidth)=0;
-    virtual void chooseStatusBar(bool shown)=0;
+    virtual void chooseStatusHint(StatusHint hint)=0;
 };
-inline bool statusBarWanted(){
-    DWORD on=1,bytes=sizeof(on);
-    RegGetValueW(HKEY_CURRENT_USER,engineKey,L"StatusBar",RRF_RT_REG_DWORD,nullptr,&on,&bytes);
-    return on!=0;
+// How the Zhuyin keyboard shows 中／英 and 全／半 besides the taskbar: not at all, briefly after each
+// switch, or as the status bar. One value, StatusBar, keeps the choice; versions before 0.11.1 read any
+// value but 0 as "show the bar", so going back to one of them keeps working.
+inline StatusHint statusHint(){
+    DWORD value=0,bytes=sizeof(value);
+    if(RegGetValueW(HKEY_CURRENT_USER,engineKey,L"StatusBar",RRF_RT_REG_DWORD,nullptr,&value,&bytes)==ERROR_SUCCESS)
+        return value==0?StatusHint::Hidden:value==2?StatusHint::Brief:StatusHint::Bar;
+    // 0.11.0 showed the bar without saving a choice; a bar the user has moved is one they use.
+    DWORD x=0;bytes=sizeof(x);
+    return RegGetValueW(HKEY_CURRENT_USER,engineKey,L"StatusBarX",RRF_RT_REG_DWORD,nullptr,&x,&bytes)==ERROR_SUCCESS?
+        StatusHint::Bar:StatusHint::Brief;
 }
-inline void saveStatusBarWanted(bool on){
-    const DWORD value=on?1:0;
+inline bool statusBarWanted(){return statusHint()==StatusHint::Bar;}
+inline void saveStatusHint(StatusHint hint){
+    const DWORD value=DWORD(hint);
     RegSetKeyValueW(HKEY_CURRENT_USER,engineKey,L"StatusBar",REG_DWORD,&value,sizeof(value));
 }
 // The menu shared by the taskbar indicator and the status bar. `window` must belong to this thread.
@@ -35,14 +43,25 @@ inline void chooseFromModeMenu(ModeOwner* owner,HWND window,POINT at,UINT align)
     AppendMenuW(menu,MF_STRING|locked|(!mode.fullWidth?MF_CHECKED:0),3,L"半形");
     AppendMenuW(menu,MF_STRING|locked|(mode.fullWidth?MF_CHECKED:0),4,L"全形");
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-    AppendMenuW(menu,MF_STRING|(statusBarWanted()?MF_CHECKED:0),5,L"顯示狀態列");
+    // The same three choices as 狀態提示 on the settings window's 注音 page.
+    HMENU hints=CreatePopupMenu();
+    if(hints){
+        AppendMenuW(hints,MF_STRING,5,L"隱藏");
+        AppendMenuW(hints,MF_STRING,6,L"切換時提示");
+        AppendMenuW(hints,MF_STRING,7,L"顯示狀態列");
+        const auto now=statusHint();
+        CheckMenuRadioItem(hints,5,7,now==StatusHint::Hidden?5:now==StatusHint::Brief?6:7,MF_BYCOMMAND);
+        if(!AppendMenuW(menu,MF_POPUP,UINT_PTR(hints),L"狀態提示"))DestroyMenu(hints);
+    }
     // The program keeps the keyboard focus: activating a window here would end the typing it belongs to.
     const UINT picked=UINT(TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON|align,at.x,at.y,window,nullptr));
     DestroyMenu(menu);
     switch(picked){
     case 1: case 2: owner->chooseChinese(picked==1);break;
     case 3: case 4: owner->chooseFullWidth(picked==4);break;
-    case 5: owner->chooseStatusBar(!statusBarWanted());break;
+    case 5: owner->chooseStatusHint(StatusHint::Hidden);break;
+    case 6: owner->chooseStatusHint(StatusHint::Brief);break;
+    case 7: owner->chooseStatusHint(StatusHint::Bar);break;
     }
 }
 // GUID_LBI_INPUTMODE: Windows shows this language bar item as the input indicator on the taskbar.
