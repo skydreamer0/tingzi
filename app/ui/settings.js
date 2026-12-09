@@ -198,7 +198,7 @@ function collect(engineFromPage) {
       FloatCaptions: number('float-mode') === 1,
       ResultNotice: byId('result-notice').checked,
     },
-    zhuyin: { layout: number('key-layout'), staged: byId('segment').value === '1', candidate_size: number('candidate-size'), line_size: number('line-size'), status_hint: number('status-hint') },
+    zhuyin: { layout: number('key-layout'), staged: byId('segment').value === '1', candidate_size: number('candidate-size'), line_size: number('line-size'), status_hint: null },
     startup: byId('startup').checked,
   };
 }
@@ -534,6 +534,8 @@ function store(control) {
     const engineChange = engineIds.includes(control.id) ||
       (selected === 'local' && ['local-model', 'gpu'].includes(control.id));
     const wanted = collect(engineChange || !engineWaiting);
+    // The taskbar indicator changes the hint too; only this control may store the page's copy.
+    if (control.id === 'status-hint') wanted.zhuyin.status_hint = Number(control.value);
     if (engineChange) {
       if (!Object.hasOwn(engineNotes, selected)) return;
       wanted.prefs.Engine = selected;
@@ -573,8 +575,12 @@ function store(control) {
         if (value == null) continue;
         const field = byId(id);
         const checkbox = field.type === 'checkbox';
-        const readback = checkbox ? value : String(value);
-        if (valueOf(field) === (checkbox ? sent : String(sent))) {
+        // Like the text service, any stored hint but 0 and 2 is the status bar.
+        const shownValue = id === 'status-hint' && value !== 0 && value !== 2 ? 1 : value;
+        const readback = checkbox ? shownValue : String(shownValue);
+        // A hint this save did not send follows the stored one unless it was changed meanwhile.
+        const shown = sent ?? accepted.get(id);
+        if (valueOf(field) === (checkbox ? shown : String(shown))) {
           if (checkbox) field.checked = readback;
           else field.value = readback;
         }
