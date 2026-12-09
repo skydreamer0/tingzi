@@ -74,8 +74,9 @@ Source: "{#PayloadZip}"; DestName: "payload.zip"; Flags: dontcopy
 Filename: "{app}\TingziLauncher.exe"; Parameters: "--show"; Description: "開啟語音浮窗"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: IsFirstInstall
 
 [UninstallRun]
-; 先關掉語音浮窗，再用既有的移除腳本取消註冊並刪除捷徑。
-Filename: "{cmd}"; Parameters: "/c """"{app}\RemoveTingzi.cmd"" /quiet"""; Flags: runhidden; RunOnceId: "RemoveTingzi"
+; 取消註冊改在 [Code] 的 usUninstall 執行並檢查結果：這裡的項目不看結束碼，取消註冊失敗時仍會刪檔。
+; 這一項什麼都不做，只是用同一個 RunOnceId 蓋掉舊版移除記錄裡的同名項目，舊的移除腳本不會再跑一次。
+Filename: "{cmd}"; Parameters: "/d /c exit 0"; Flags: runhidden; RunOnceId: "RemoveTingzi"
 
 [Code]
 var
@@ -918,6 +919,36 @@ begin
   if VoiceStartupUnconfirmed then Result := 80;
 end;
 
+function TextServiceStillRegistered: Boolean;
+var
+  Key: String;
+begin
+  Key := 'SOFTWARE\Classes\CLSID\{#ServiceClsid}\InprocServer32';
+  Result := RegKeyExists(HKLM64, Key) or RegKeyExists(HKLM32, Key);
+end;
+
+{ Unregisters both text services before any file goes. When either registration is still there afterwards,
+  removal stops with every file kept: deleting them would leave a 聽字 keyboard that cannot load, and the
+  setup tools needed to repair it would be gone. }
+procedure UnregisterBeforeRemoval;
+var
+  Code: Integer;
+begin
+  Code := -1;
+  if not Exec(ExpandConstant('{cmd}'), '/d /s /c ""' + ExpandConstant('{app}\RemoveTingzi.cmd') + '" /quiet"', '',
+              SW_HIDE, ewWaitUntilTerminated, Code) then
+    Code := -1;
+  Log('Text service removal finished with code ' + IntToStr(Code) + '.');
+  if TextServiceStillRegistered then
+  begin
+    Log('Uninstall stopped: the text service is still registered, so no file was removed.');
+    if not UninstallSilent then
+      MsgBox('無法取消註冊聽字輸入法（代碼 ' + IntToStr(Code) + '），已停止移除，檔案都保留著。' + #13#10#13#10 +
+        '請先切換到其他輸入法、關閉正在使用聽字的程式，再重新移除一次。', mbError, MB_OK);
+    Abort;
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
@@ -940,6 +971,7 @@ begin
     end;
     if StopRegisteredFloat(RegisteredFloat) = 75 then
       Log('The registered voice program could not be verified as stopped.');
+    UnregisterBeforeRemoval;
   end;
   if (CurUninstallStep = usPostUninstall) and DeletePersonalData then
   begin
