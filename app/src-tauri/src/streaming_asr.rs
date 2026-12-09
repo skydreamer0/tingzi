@@ -538,4 +538,65 @@ mod tests {
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
     }
+
+    /// Lifecycle acceptance (SPEC T08, T10, A4): with a stand-in recogniser whose answer is released by
+    /// the test, a hundred rounds alternate between finishing and being cancelled while the answer is
+    /// still out. A cancelled round never shows its late words, and every worker ends.
+    #[test]
+    fn lifecycle_a_hundred_rounds_of_late_answers_leave_no_worker_and_no_words() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Alive(Arc<AtomicUsize>);
+        impl Drop for Alive {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let alive = Arc::new(AtomicUsize::new(0));
+        for round in 0..100 {
+            let words = if round % 2 == 0 { "語音甲" } else { "語音乙" };
+            let cancel = round % 3 != 2;
+            let requests = Arc::new(Requests::default());
+            let (release, gate) = mpsc::channel::<()>();
+            let gate = Mutex::new(gate);
+            let (started, in_flight) = mpsc::channel();
+            let (publish, views) = mpsc::channel();
+            alive.fetch_add(1, Ordering::SeqCst);
+            let token = Alive(alive.clone());
+            requests.submit(
+                1,
+                0..1,
+                move |_, _| {
+                    let _owned = &token;
+                    started.send(()).unwrap();
+                    gate.lock().unwrap().recv().unwrap();
+                    Ok(words.to_string())
+                },
+                move |queue| {
+                    let _ = publish.send(queue.sentences().to_vec());
+                },
+            );
+            in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
+            if cancel {
+                requests.cancel();
+                assert!(!requests.active());
+                assert_eq!(requests.finish(), Transcript::Cancelled);
+                // The answer arrives after the cancel.
+                release.send(()).unwrap();
+            } else {
+                release.send(()).unwrap();
+                assert_eq!(requests.finish(), Transcript::Sentences(words.into()));
+            }
+            let mut shown = Vec::new();
+            loop {
+                match views.recv_timeout(Duration::from_secs(5)) {
+                    Ok(view) => shown.push(view),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => panic!("round {round}: the worker did not end"),
+                }
+            }
+            let showed_words = shown.iter().any(|view| view.iter().any(|line| line == words));
+            assert_eq!(showed_words, !cancel, "round {round}: {shown:?}");
+        }
+        assert_eq!(alive.load(Ordering::SeqCst), 0, "a recogniser outlived its round");
+    }
 }

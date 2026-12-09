@@ -718,6 +718,49 @@ mod tests {
         false
     }
 
+    /// Lifecycle acceptance (SPEC T07, T10): text goes only into the field the round started in, at most
+    /// once; another field in the same window or another window gets nothing typed, and a round that was
+    /// cancelled or replaced before its result arrived leaves the clipboard and the field alone.
+    #[test]
+    fn lifecycle_t07_t10_only_the_starting_field_receives_text_and_only_once() {
+        use crate::sys::FieldIdentity::Accessibility;
+        let field_a = || Accessibility { process: 42, runtime: vec![7, 1] };
+        let field_b = || Accessibility { process: 42, runtime: vec![7, 2] };
+
+        let mut same = Fake { field_identity: Some((Some(field_a()), Some(field_a()))), ..Default::default() };
+        let delivered = deliver("語音甲", Mode::Insert, &mut same, &never);
+        assert!(delivered.inserted && !delivered.expand);
+        assert_eq!((same.pastes, same.copies.as_slice()), (1, ["語音甲".to_string()].as_slice()));
+
+        let mut other_field = Fake { field_identity: Some((Some(field_a()), Some(field_b()))), ..Default::default() };
+        let moved = deliver("語音甲", Mode::Insert, &mut other_field, &never);
+        assert!(!moved.inserted && moved.expand, "same window, field B");
+        assert_eq!(other_field.pastes, 0);
+        assert!(other_field.written.is_none());
+
+        let mut other_window = Fake { there_for: Some(0), text_box: true, ..Default::default() };
+        let away = deliver("語音甲", Mode::Insert, &mut other_window, &never);
+        assert!(!away.inserted && away.expand, "another window");
+        assert_eq!(other_window.pastes, 0);
+        assert!(other_window.written.is_none());
+
+        // A sentence typed while recording does not follow the user to field B either.
+        let mut sentence = Fake { field_identity: Some((Some(field_a()), Some(field_b()))), ..Default::default() };
+        assert!(matches!(type_now("語音乙", &mut sentence, &never), Typed::Gone));
+        assert_eq!((sentence.pastes, sentence.copies.len()), (0, 0));
+
+        let late = || true;
+        for mode in [Mode::Insert, Mode::Copy, Mode::Preview] {
+            let mut desk = Fake { text_box: true, ..Default::default() };
+            let result = deliver("語音甲", mode, &mut desk, &late);
+            assert!(result.cancelled, "{mode:?}");
+            assert!(desk.copies.is_empty() && desk.pastes == 0 && desk.written.is_none(), "{mode:?} touched the desktop");
+        }
+        let mut desk = Fake { text_box: true, ..Default::default() };
+        assert!(matches!(type_now("語音乙", &mut desk, &late), Typed::Later));
+        assert!(desk.copies.is_empty() && desk.pastes == 0 && desk.written.is_none());
+    }
+
     #[test]
     fn batch_delivery_distinguishes_editable_elements_in_a_shared_browser_window() {
         use crate::sys::FieldIdentity::Accessibility;
