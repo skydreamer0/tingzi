@@ -1574,4 +1574,48 @@ mod lifecycle_acceptance {
         waits.sort_by(|a, b| a.partial_cmp(b).unwrap());
         println!("lifecycle-a4 cancel-then-record: next round opened after p50={:.2}ms p95={:.2}ms max={:.2}ms", waits[waits.len() / 2], waits[waits.len() * 95 / 100], waits[waits.len() - 1]);
     }
+
+    /// On a real computer only: `cargo test --release lifecycle_real_microphone -- --ignored --nocapture`.
+    /// Opens the default microphone a hundred times through the same path as a dictation, ending each round by
+    /// stopping, cancelling, or stopping and abandoning it, and starts the next round at once. Nothing is
+    /// recognised, played, saved or copied. Prints one line per round: how it ended, how long the next open
+    /// took (it waits for the old stream to close) and how long the worker took to hand back the capture.
+    #[test]
+    #[ignore = "needs a real microphone"]
+    fn lifecycle_real_microphone_hundred_rounds() {
+        let mut opens = Vec::new();
+        let mut finishes = Vec::new();
+        let mut previous: Option<Recorder> = None;
+        println!("round\tended\topen_ms\tfinish_ms\tcaptured_ms");
+        for round in 0..100 {
+            let opening = Instant::now();
+            let recorder = Recorder::start_with_segments(None, false, |_| {}, None, || {})
+                .unwrap_or_else(|reason| panic!("round {round}: the microphone did not open again: {reason}"));
+            let open_ms = opening.elapsed().as_secs_f64() * 1000.0;
+            opens.push(open_ms);
+            drop(previous.take());
+            thread::sleep(Duration::from_millis(150 + (round % 4) * 50));
+            let ended = ["stop", "cancel", "stop-abandon", "stop"][round as usize % 4];
+            let stopping = Instant::now();
+            let (finish_ms, captured) = match ended {
+                "stop" => {
+                    recorder.request_stop();
+                    let capture = recorder.finish().unwrap_or_else(|reason| panic!("round {round}: {reason}"));
+                    (stopping.elapsed().as_secs_f64() * 1000.0, capture.levels.captured_ms)
+                }
+                "cancel" => { drop(recorder); (0.0, 0) }
+                _ => { recorder.request_stop(); previous = Some(recorder); (0.0, 0) }
+            };
+            if finish_ms > 0.0 { finishes.push(finish_ms); }
+            println!("{round}\t{ended}\t{open_ms:.1}\t{finish_ms:.1}\t{captured}");
+        }
+        drop(previous);
+        // The last round's stream must be closed: one more open succeeds within the lease's wait.
+        let last = Recorder::start_with_segments(None, false, |_| {}, None, || {}).expect("the microphone is free after the last round");
+        drop(last.finish());
+        for (name, times) in [("open", &mut opens), ("finish", &mut finishes)] {
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            println!("lifecycle-real {name}: n={} p50={:.1}ms p95={:.1}ms max={:.1}ms", times.len(), times[times.len() / 2], times[times.len() * 95 / 100], times[times.len() - 1]);
+        }
+    }
 }
