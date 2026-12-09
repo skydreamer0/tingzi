@@ -191,7 +191,9 @@ int run(std::wstring_view arg) {
     PROCESS_INFORMATION child{};
     if(!launch(target,verifying?std::wstring_view(L"--reveal"):arg,child))return 5;
     Handle process(child.hProcess),thread(child.hThread);
-    const auto until=GetTickCount64()+7500;
+    // A slow computer's first start of WebView2 can take well over the usual few seconds; the
+    // installer's check waits longer so that it does not fall into "unknown" for a healthy start.
+    const auto until=GetTickCount64()+(verifying?30000:7500);
     do{
         if(existingInSession(child.dwProcessId,session,process.h,target)&&attested(process.h,child.dwProcessId,target,build))
             return !verifying || sameUnelevatedUser(process.h) ? 0 : 8;

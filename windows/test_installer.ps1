@@ -346,6 +346,24 @@ if ($payload) {
     Check (SameFile $readme $shipped) 'confirm keeps the packaged files'
     Check (SameFile $earlierFloat $null) 'confirm keeps the earlier voice program retired'
     Check (!(Test-Path -LiteralPath (Join-Path $active $held))) 'confirm removes its recovery folder'
+    Check (!(Test-Path -LiteralPath (Join-Path $root 'v0.10.0'))) 'confirm removes an earlier version folder that no open program uses'
+
+    # An earlier version whose DLL an open program still holds stays; so does nothing else.
+    # A recovery folder that an unconfirmed earlier run kept goes once this version is confirmed.
+    New-Item -ItemType Directory -Force $earlier | Out-Null
+    $earlierDll = Join-Path $root 'v0.10.0\TingziTextService64.dll'
+    Set-Content -LiteralPath $earlierDll -Value 'earlier text service fixture'
+    $unconfirmed = Join-Path $active '.tingzi-upgrade-{00000000-0000-0000-0000-000000000000}'
+    New-Item -ItemType Directory -Force $unconfirmed | Out-Null
+    Set-Content -LiteralPath (Join-Path $unconfirmed 'recovery.txt') -Value 'unconfirmed fixture'
+    $holdingDll = [IO.File]::Open($earlierDll, 'Open', 'Read', 'Read')
+    try {
+        $held = HeldUpgrade 'held-confirm-in-use'
+        $code = FinishHeld 'confirm' $held
+        Check ($code -eq 0) "confirm with an earlier DLL in use (exit $code)"
+        Check ((Test-Path -LiteralPath $earlierDll) -and (Test-Path -LiteralPath $earlier)) 'confirm keeps an earlier version folder whose DLL is still in use'
+        Check (!(Test-Path -LiteralPath $unconfirmed)) 'confirm removes a recovery folder an unconfirmed run kept'
+    } finally { $holdingDll.Dispose() }
     Remove-Item -LiteralPath (Join-Path $root 'v0.10.0') -Recurse -Force
 }
 
