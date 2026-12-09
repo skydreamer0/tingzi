@@ -63,7 +63,7 @@ class IdentityTests(unittest.TestCase):
             package(source, archive, metadata)
             extracted = base / 'extracted'
             extracted.mkdir()
-            self.assertEqual(unpack(archive, extracted), '0.11.0')
+            self.assertEqual(unpack(archive, extracted), '0.12.0')
             self.assertEqual(archive.with_suffix('.manifest.json').read_bytes(),
                              (extracted / 'release-manifest.json').read_bytes(),
                              'The downloaded sidecar and installed manifest must have identical bytes')
@@ -78,7 +78,7 @@ class IdentityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='tingzi-identity-') as directory:
             root = Path(directory)
             self.entries['voice-build.txt'] = f"1\n{SHA}\n{digest(self.entries['TingziFloat/TingziFloat.exe'])}\ncandidate\n".encode('ascii')
-            manifest = dict(schema_version=2, version='0.11.0', source_sha=SHA, release_channel='candidate',
+            manifest = dict(schema_version=2, version='0.12.0', source_sha=SHA, release_channel='candidate',
                             components=component_identity(self.entries, SHA),
                             files=[dict(path=name, sha256=digest(data)) for name, data in self.entries.items()])
             for name, data in self.entries.items():

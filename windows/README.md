@@ -1,4 +1,4 @@
-# 聽字・注音與語音輸入法 0.11.0｜Windows
+# 聽字・注音與語音輸入法 0.12.0｜Windows
 
 ## #102 互動候選（待實機驗收）
 
@@ -40,7 +40,7 @@
 
 ```powershell
 $install = Join-Path $env:ProgramW6432 'Tingzi'
-& (Join-Path $install 'VerifyTingzi.ps1') -Root (Join-Path $install 'v0.11.0')
+& (Join-Path $install 'VerifyTingzi.ps1') -Root (Join-Path $install 'v0.12.0')
 ```
 
 磁碟檔案有差異時，請用相同版本的完整安裝程式修復。如果只有已開啟的應用程式載入舊 DLL，請儲存工作、重新開啟該應用程式，再執行一次檢查。
@@ -217,6 +217,6 @@ $install = Join-Path $env:ProgramW6432 'Tingzi'
 
 ## 回復與移除
 
-程式安裝於 `%ProgramFiles%\Tingzi\v0.11.0`（語音浮窗是其中 `TingziFloat` 資料夾裡的 `TingziFloat.exe`），使用者設定與學習資料在 `%LOCALAPPDATA%\Tingzi`。移除方式見[安裝及第一次使用](#安裝及第一次使用)；選擇保留個人資料時，這些資料會留在 `%LOCALAPPDATA%\Tingzi`，本機詞表與語音資料夾的位置設定也會另存到 `kept-after-uninstall`，供日後重新安裝使用。解除安裝會清理安裝目錄根層中可確認屬於聽字的項目；其他或無法確認歸屬的根層項目會保留，但根層中與聽字程式檔同名的檔案也會清除。經確認的聽字版本資料夾（例如 `v0.11.0`）會整個刪除，包括自行放在裡面的檔案；若要保留，請先備份並移到 `%ProgramFiles%\Tingzi` 之外，保留個人資料的選擇不會保留這些檔案。若輸入法檔案仍被其他程式使用，安裝程式會先嘗試改名再安排於重新啟動後刪除；若檔案無法改名，就會保留而不安排刪除。必要時請重新啟動 Windows 完成已排程檔案的清除。
+程式安裝於 `%ProgramFiles%\Tingzi\v0.12.0`（語音浮窗是其中 `TingziFloat` 資料夾裡的 `TingziFloat.exe`），使用者設定與學習資料在 `%LOCALAPPDATA%\Tingzi`。移除方式見[安裝及第一次使用](#安裝及第一次使用)；選擇保留個人資料時，這些資料會留在 `%LOCALAPPDATA%\Tingzi`，本機詞表與語音資料夾的位置設定也會另存到 `kept-after-uninstall`，供日後重新安裝使用。解除安裝會清理安裝目錄根層中可確認屬於聽字的項目；其他或無法確認歸屬的根層項目會保留，但根層中與聽字程式檔同名的檔案也會清除。經確認的聽字版本資料夾（例如 `v0.12.0`）會整個刪除，包括自行放在裡面的檔案；若要保留，請先備份並移到 `%ProgramFiles%\Tingzi` 之外，保留個人資料的選擇不會保留這些檔案。若輸入法檔案仍被其他程式使用，安裝程式會先嘗試改名再安排於重新啟動後刪除；若檔案無法改名，就會保留而不安排刪除。必要時請重新啟動 Windows 完成已排程檔案的清除。
 
 第三方元件的授權與聲明見 `THIRD-PARTY-NOTICES.txt`。發行包內的 `release-manifest.json` 列出每個發行檔案的雜湊。

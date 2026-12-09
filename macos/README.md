@@ -47,7 +47,7 @@ bash macos/build.sh
 ```bash
 export TINGZI_EXPECTED_SHA="<要驗收的 40 碼 Git commit>"
 bash macos/build.sh
-bash macos/check_dmg.sh .build/macos/Tingzi-0.11.0-macos.dmg
+bash macos/check_dmg.sh .build/macos/Tingzi-0.12.0-macos.dmg
 ```
 
 建置會把實際 checkout 的 SHA 和工作目錄狀態寫入簽章保護的 Info.plist；指定預期值時，來源不符或有未提交的變更就停止。工作目錄狀態不計入 Git 忽略的檔案。輸出請放在預設的 `.build` 或儲存庫以外。檢查腳本只讀掛載 DMG，再複製到暫存資料夾；它核對 DMG 的雜湊、雙架構、App 版號、簽章與來源，不會安裝到「應用程式」，也不會開麥克風或變更權限。較早的 DMG 沒有來源欄位，不能當作這一版的來源驗收。

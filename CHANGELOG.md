@@ -8,6 +8,8 @@
 
 ## [尚未發行]
 
+## [0.12.0] - 2026-12-09
+
 ### 新增
 
 - Windows 聽字注音新增「切換時提示」：按 Shift、Shift＋空白鍵或用滑鼠切換中英、全形半形成功後，游標上方出現「中 · 半」「英 · 全」這類小提示，約 0.8 秒後收起，不搶焦點也不擋滑鼠。設定頁「注音」的「狀態提示」和工作列指示的右鍵選單可以選「隱藏」「切換時提示」或「顯示狀態列」；新安裝預設為切換時提示，原本關掉狀態列、或拖曳過狀態列位置的人維持原來的選擇。
@@ -246,7 +248,8 @@
 - 語音：以自訂詞校正同音字、取代規則，以及依程式套用不同設定。
 - 語音：保留最近 50 則辨識紀錄，Alt＋Shift＋Z 可以再次貼上上一則。
 
-[尚未發行]: https://github.com/skydreamer0/tingzi/compare/v0.11.0...HEAD
+[尚未發行]: https://github.com/skydreamer0/tingzi/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/skydreamer0/tingzi/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/skydreamer0/tingzi/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/skydreamer0/tingzi/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/skydreamer0/tingzi/compare/v0.8.0...v0.9.0

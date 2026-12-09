@@ -8,7 +8,7 @@ import os
 import struct
 import zipfile
 
-VERSION = '0.11.0'
+VERSION = '0.12.0'
 ROOT_FILES = ['TingziTextService32.dll', 'TingziTextService64.dll', 'TingziSetup32.exe', 'TingziSetup64.exe', 'TingziKeyboard.exe', 'TingziLearning.exe', 'TingziVersion.exe', 'TingziLauncher.exe', 'InstallTingzi.cmd', 'RemoveTingzi.cmd', 'VoiceShortcuts.ps1', 'README.md', 'tingzi.svg', 'Tingzi.cin', 'phrases.txt', 'pairs.txt', 'pairs-NOTICE.txt', 'McBopomofo-LICENSE.txt']
 # The Visual C++ runtime, unmodified from Visual Studio's redistributable folder, for whisper.cpp's Windows program.
 VC_RUNTIME = ['msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll']

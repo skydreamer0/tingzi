@@ -8,8 +8,8 @@
 namespace fs=std::filesystem;
 namespace {
 // Version folders this upgrade can replace. Keep in step with the installer's lists.
-constexpr const wchar_t* earlier[]={L"v0.6.0",L"v0.6.1",L"v0.6.2",L"v0.6.3",L"v0.6.4",L"v0.6.5",L"v0.6.6",L"v0.7.0",L"v0.7.1",L"v0.7.2",L"v0.7.3",L"v0.7.4",L"v0.7.5",L"v0.7.6",L"v0.7.7",L"v0.8.0",L"v0.9.0",L"v0.10.0"};
-constexpr const wchar_t* version=L"v0.11.0";
+constexpr const wchar_t* earlier[]={L"v0.6.0",L"v0.6.1",L"v0.6.2",L"v0.6.3",L"v0.6.4",L"v0.6.5",L"v0.6.6",L"v0.7.0",L"v0.7.1",L"v0.7.2",L"v0.7.3",L"v0.7.4",L"v0.7.5",L"v0.7.6",L"v0.7.7",L"v0.8.0",L"v0.9.0",L"v0.10.0",L"v0.11.0"};
+constexpr const wchar_t* version=L"v0.12.0";
 std::wstring serviceKey(){
     wchar_t cls[40];StringFromGUID2(serviceId,cls,40);
     return std::wstring(L"SOFTWARE\\Classes\\CLSID\\")+cls+L"\\InprocServer32";
