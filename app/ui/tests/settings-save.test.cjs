@@ -1,0 +1,81 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+
+// Runs the settings page's collect() and store() against a stand-in page and a stand-in registry,
+// where the taskbar indicator can change the status hint while the page stays open.
+function page(registry) {
+  const source = fs.readFileSync(path.join(__dirname, '../settings.js'), 'utf8');
+  const slice = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const nodes = new Map();
+  const byId = id => {
+    if (!nodes.has(id)) nodes.set(id, { id, value: '', checked: false, disabled: false, type: 'select-one', textContent: '', indeterminate: false });
+    return nodes.get(id);
+  };
+  const shown = { 'key-layout': '0', segment: '0', 'candidate-size': '24', 'line-size': '44', 'text-size': '20',
+    appearance: '0', accent: '0', delivery: '0', 'float-visibility': 'brief', 'float-mode': '0', hold: '0',
+    script: '0', engine: 'codex', 'status-hint': String(registry.StatusBar) };
+  for (const [id, value] of Object.entries(shown)) byId(id).value = value;
+  byId('startup').type = 'checkbox';
+  const saves = [];
+  const save = ({ zhuyin }) => {
+    saves.push(structuredClone(zhuyin));
+    if (zhuyin.status_hint != null) registry.StatusBar = zhuyin.status_hint;
+    return { file_verified: true, unconfirmed: [], startup: false,
+      zhuyin: [zhuyin.layout, Number(zhuyin.staged), zhuyin.candidate_size, zhuyin.line_size, registry.StatusBar] };
+  };
+  const context = vm.createContext({
+    byId, saves, structuredClone, panel: { prefs: { Engine: 'codex' }, platform: 'windows' }, engineWaiting: '',
+    invoke: async (name, args) => name === 'save_settings' ? save(args) : null,
+    readHotkey: () => ({ Modifiers: 0, Key: 0 }), missingMicrophone: null, savedEngine: () => 'codex',
+    onMac: () => false, showEngine() {}, say() {}, engineNotes: { codex: () => '' }, engineNames: {},
+  });
+  vm.runInContext(`
+    const engineIds = ['engine', 'api-url', 'api-model', 'api-key'];
+    const valueOf = control => control.type === 'checkbox' ? control.checked : control.value;
+    const accepted = new Map();
+    let storing = Promise.resolve();
+    ${slice('function collect(', '\n// Recognition engine')}
+    ${slice('function store(control)', "\nbyId('api-key')")}
+    for (const id of ['key-layout', 'line-size', 'status-hint']) accepted.set(id, byId(id).value);
+  `, context);
+  return {
+    change(id, value) { byId(id).value = value; return vm.runInContext(`store(byId(${JSON.stringify(id)}))`, context); },
+    shown: id => byId(id).value,
+    saves,
+  };
+}
+
+test('another choice does not write back the hint the page read when it opened', async () => {
+  const registry = { StatusBar: 2 };
+  const p = page(registry);
+  registry.StatusBar = 0; // 隱藏, chosen from the taskbar indicator while the page is open
+  await p.change('line-size', '52');
+  assert.equal(registry.StatusBar, 0);
+  assert.equal(p.saves.at(-1).status_hint, null);
+  assert.equal(p.shown('status-hint'), '0'); // the page follows what is stored
+  await p.change('key-layout', '1');
+  assert.equal(registry.StatusBar, 0);
+});
+
+test('the hint itself is still stored from the page', async () => {
+  const registry = { StatusBar: 2 };
+  const p = page(registry);
+  await p.change('status-hint', '1');
+  assert.equal(registry.StatusBar, 1);
+  assert.equal(p.saves.at(-1).status_hint, 1);
+  registry.StatusBar = 2;
+  await p.change('status-hint', '0');
+  assert.equal(registry.StatusBar, 0);
+});
+
+test('a stored value the page has no option for shows as the status bar, as the text service reads it', async () => {
+  const registry = { StatusBar: 2 };
+  const p = page(registry);
+  registry.StatusBar = 7;
+  await p.change('line-size', '36');
+  assert.equal(registry.StatusBar, 7);
+  assert.equal(p.shown('status-hint'), '1');
+});

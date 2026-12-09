@@ -78,7 +78,7 @@ public:
     STDMETHODIMP DoEditSession(TfEditCookie ec) override;
 };
 #endif
-class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCompositionSink, public ITfThreadMgrEventSink, public ITfTextLayoutSink, public ITfCompartmentEventSink, public ModeOwner
+class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCompositionSink, public ITfThreadMgrEventSink, public ITfThreadFocusSink, public ITfTextLayoutSink, public ITfCompartmentEventSink, public ModeOwner
 #ifndef TINGZI_STANDALONE
     , public ITfInputProcessorProfileActivationSink
 #endif
@@ -87,6 +87,7 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
     ComPtr<ITfThreadMgr> thread;
     TfClientId client=TF_CLIENTID_NULL;
     DWORD focusCookie=TF_INVALID_COOKIE;
+    DWORD threadFocusCookie=TF_INVALID_COOKIE;
     ComPtr<ITfComposition> composition;
     ComPtr<ITfContext> composingIn;
     CandidateWindow menu;
@@ -183,7 +184,7 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
     }
     // Full-width cannot change in the middle of a composition or a list, the same as with Shift+Space.
     bool canChangeWidth() const {return !losingFocus && input && !input->active() && !input->selecting();}
-    void switchWidth(){fullWidth=!fullWidth;saveFullWidth();indicateMode();briefHint();}
+    void switchWidth(){fullWidth=!fullWidth;saveFullWidth();indicateMode();refreshStatusBar();briefHint();}
     // GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION. Windows' own Shift+Space ("shape toggle") for Traditional
     // Chinese changes its full-shape flag before the key reaches this input method, so the flag is followed too.
     static constexpr GUID conversionId={0xccf05dd8,0x4a87,0x11d7,{0xa6,0xe2,0x00,0x06,0x5b,0x84,0x43,0x5c}};
@@ -594,7 +595,7 @@ public:
     // The taskbar indicator's choices; a Chinese list being picked from keeps its mode, like Shift.
     void chooseChinese(bool on) override {
         if(englishLocked || !input || input->selecting() || chinese==on)return;
-        chinese=on;shiftPending=false;indicateMode();briefHint();
+        chinese=on;shiftPending=false;indicateMode();refreshStatusBar();briefHint();
     }
     void chooseFullWidth(bool on) override {
         if(englishLocked || !canChangeWidth() || fullWidth==on)return;
@@ -626,6 +627,7 @@ public:
         else if(iid==IID_ITfKeyEventSink)*out=static_cast<ITfKeyEventSink*>(this);
         else if(iid==IID_ITfCompositionSink)*out=static_cast<ITfCompositionSink*>(this);
         else if(iid==IID_ITfThreadMgrEventSink)*out=static_cast<ITfThreadMgrEventSink*>(this);
+        else if(iid==IID_ITfThreadFocusSink)*out=static_cast<ITfThreadFocusSink*>(this);
         else if(iid==IID_ITfTextLayoutSink)*out=static_cast<ITfTextLayoutSink*>(this);
         else if(iid==__uuidof(ITfCompartmentEventSink))*out=static_cast<ITfCompartmentEventSink*>(this);
 #ifndef TINGZI_STANDALONE
@@ -656,6 +658,8 @@ public:
             hr=mgr->QueryInterface(IID_PPV_ARGS(&source));
             if(SUCCEEDED(hr))hr=source->AdviseSink(IID_ITfThreadMgrEventSink,static_cast<ITfThreadMgrEventSink*>(this),&focusCookie);
             if(FAILED(hr)){keys->UnadviseKeyEventSink(id);note(L"無法接收焦點變化 "+hex(hr));return hr;}
+            // A program coming back to the front keeps its focused field, so only this tells the status bar to return.
+            if(FAILED(source->AdviseSink(IID_ITfThreadFocusSink,static_cast<ITfThreadFocusSink*>(this),&threadFocusCookie)))threadFocusCookie=TF_INVALID_COOKIE;
             thread=mgr;client=id;input=std::make_unique<Input>(data);
             loadFullWidth();addModeButton();watchConversion();
 #ifndef TINGZI_STANDALONE
@@ -693,8 +697,10 @@ public:
 #endif
         endLater();detachLayout();removeModeButton();unwatchConversion();statusBar.hide();dropHint(); ComPtr<ITfKeystrokeMgr> keys;
         ComPtr<ITfSource> source;
-        if(thread && focusCookie!=TF_INVALID_COOKIE && SUCCEEDED(thread.As(&source)))source->UnadviseSink(focusCookie);
-        focusCookie=TF_INVALID_COOKIE;
+        if(thread)thread.As(&source);
+        if(source && focusCookie!=TF_INVALID_COOKIE)source->UnadviseSink(focusCookie);
+        if(source && threadFocusCookie!=TF_INVALID_COOKIE)source->UnadviseSink(threadFocusCookie);
+        focusCookie=threadFocusCookie=TF_INVALID_COOKIE;
         if(thread && SUCCEEDED(thread.As(&keys)))keys->UnadviseKeyEventSink(client);
         thread.Reset();return S_OK;
     }
@@ -738,6 +744,9 @@ public:
         if(next.Get()!=composingIn.Get())endLater();
         return S_OK;
     }
+    // Switching back to an open program: the status bar chosen in the meantime appears without reopening it.
+    STDMETHODIMP OnSetThreadFocus() override {refreshStatusBar();return S_OK;}
+    STDMETHODIMP OnKillThreadFocus() override {statusBar.hide();dropHint();return S_OK;}
     STDMETHODIMP OnInitDocumentMgr(ITfDocumentMgr*) override {return S_OK;}
     STDMETHODIMP OnUninitDocumentMgr(ITfDocumentMgr*) override {return S_OK;}
     STDMETHODIMP OnPushContext(ITfContext* c) override {
@@ -793,7 +802,7 @@ public:
         refreshEnglishLock();
         if(englishLocked){*e=FALSE;return S_OK;}
         *e=shift(k)&&shiftPending&&canSwitch();
-        if(*e){chinese=!chinese;indicateMode();briefHint();}
+        if(*e){chinese=!chinese;indicateMode();refreshStatusBar();briefHint();}
         shiftPending=false;return S_OK;
     }
     STDMETHODIMP OnPreservedKey(ITfContext*,REFGUID,BOOL* e) override {*e=FALSE;return S_OK;}
