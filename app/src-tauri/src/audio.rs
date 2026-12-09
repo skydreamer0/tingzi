@@ -170,9 +170,9 @@ impl Recorder {
         on_failure: impl FnOnce() + Send + 'static,
     ) -> Result<Self, String> {
         // Cancelling drops the Recorder without joining its worker, so the old stream can still be closing when
-        // the next dictation starts. The next one opens its microphone only once the old stream has closed.
+        // the next dictation starts. The next one waits up to a second for it to close, then opens regardless.
         static DEVICE: meter_lease::Device = meter_lease::Device::new();
-        Self::start_capture(move || leased(&DEVICE, || open_or_default(microphone.as_deref(), level)), noise_suppression, segments, on_failure)
+        Self::start_capture(move || leased(&DEVICE, Duration::from_secs(1), || open_or_default(microphone.as_deref(), level)), noise_suppression, segments, on_failure)
     }
 
     /// What the user is told when the chosen microphone gave way to the default.
@@ -253,15 +253,19 @@ impl Recorder {
     }
 }
 
-const STILL_RELEASING: &str = "上一輪錄音仍在釋放麥克風，請稍後再試。";
-
 /// Opens a dictation's stream once the previous dictation's stream has closed, and holds the device until
 /// this one's stream closes too. Tuple fields are dropped in order: the stream closes before the lease.
+/// A stream that takes longer than `wait` to close, as a USB microphone that has just woken can, never stops the
+/// next dictation: it opens anyway, as it did before there was a lease, and the wait is noted for a report.
 fn leased<Stream>(
     device: &'static meter_lease::Device,
+    wait: Duration,
     open: impl FnOnce() -> Result<(Opened<Stream>, Option<String>), String>,
-) -> Result<(Opened<(Stream, meter_lease::Lease<'static>)>, Option<String>), String> {
-    let lease = device.acquire(Duration::from_secs(1)).ok_or(STILL_RELEASING)?;
+) -> Result<(Opened<(Stream, Option<meter_lease::Lease<'static>>)>, Option<String>), String> {
+    let lease = device.acquire(wait);
+    if lease.is_none() {
+        crate::report::note(format!("上一輪錄音的麥克風 {} ms 內沒有關閉，仍開始這一輪", wait.as_millis()));
+    }
     let (Opened { stream, samples, info, failed }, substitute) = open()?;
     Ok((Opened { stream: (stream, lease), samples, info, failed }, substitute))
 }
@@ -1056,14 +1060,14 @@ mod tests {
         let (events, order) = mpsc::channel();
         let first_closed = events.clone();
         let first = Recorder::start_capture(
-            move || leased(&DEVICE, || Ok((test_input(SlowClose(first_closed), Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None))),
+            move || leased(&DEVICE, Duration::from_secs(1), || Ok((test_input(SlowClose(first_closed), Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None))),
             false, None, || {},
         ).unwrap();
         // Cancelling drops the recorder without joining its worker, as release_round does.
         drop(first);
         let opened = events.clone();
         let second = Recorder::start_capture(
-            move || leased(&DEVICE, || {
+            move || leased(&DEVICE, Duration::from_secs(1), || {
                 let _ = opened.send("opened");
                 Ok((test_input((), Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None))
             }),
@@ -1074,6 +1078,25 @@ mod tests {
         assert!(second.finish().unwrap().wav.is_ok());
         // Once the second has closed too, a third opens at once.
         assert!(DEVICE.acquire(Duration::ZERO).is_some());
+    }
+
+    #[test]
+    fn a_stream_slower_to_close_than_the_wait_does_not_stop_the_next_dictation() {
+        static DEVICE: meter_lease::Device = meter_lease::Device::new();
+        struct VerySlowClose;
+        impl Drop for VerySlowClose {
+            fn drop(&mut self) { std::thread::sleep(Duration::from_millis(600)); }
+        }
+        let first = Recorder::start_capture(
+            move || leased(&DEVICE, Duration::from_millis(100), || Ok((test_input(VerySlowClose, Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None))),
+            false, None, || {},
+        ).unwrap();
+        drop(first);
+        let second = Recorder::start_capture(
+            move || leased(&DEVICE, Duration::from_millis(100), || Ok((test_input((), Arc::new(Mutex::new(vec![0.25; 4000])), 16_000), None))),
+            false, None, || {},
+        );
+        assert!(second.unwrap().finish().unwrap().wav.is_ok());
     }
 
     #[test]
