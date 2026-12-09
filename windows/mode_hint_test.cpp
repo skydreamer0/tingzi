@@ -161,7 +161,8 @@ static void focusAndClicks(){
     hint.hide();stop=true;t.join();pump(30);
 }
 
-// B3: placement near the edges of the work area, and sizes at each DPI.
+// B3: placement near the edges of the work area, and sizes at each DPI. An empty caret never gets here:
+// Service::placeHint gives up before showing when the caret has no height.
 static void placement(){
     const RECT w=workArea();
     struct Case{const char* name;RECT caret;bool belowTaken;bool expectShown;bool expectAbove;};
@@ -176,7 +177,6 @@ static void placement(){
         {"top-left corner",caretAt(w.left,w.top+2),false,true,false},
         {"bottom-right corner",caretAt(w.right-2,w.bottom-22),false,true,true},
         {"off every screen",RECT{-40000,-40000,-39998,-39980},false,false,false},
-        {"empty caret",RECT{cx,(w.top+w.bottom)/2,cx,(w.top+w.bottom)/2},false,false,false},
     };
     for(const auto& c:cases){
         ModeHint hint;hint.show(self(),chineseHalf,c.caret,96,c.belowTaken);
