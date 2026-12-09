@@ -18,6 +18,7 @@
 | `.github/workflows/macos.yml` | 在 GitHub 的 Mac 上執行 `cargo test` 與 `macos/build.sh`，檢查磁碟映像檔，並把 `.dmg` 與 `.sha256` 存成工作流程的產物。發行時由 `release.yml` 的 macOS 工作附到草稿 release。 |
 | `app/ui/` | 浮窗（`index.html`）與設定頁（`settings.html`）的網頁介面，只顯示狀態與收集選擇。 |
 | `windows/engine_test.cpp`、`learning_test.cpp`、`test_engine.cmd` | 自有引擎與學習的測試。`test_engine.cmd` 編譯並執行它們和選字基準測試，Windows 工作流程每次都會跑。 |
+| `windows/tsf_contract_test.cpp`、`tsf_keys.tsv`、`test_tsf_contract.cmd` | 把正式的按鍵處理原始碼編成 x86 與 x64 兩個測試程式，在同一程序的測試環境裡照 `tsf_keys.tsv` 的按鍵順序檢查大千、倚天、選字、全形標點、取消與自訂詞，另驗 Ctrl 放行、宿主拒絕同步編輯時不留下組字、Enter 不重複送出。不安裝或切換輸入法，不能取代實機驗收。Windows 工作流程每次都會跑。 |
 | `windows/bench/` | 選字基準測試：測試句、各類別的基準數字與量測程式，說明見[選字基準測試](../../windows/bench/README.md)。 |
 | `windows/segment_compare.cpp` | 開發用比對工具：同一串按鍵分別以「整句最高分」與「分批定案」兩種斷詞模式轉換並列出差異。分批定案預設關閉，可在 `HKCU\Software\Tingzi\Engine` 設 DWORD `StagedSegmentation=1` 啟用。 |
 | `windows/build.cmd`、`package_release.py` | 完整 Windows 建置與明列檔案的 ZIP 打包入口。 |

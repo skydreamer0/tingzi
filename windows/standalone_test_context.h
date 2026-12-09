@@ -6,6 +6,7 @@ public:
     std::wstring text;
     int ended=0;
     bool rejectAsync=false;
+    bool rejectSync=false;
     std::vector<ComPtr<ITfEditSession>> queued;
     STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
         if(!out)return E_POINTER;
@@ -23,7 +24,7 @@ public:
     STDMETHODIMP_(ULONG) AddRef() override{return 2;}
     STDMETHODIMP_(ULONG) Release() override{return 1;}
     void flush(){auto pending=std::move(queued);queued.clear();for(auto& session:pending)session->DoEditSession(1);}
-    STDMETHODIMP RequestEditSession(TfClientId tid, ITfEditSession *pes, DWORD dwFlags, HRESULT *phrSession) override {if(dwFlags&TF_ES_SYNC){*phrSession=pes->DoEditSession(1);}else{if(rejectAsync){*phrSession=E_FAIL;return E_FAIL;}queued.emplace_back(pes);*phrSession=TF_S_ASYNC;}return S_OK;}
+    STDMETHODIMP RequestEditSession(TfClientId tid, ITfEditSession *pes, DWORD dwFlags, HRESULT *phrSession) override {if(dwFlags&TF_ES_SYNC){if(rejectSync){*phrSession=E_FAIL;return E_FAIL;}*phrSession=pes->DoEditSession(1);}else{if(rejectAsync){*phrSession=E_FAIL;return E_FAIL;}queued.emplace_back(pes);*phrSession=TF_S_ASYNC;}return S_OK;}
     STDMETHODIMP InWriteSession(TfClientId tid, BOOL *pfWriteSession) override {return E_NOTIMPL;}
     STDMETHODIMP GetSelection(TfEditCookie ec, ULONG ulIndex, ULONG ulCount, TF_SELECTION *pSelection, ULONG *pcFetched) override {return E_NOTIMPL;}
     STDMETHODIMP SetSelection(TfEditCookie ec, ULONG ulCount, const TF_SELECTION *pSelection) override {return S_OK;}
