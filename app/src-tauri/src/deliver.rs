@@ -210,14 +210,19 @@ pub struct Selection {
 }
 
 /// Copies what is selected in the program in front, then puts the clipboard's text back. None when nothing is
-/// selected, or the program did not copy. Blocks for up to about two seconds; call it off the main thread.
-pub fn take_selection() -> Option<Selection> {
+/// selected, the program did not copy, or `cancelled` says the press no longer counts. Blocks for up to about
+/// two seconds; call it off the main thread. The clipboard is put back only while it still holds what this copy
+/// wrote, so a later copy, such as a newer dictation's, is never replaced by the older text.
+pub fn take_selection(cancelled: &dyn Fn() -> bool) -> Option<Selection> {
     // A shortcut still held down would turn Ctrl+C into something else.
     for _ in 0..40 {
         if !crate::sys::modifier_held() {
             break;
         }
         std::thread::sleep(Duration::from_millis(25));
+    }
+    if cancelled() {
+        return None;
     }
     let clipboard = clipboard_text();
     let before = crate::sys::clipboard_serial();
@@ -233,9 +238,15 @@ pub fn take_selection() -> Option<Selection> {
     }
     // Some programs write the clipboard in more than one step.
     std::thread::sleep(Duration::from_millis(40));
+    let written = crate::sys::clipboard_serial();
     let text = clipboard_text();
     if let Some(earlier) = &clipboard {
-        copy(earlier);
+        if crate::sys::clipboard_serial() == written {
+            copy(earlier);
+        }
+    }
+    if cancelled() {
+        return None;
     }
     text.filter(|text| !text.trim().is_empty()).map(|text| Selection { text, clipboard })
 }

@@ -272,19 +272,22 @@ function fadeOut() {
 }
 
 // Back to the keycap or out of sight, whichever the user chose. The window fades first, as the slim pill
-// does; a dictation that has started meanwhile keeps it.
+// does; a dictation that has started meanwhile keeps it. Rust also checks that the round it is asked to put
+// away is still the current one, so a request that arrives late cannot clear a newer round.
 async function goHome(delay = 0) {
   const mine = ++round;
+  const recordingId = voice.recording_id;
   if (delay) await wait(delay);
-  if (mine !== round) return;
+  if (mine !== round || voice.recording_id !== recordingId) return;
   const fading = !still.matches && !dictating(voice.state);
   const from = capsule.dataset.layout;
   if (fading) {
     fadeOut();
     await wait(CARD_MS);
-    if (mine !== round) { capsule.classList.remove('fade-out'); return; }
+    if (mine !== round || voice.recording_id !== recordingId) { capsule.classList.remove('fade-out'); return; }
   }
-  await invoke('hide_capsule');
+  const done = await invoke('hide_capsule', { recordingId });
+  if (done === false) { capsule.classList.remove('fade-out'); return; }
   // Rust answers with a new shape or by hiding the window; if it did neither, the window stays in sight.
   if (fading) setTimeout(() => {
     if (capsule.dataset.layout === from && !capsule.classList.contains('gone')) capsule.classList.remove('fade-out');
@@ -390,20 +393,30 @@ listen('compact-out', compactOut);
 // pointer is on it; the tray brings it back. ALERT_MS gives time to click the mark to retry locally.
 const ALERT_MS = 4000;
 let alertTimer = 0;
+// The round and state the alert on screen belongs to, and a count of alerts shown. A timer only puts away
+// the alert it was started for: a new alert, a new round or a new state makes it stand down, before and
+// after the fade, and Rust checks the round and state again before it clears anything.
+let alertFor = null, alertShown = 0;
 function alertLater() {
   clearTimeout(alertTimer);
-  if (!capsule.hasAttribute('data-alert')) return;
-  const state = voice.state;
+  if (!capsule.hasAttribute('data-alert') || !alertFor) return;
+  const mine = alertShown, { recording_id: recordingId, state } = alertFor;
+  const current = () => mine === alertShown && capsule.hasAttribute('data-alert')
+    && voice.recording_id === recordingId && voice.state === state;
   alertTimer = setTimeout(async () => {
-    if (!capsule.hasAttribute('data-alert') || voice.state !== state) return;
+    if (!current()) return;
     if (pointerInside) return alertLater();
     compactOut();
     await wait(still.matches ? 0 : CARD_MS);
-    if (capsule.hasAttribute('data-alert') && voice.state === state) invoke('hide_capsule');
+    if (!current()) { capsule.classList.remove('fade-out'); return; }
+    if (await invoke('hide_capsule', { recordingId, state }) === false) capsule.classList.remove('fade-out');
   }, ALERT_MS);
 }
 listen('alert', event => {
-  capsule.toggleAttribute('data-alert', Boolean(event.payload));
+  const on = Boolean(event.payload);
+  capsule.toggleAttribute('data-alert', on);
+  alertShown++;
+  alertFor = on ? { recording_id: voice.recording_id, state: voice.state } : null;
   alertLater();
 });
 document.documentElement.addEventListener('pointerleave', () => alertLater());

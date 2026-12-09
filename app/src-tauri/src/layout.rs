@@ -338,6 +338,17 @@ fn fade_away(app: &AppHandle) {
     });
 }
 
+/// Whether the floating window is on screen now.
+pub fn in_sight(app: &AppHandle) -> bool {
+    app.get_webview_window("capsule").is_some_and(|window| window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false))
+}
+
+/// Whether the window is on screen showing a problem in the slim outline, which the page puts away itself.
+pub fn alert_in_sight(app: &AppHandle) -> bool {
+    let alert = app.state::<Mutex<Place>>().lock().map(|place| place.alert && place.layout == Layout::Compact).unwrap_or(false);
+    alert && in_sight(app)
+}
+
 /// Hides the floating window without closing the recorder, settings or tray.
 pub fn hide(app: &AppHandle) {
     ROUND.fetch_add(1, Ordering::SeqCst);
