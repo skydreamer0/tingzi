@@ -41,7 +41,31 @@ jobs:
           if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
       - name: Build the installer
         run: python windows/build_installer.py .build/release/Tingzi-windows-x64.zip .build/installer
-      - name: Check the installer on this machine
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tingzi-release
+          path: .build/installer/*
+          if-no-files-found: error
+
+  # The tests and the build leave Tingzi data on the build machine, and test_installer.ps1 refuses to run
+  # where any exists. Install, upgrade and remove on a fresh runner instead, as the Windows workflow does.
+  windows-check:
+    needs: windows
+    runs-on: windows-latest
+    env:
+      PYTHONIOENCODING: utf-8
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tingzi-release
+          path: .build/installer
+      - name: Check the installer on a fresh machine
         run: windows/test_installer.ps1 -Installer (Get-ChildItem .build/installer/Tingzi-Setup-*-x64.exe).FullName
       - name: Attach the installer to a draft release
         run: |
@@ -60,15 +84,9 @@ jobs:
             gh release create $env:TAG @files --draft --verify-tag --title "聽字 $version" --notes-file .build/release-notes.md
           }
           if ($LASTEXITCODE -ne 0) { throw 'Could not attach the installer to the release.' }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: Tingzi-release
-          path: .build/installer/*
-          if-no-files-found: error
 
   macos:
-    needs: windows
+    needs: windows-check
     runs-on: macos-latest
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
