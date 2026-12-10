@@ -67,6 +67,9 @@ jobs:
       - name: Test the Zhuyin engine and word choice
         shell: cmd
         run: windows\test_engine.cmd
+      - name: Check the x86 and x64 key handling against fixed Zhuyin sequences
+        shell: cmd
+        run: windows\test_tsf_contract.cmd .build\tsf-contract
       - name: Show the word-choice results on the run's summary
         if: always()
         run: if (Test-Path .build/engine-test/benchmark.md) { Get-Content .build/engine-test/benchmark.md -Encoding utf8 | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8 }
