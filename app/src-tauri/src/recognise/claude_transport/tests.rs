@@ -190,6 +190,42 @@ fn the_peer_sees_the_vocabulary_as_one_header() {
 }
 
 #[test]
+fn chinese_only_terms_never_reach_a_header_or_the_address() {
+    let terms: Vec<String> = vec!["台大醫院".into(), "  阿斯匹靈 ".into(), "糖化血色素".into()];
+    assert_eq!(config_keyterms(&terms), None);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("ws://{}/api/ws/speech_to_text/voice_stream", listener.local_addr().unwrap());
+    let url = voice_stream_url(&base, "zh-TW").unwrap();
+    let words = terms.clone();
+    let thread = std::thread::spawn(move || {
+        let (tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut socket = tungstenite::accept_hdr(tcp, |req: &Request, res: ServerResponse| {
+            assert!(req.headers().get("x-config-keyterms").is_none(), "no vocabulary header at all");
+            let uri = url::form_urlencoded::parse(req.uri().to_string().as_bytes())
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("&");
+            let mut seen = vec![uri, req.uri().to_string()];
+            for value in req.headers().values() {
+                seen.push(String::from_utf8_lossy(value.as_bytes()).into_owned());
+            }
+            for word in &words {
+                let word = word.trim();
+                assert!(seen.iter().all(|part| !part.contains(word)), "{word} was sent in {seen:?}");
+            }
+            assert!(seen.iter().all(|part| part.is_ascii()), "only ASCII leaves the computer: {seen:?}");
+            Ok(res)
+        })
+        .unwrap();
+        let first = socket.read().unwrap();
+        assert_eq!(first.to_text().unwrap(), r#"{"type":"KeepAlive"}"#);
+    });
+    drop(connect_terms(&url, id(8), &terms).unwrap());
+    thread.join().unwrap();
+}
+
+#[test]
 fn full_connection_window_flushes_byte_exact_audio_in_legal_frames() {
     let seconds = crate::recognise::claude::CONNECT_SECONDS;
     let expected: Vec<_> = (0..usize::from(seconds) * 32_000)

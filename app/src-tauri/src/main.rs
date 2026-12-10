@@ -188,6 +188,12 @@ impl Session {
     }
 }
 
+/// Ctrl+Alt+V is taken only while text waits for the user in the preview, so that other programs
+/// (and AltGr+V on some keyboards) keep it the rest of the time, also after the text was inserted.
+fn wants_draft_keys(state: Phase, text: &str) -> bool {
+    state == Phase::Done && !text.is_empty()
+}
+
 fn draft_keys() -> Shortcut {
     Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyV)
 }
@@ -309,8 +315,7 @@ fn announce(app: &AppHandle, state: Phase, message: impl Into<String>, text: imp
     }
     *session.message.lock().unwrap() = message.clone();
     *session.preview.lock().unwrap() = text.clone();
-    // Ctrl+Alt+V is taken only while there is text to paste, so other programs keep it otherwise.
-    let wanted = matches!(state, Phase::Done | Phase::Sent) && !text.is_empty();
+    let wanted = wants_draft_keys(state, &text);
     if wanted != session.draft_shortcut.load(Ordering::SeqCst) {
         let shortcuts = app.global_shortcut();
         let changed = if wanted { shortcuts.register(draft_keys()).is_ok() } else { shortcuts.unregister(draft_keys()).is_ok() };
@@ -2179,6 +2184,15 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_draft_shortcut_is_held_only_while_text_waits() {
+        use super::{wants_draft_keys, Phase};
+        assert!(wants_draft_keys(Phase::Done, "草稿"));
+        assert!(!wants_draft_keys(Phase::Done, ""));
+        for phase in [Phase::Idle, Phase::Recording, Phase::Working, Phase::Sent, Phase::Retry, Phase::Error] {
+            assert!(!wants_draft_keys(phase, "草稿"), "{phase:?}");
+        }
+    }
     #[test]
     fn a_busy_meter_keeps_one_wakeup_and_preserves_the_loudest_buffer() {
         let pending = super::PendingPeak::default();

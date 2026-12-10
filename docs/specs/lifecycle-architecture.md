@@ -66,7 +66,7 @@ macOS 沒有注音輸入法，`sys::tingzi_profile_at_focus()` 永遠回報否�
 | 錄音 Recording | `recording`，`capturing = true` | `audio::Recorder` 開啟成功之後，不在之前 | `Session.recorder`（麥克風、期限計時器、本輪選擇）、`streaming`、`live` | 再按一次、放開按住說話鍵、到達最長秒數、麥克風斷線 |
 | 處理 Processing | `working`，`working = true` | `toggle` 取出 `Recording`、停止收音、丟棄期限 | 辨識工作（本機子程序或 HTTP 請求） | 取得結果、出錯、取消 |
 | 定稿 Finalized | 不是獨立狀態；在辨識執行緒內完成清理、選用的潤稿與校正 | 引擎回報同一輪的最終文字 | 本輪文字 | 交給送字 |
-| 送字 Committed | 已送出：`Phase::Sent`，收成 Compact 後隱藏，最後一段文字留給貼上快捷鍵；沒有文字的結束也是 `Sent`。文字待處理：`Phase::Done`，展開編輯區留下預覽 | 原欄位核對通過且本輪尚未送出 | `deliver` 的目標欄位、草稿快捷鍵 Ctrl+Alt+V（只在有文字時註冊） | 插入完成即為 `Sent`；`Done` 在使用者複製後收起、按收起或改設定收起時（`put_away`）變成 `Sent` |
+| 送字 Committed | 已送出：`Phase::Sent`，收成 Compact 後隱藏，最後一段文字留給貼上快捷鍵；沒有文字的結束也是 `Sent`。文字待處理：`Phase::Done`，展開編輯區留下預覽 | 原欄位核對通過且本輪尚未送出 | `deliver` 的目標欄位、草稿快捷鍵 Ctrl+Alt+V（只在 `Done` 有文字待處理時註冊，已送字的 `Sent` 不佔用） | 插入完成即為 `Sent`；`Done` 在使用者複製後收起、按收起或改設定收起時（`put_away`）變成 `Sent` |
 | 出錯 Error | `error`、`retry`（保留錄音可改用本機重試） | 任何一步失敗 | `Session.kept` 和原投遞目標（只有可重試時） | 重試、取消、提示收起或其他操作取代這一輪 |
 
 ### 轉換規則

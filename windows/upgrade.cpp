@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <string>
+#include <vector>
 namespace fs=std::filesystem;
 namespace {
 // Version folders this upgrade can replace. Keep in step with the installer's lists.
@@ -53,6 +54,67 @@ bool programRoot(fs::path& root){
         RRF_RT_REG_SZ|RRF_SUBKEY_WOW6464KEY,nullptr,pf,&bytes))return false;
     root=fs::path(pf)/L"Tingzi";
     return true;
+}
+// Removes a folder tree without following links: a junction or link inside is left in place and
+// keeps its parent folder too.
+bool removeTree(const fs::path& path){
+    const DWORD attr=GetFileAttributesW(path.c_str());
+    if(attr==INVALID_FILE_ATTRIBUTES)return GetLastError()==ERROR_FILE_NOT_FOUND||GetLastError()==ERROR_PATH_NOT_FOUND;
+    if(attr&FILE_ATTRIBUTE_REPARSE_POINT)return false;
+    if(!(attr&FILE_ATTRIBUTE_DIRECTORY)){
+        if(attr&FILE_ATTRIBUTE_READONLY)SetFileAttributesW(path.c_str(),attr&~FILE_ATTRIBUTE_READONLY);
+        return DeleteFileW(path.c_str())!=0;
+    }
+    bool ok=true;std::error_code ec;
+    std::vector<fs::path> children;
+    for(fs::directory_iterator it(path,ec),end;!ec && it!=end;it.increment(ec))children.push_back(it->path());
+    if(ec)return false;
+    for(const auto& child:children)ok=removeTree(child)&&ok;
+    return ok && RemoveDirectoryW(path.c_str());
+}
+fs::path registeredFolder(bool x64){
+    wchar_t value[32768];DWORD n=sizeof(value);
+    if(RegGetValueW(HKEY_LOCAL_MACHINE,serviceKey().c_str(),nullptr,
+        RRF_RT_REG_SZ|(x64?RRF_SUBKEY_WOW6464KEY:RRF_SUBKEY_WOW6432KEY),nullptr,value,&n))return {};
+    return fs::path(value).parent_path();
+}
+// After an upgrade that needs no confirmation, or once one is confirmed: earlier version folders
+// and recovery folders that nothing can use any more would otherwise stay forever, one full copy
+// per version. An earlier folder goes only when neither of its DLLs is still loaded by an open
+// program (Windows refuses to delete a loaded DLL); otherwise it waits for a later upgrade.
+void pruneStale(const fs::path& root,const fs::path& keep){
+    const auto active64=registeredFolder(true),active32=registeredFolder(false);
+    if(active64.empty()||active32.empty())return;
+    auto registered=[&](const fs::path& folder){
+        return !_wcsicmp(folder.c_str(),active64.c_str())||!_wcsicmp(folder.c_str(),active32.c_str());
+    };
+    for(const auto* dir:earlier){
+        const auto folder=root/dir;
+        if(!_wcsicmp(dir,version)||!safeDirectory(folder)||registered(folder))continue;
+        bool released=true;
+        for(const auto* dll:{L"TingziTextService64.dll",L"TingziTextService32.dll"}){
+            const auto file=folder/dll;
+            const DWORD attr=GetFileAttributesW(file.c_str());
+            if(attr==INVALID_FILE_ATTRIBUTES)continue;
+            if((attr&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)) || !DeleteFileW(file.c_str()))released=false;
+        }
+        if(!released){wprintf(L"Tingzi earlier version still in use, kept: %ls\n",dir);continue;}
+        wprintf(removeTree(folder)?L"Tingzi earlier version removed: %ls\n":L"Tingzi earlier version partly removed: %ls\n",dir);
+    }
+    // Recovery folders an unconfirmed earlier run kept. This version is now confirmed, so they
+    // can no longer be used to go back.
+    const auto current=root/version;
+    if(!safeDirectory(current))return;
+    std::error_code ec;
+    std::vector<fs::path> stale;
+    for(fs::directory_iterator it(current,ec),end;!ec && it!=end;it.increment(ec)){
+        const auto name=it->path().filename().wstring();
+        if(name.rfind(L".tingzi-upgrade-",0)==0 && safeDirectory(it->path()) &&
+           (keep.empty()||_wcsicmp(it->path().c_str(),keep.c_str())))stale.push_back(it->path());
+    }
+    for(const auto& folder:stale)
+        wprintf(removeTree(folder)?L"Tingzi earlier recovery folder removed: %ls\n":L"Tingzi earlier recovery folder partly removed: %ls\n",
+                folder.filename().c_str());
 }
 int run(bool hold){
     wchar_t self[32768];
@@ -115,6 +177,7 @@ int run(bool hold){
         files.recoveryDirectory().filename().c_str());
     if(status==0 && hold)wprintf(L"Tingzi upgrade awaiting confirmation: %ls\n",
         files.recoveryDirectory().filename().c_str());
+    if(status==0 && !hold)pruneStale(root,{});
     return status;
 }
 bool inside(const fs::path& path,const fs::path& base){
@@ -175,6 +238,7 @@ int finish(const std::wstring& name,bool revert){
     if(!revert){
         files.cleanup();
         if(files.deferredRemovals())wprintf(L"Tingzi upgrade files removed at next restart: %zu\n",files.deferredRemovals());
+        pruneStale(root,dir);
         return 0;
     }
     const int status=tingzi_upgrade::revertHeld(files,bindings,

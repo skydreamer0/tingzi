@@ -56,6 +56,8 @@ CloseApplications=no
 RestartIfNeededByRun=no
 ; 解除安裝時可選擇刪除目前使用者的個人資料。
 UsedUserAreasWarning=no
+; 自動更新與設定頁的「安裝」可能同時開出兩個安裝程式；第二個會在這裡停下，不去停掉第一個剛啟動的新版浮窗。
+SetupMutex=TingziSetupV1
 ; 一律寫安裝記錄到 %TEMP%（檔名「Setup Log <日期> #<編號>.txt」），在別人電腦上裝不起來時可以請對方傳回來。
 SetupLogging=yes
 
@@ -335,8 +337,77 @@ begin
     or (RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{#WebView2Client}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0'));
 end;
 
-function InitializeSetup: Boolean;
+// "v1.2.3" or "1.2.3" as one comparable number; False for anything else.
+function PackedVersion(S: String; var Value: Int64): Boolean;
+var
+  I, Part, Parts: Integer;
+  Digits: Boolean;
 begin
+  Result := False;
+  Value := 0;
+  if (Length(S) > 0) and ((S[1] = 'v') or (S[1] = 'V')) then
+    S := Copy(S, 2, Length(S));
+  Part := 0;
+  Parts := 0;
+  Digits := False;
+  for I := 1 to Length(S) + 1 do
+  begin
+    if (I > Length(S)) or (S[I] = '.') then
+    begin
+      if not Digits then exit;
+      Value := Value * 100000 + Part;
+      Parts := Parts + 1;
+      Part := 0;
+      Digits := False;
+    end
+    else if (S[I] >= '0') and (S[I] <= '9') and (Part < 10000) then
+    begin
+      Part := Part * 10 + Ord(S[I]) - Ord('0');
+      Digits := True;
+    end
+    else
+      exit;
+  end;
+  Result := Parts = 3;
+end;
+
+// The version the registered input method belongs to: its version folder, else the apps list.
+function InstalledVersion: String;
+var
+  DllPath, Folder: String;
+begin
+  Result := '';
+  if RegQueryStringValue(HKLM64, ServiceKey, '', DllPath) then
+  begin
+    Folder := ExtractFileName(ExtractFileDir(DllPath));
+    if IsProgramVersion(Folder) then
+    begin
+      Result := Copy(Folder, 2, Length(Folder));
+      exit;
+    end;
+  end;
+  RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{D8B8670C-C282-48DE-8673-AFC4631934BA}_is1',
+    'DisplayVersion', Result);
+end;
+
+function InitializeSetup: Boolean;
+var
+  Installed: String;
+  InstalledPacked, OwnPacked: Int64;
+begin
+  // 安裝程式不會把較新的版本換回舊版；與其讓覆裝在中途失敗或看似成功，先說清楚怎麼退回。
+  Installed := InstalledVersion;
+  if PackedVersion(Installed, InstalledPacked) and PackedVersion('{#AppVersion}', OwnPacked) and
+     (InstalledPacked > OwnPacked) then
+  begin
+    Log('A newer Tingzi ' + Installed + ' is installed; this setup ({#AppVersion}) does not downgrade it.');
+    if not WizardSilent then
+      MsgBox('這台電腦已經裝了較新的聽字 ' + Installed + '，這個安裝程式是 {#AppVersion}，不會把它換回舊版。' + #13#10#13#10 +
+        '如果要改用 {#AppVersion}：先到「設定 → 應用程式 → 已安裝的應用程式」解除安裝聽字，詢問是否刪除個人資料時選「否」，再執行這個安裝程式。偏好、詞表、學習資料與模型都會保留。',
+        mbInformation, MB_OK);
+    Result := False;
+    exit;
+  end;
   WasInstalled := RegKeyExists(HKLM64, ServiceKey);
   if (not WasInstalled) and RegKeyExists(HKLM32, ServiceKey) then
   begin
@@ -523,7 +594,8 @@ begin
 end;
 
 // 不在錄音或辨識途中結束語音程式。互動安裝讓使用者先完成這次語音；
-// 靜默安裝（自動更新）最多等兩分鐘，之後照常停止，避免更新永遠卡住。
+// 靜默安裝（自動更新）最多等 15 分鐘，涵蓋最長 10 分鐘的錄音與之後的辨識；
+// 時間到仍在忙就放棄這次更新、不變更已安裝程式，不會切斷正在進行的錄音。
 function WaitForVoiceIdle: Boolean;
 var
   Waited: Integer;
@@ -538,9 +610,10 @@ begin
   begin
     if WizardSilent then
     begin
-      if Waited >= 120 then
+      if Waited >= 900 then
       begin
-        Log('The voice program was still recording or recognising after 120 seconds; stopping it anyway.');
+        Log('The voice program was still recording or recognising after 900 seconds; leaving it running and skipping this update.');
+        Result := False;
         exit;
       end;
       Sleep(1000);
