@@ -4,7 +4,7 @@
 class TestContext final:public ITfContext,public ITfInsertAtSelection,public ITfContextComposition,public ITfComposition,public ITfRange,public ITfSource {
 public:
     std::wstring text;
-    int ended=0;
+    int ended=0,selectionWrites=0;
     bool rejectAsync=false;
     bool rejectSync=false;
     std::vector<ComPtr<ITfEditSession>> queued;
@@ -27,7 +27,7 @@ public:
     STDMETHODIMP RequestEditSession(TfClientId tid, ITfEditSession *pes, DWORD dwFlags, HRESULT *phrSession) override {if(dwFlags&TF_ES_SYNC){if(rejectSync){*phrSession=E_FAIL;return E_FAIL;}*phrSession=pes->DoEditSession(1);}else{if(rejectAsync){*phrSession=E_FAIL;return E_FAIL;}queued.emplace_back(pes);*phrSession=TF_S_ASYNC;}return S_OK;}
     STDMETHODIMP InWriteSession(TfClientId tid, BOOL *pfWriteSession) override {return E_NOTIMPL;}
     STDMETHODIMP GetSelection(TfEditCookie ec, ULONG ulIndex, ULONG ulCount, TF_SELECTION *pSelection, ULONG *pcFetched) override {return E_NOTIMPL;}
-    STDMETHODIMP SetSelection(TfEditCookie ec, ULONG ulCount, const TF_SELECTION *pSelection) override {return S_OK;}
+    STDMETHODIMP SetSelection(TfEditCookie ec, ULONG ulCount, const TF_SELECTION *pSelection) override {++selectionWrites;return S_OK;}
     STDMETHODIMP GetStart(TfEditCookie ec, ITfRange **ppStart) override {return E_NOTIMPL;}
     STDMETHODIMP GetEnd(TfEditCookie ec, ITfRange **ppEnd) override {return E_NOTIMPL;}
     STDMETHODIMP GetActiveView(ITfContextView **ppView) override {return E_NOTIMPL;}
@@ -49,7 +49,9 @@ public:
     STDMETHODIMP ShiftStart(TfEditCookie ecWrite, ITfRange *pNewStart) override {return E_NOTIMPL;}
     STDMETHODIMP ShiftEnd(TfEditCookie ecWrite, ITfRange *pNewEnd) override {return E_NOTIMPL;}
     STDMETHODIMP EndComposition(TfEditCookie ecWrite) override {++ended;return S_OK;}
-    STDMETHODIMP GetText(TfEditCookie ec, DWORD dwFlags, WCHAR *pchText, ULONG cchMax, ULONG *pcch) override {return E_NOTIMPL;}
+    STDMETHODIMP GetText(TfEditCookie ec, DWORD dwFlags, WCHAR *pchText, ULONG cchMax, ULONG *pcch) override {
+        *pcch=ULONG(std::min<size_t>(text.size(),cchMax));text.copy(pchText,*pcch);return S_OK;
+    }
     STDMETHODIMP SetText(TfEditCookie ec, DWORD dwFlags, const WCHAR *pchText, LONG cch) override {text.assign(pchText,cch);return S_OK;}
     STDMETHODIMP GetFormattedText(TfEditCookie ec, IDataObject **ppDataObject) override {return E_NOTIMPL;}
     STDMETHODIMP GetEmbedded(TfEditCookie ec, REFGUID rguidService, REFIID riid, IUnknown **ppunk) override {return E_NOTIMPL;}

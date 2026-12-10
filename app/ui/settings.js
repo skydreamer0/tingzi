@@ -237,9 +237,10 @@ function renderEngineChoice() {
   const blocker = claudeAvailable() && !optedIn ? 'Claude 辨識需授權後才會傳送錄音。' : problem;
   byId('claude-badge').textContent = !claudeAvailable() ? '未開放' : !optedIn ? '授權並啟用' : problem ? '尚未就緒' : '可選用';
   byId('claude-reason').textContent = blocker ? 'Claude：' + blocker : '';
-  // A disabled button cannot be focused for its tooltip. Keep the reason and
-  // next step readable without opening a second engine's preferences.
-  byId('claude-reason').hidden = !blocker;
+  // The reason belongs to Claude: shown only while Claude is chosen or saved. Otherwise the
+  // badge says it is not available, and the button still names the reason for screen readers.
+  const claudeChosen = active === 'claude' || byId('engine').value === 'claude';
+  byId('claude-reason').hidden = !blocker || !claudeChosen;
   engineButtons.find(button => button.dataset.engine === 'claude').title = blocker || '';
   byId('claude-history-row').hidden = savedEngine() !== 'claude' && !panel.prefs.KeepClaudeHistory;
   byId('claude-revoke-row').hidden = !panel.prefs.ClaudeDictation?.use_claude_login;

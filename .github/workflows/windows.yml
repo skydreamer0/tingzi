@@ -73,6 +73,9 @@ jobs:
       - name: Show the word-choice results on the run's summary
         if: always()
         run: if (Test-Path .build/engine-test/benchmark.md) { Get-Content .build/engine-test/benchmark.md -Encoding utf8 | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8 }
+      - name: Test x64 and x86 TSF activation without registering a keyboard
+        shell: cmd
+        run: windows\test_tsf_activation.cmd
       - name: Build
         shell: cmd
         run: windows\build.cmd
