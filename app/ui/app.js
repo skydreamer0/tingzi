@@ -66,12 +66,17 @@ const still = matchMedia('(prefers-reduced-motion: reduce)');
 // Animation times from tokens.css; the numbers after them only stand in if the sheet failed to load.
 const motion = (name, fallback) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--motion-${name}`)) || fallback;
 const CARD_MS = motion('fast', 140);
-// Latest microphone level (square-rooted) and what the bars currently show.
+// Latest display level and what the strokes currently show.
 let heard = 0, shown = 0, frame = 0, tapTimer = 0, levelAt = 0;
 
 // Clearing a sample must also stop the transition from the previous reading.
 function setMeter(width) {
   level.toggleAttribute('data-signal', width > 0);
+  key.toggleAttribute('data-signal', width > 0);
+  if (capsule.dataset.layout === 'compact' && !(width > 0)) {
+    shown = 0;
+    key.style.removeProperty('--level');
+  }
   level.style.transform = width == null ? '' : `scaleX(${width.toFixed(3)})`;
 }
 
@@ -438,14 +443,14 @@ listen('captions', event => {
 listen('hidden', () => { clearTimeout(fadeTimer); capsule.classList.remove('fade-in', 'fade-out'); capsule.removeAttribute('data-captions'); capsule.classList.add('gone'); });
 // A dictation started with the editor open: its card fades first, then Rust shrinks the window to the slim pill.
 listen('shorten', () => { if (!still.matches && capsule.dataset.layout === 'editor') capsule.classList.add('card-closing'); });
-// Keep the mark subtle. The compact meter uses the top 72 dB of the input range
-// so quiet signals remain legible without adding a floor or changing the recording.
+// In the small pill the strokes and meter share the same 72 dB display range.
+// Only the display is scaled. Zero and signals below the range stay at rest.
 listen('level', event => {
   if (still.matches || !voice.capturing || voice.state !== 'recording' || event.payload.recording_id !== voice.recording_id) return;
   levelAt = performance.now();
   const peak = Math.min(1, Math.max(0, Number(event.payload.peak) || 0));
-  heard = Math.sqrt(peak);
-  setMeter(capsule.dataset.layout === 'compact' ? Math.max(0, 1 + 20 * Math.log10(peak) / 72) : heard);
+  heard = capsule.dataset.layout === 'compact' ? Math.max(0, 1 + 20 * Math.log10(peak) / 72) : Math.sqrt(peak);
+  setMeter(heard);
 });
 
 function applyLook(look) {

@@ -312,6 +312,8 @@ html, body { background: transparent; }
 .capsule[data-layout="compact"] .status { font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
 .capsule[data-layout="compact"] :is(.tools, .detail, .streaming-preview, .editor) { display: none; }
 .capsule[data-layout="compact"] .meter { height: 3px; margin-top: 1px; }
+/* A silent or expired sample must not leave the previous stroke height easing out. */
+.capsule[data-layout="compact"][data-state="recording"] .key:not([data-signal]) .key-bar { transition: none; }
 .capsule[data-layout="compact"] #level { transform-origin: left; background: var(--text); }
 @media (forced-colors: active) {
   .capsule[data-layout="compact"] #level { background: CanvasText; }

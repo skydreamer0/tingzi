@@ -117,6 +117,36 @@ test('the meter distinguishes quiet input, clamps peaks and starts every round e
   assert.equal(p.meter(), '');
 });
 
+test('compact strokes follow the same quiet signal as the meter and forget silence and gaps', () => {
+  const p = page();
+  p.layout('compact');
+  p.send({ state: 'recording', recording_id: 9, capturing: true });
+  const sample = peak => p.level({ recording_id: 9, peak });
+  assert.equal(p.bars(), '0.000');
+  sample(0.0001); // Below the compact display range.
+  assert.equal(p.bars(), '0.000');
+  sample(0.001); // -60 dBFS
+  assert.equal(p.bars(), '0.167');
+  assert.equal(p.meter(), 'scaleX(0.167)');
+  sample(0.1);
+  assert.equal(p.bars(), '0.722');
+  sample(0);
+  assert.equal(p.bars(), '0.000');
+  assert.equal(p.signal(), false);
+  sample(0.1);
+  assert.equal(p.bars(), '0.722');
+  p.advance(150);
+  assert.equal(p.bars(), '0.722');
+  p.advance(1);
+  assert.equal(p.bars(), '0.000');
+  assert.equal(p.meter(), 'scaleX(0.000)');
+  sample(0.1);
+  p.send({ state: 'recording', recording_id: 10, capturing: true });
+  sample(1);
+  assert.equal(p.bars(), '0.000');
+  assert.equal(p.signal(), false);
+});
+
 test('motion changes during capture stop and resume feedback without restarting the clock', () => {
   const p = page();
   p.reduce(true);
