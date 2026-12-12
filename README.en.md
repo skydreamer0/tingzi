@@ -71,7 +71,7 @@ If you'd rather hold a key while you talk and send on release, choose 按住說�
 ### First-run setup and updates
 
 - **First-run setup**: the first time you open Tingzi, the settings window walks you through choosing and testing a microphone, choosing a recognition method, and dictating one sentence in Notepad and fixing one character with Zhuyin. You can skip any step and start again later from the 關於 (About) page.
-- **Automatic updates (Windows)**: Tingzi checks for a new version at most once a day. When it finds one, it downloads and verifies the installer in the background and asks before installing; your settings and data are kept. You can turn this off on the 關於 (About) page and check manually instead.
+- **Automatic updates (Windows)**: Tingzi checks for a new version at most once a day. When it finds one, it downloads and verifies the installer in the background and asks before installing; your settings and data are kept. You can turn this off on the 關於 (About) page and check manually instead. The page shows 尚無更新檢查結果 (no result yet) until a check succeeds.
 
 ### Voice input
 

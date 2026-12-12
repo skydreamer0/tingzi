@@ -1482,7 +1482,8 @@ function showUpdate(state) {
   update = state;
   const offered = state.offered;
   const checked = state.checked ? new Date(state.checked * 1000).toLocaleString('zh-TW', { dateStyle: 'medium', timeStyle: 'short' }) : '';
-  byId('update-title').textContent = offered ? '有新版 ' + offered.version.replace(/^v/i, '') : '目前已是最新版';
+  byId('update-title').textContent = offered ? '有新版 ' + offered.version.replace(/^v/i, '')
+    : checked ? '上次檢查時已是最新版' : '尚無更新檢查結果';
   byId('update-note').textContent = offered
     ? (offered.installer ? '下載後會先核對檔案，再開啟安裝程式。安裝時語音浮窗會關閉，完成後自動開啟新版；設定、詞表、學習資料與模型都保留。' : '這個新版沒有附上這台電腦用的安裝程式，按下按鈕會開啟下載頁。')
     : '目前版本 ' + state.current + (checked ? '，上次檢查：' + checked : '。');

@@ -97,7 +97,7 @@ cargo run --manifest-path app/src-tauri/Cargo.toml
 | 登入時啟動 | 在 `~/Library/LaunchAgents/app.tingzi.voice.plist` 寫一個啟動項目 |
 | 個人資料 | `~/Library/Application Support/Tingzi` |
 | 回報問題 | 和 Windows 版一樣在「關於」頁或選單列選單按「回報問題…」；操作記錄是個人資料夾裡的 `tingzi-log.txt` |
-| 檢查更新 | 和 Windows 版一樣在「關於」頁檢查與提示，但不會自動安裝；按「開啟下載頁」下載新的磁碟映像檔，照上面「更新」的步驟換掉 |
+| 檢查更新 | 在「關於」開啟「自動檢查更新」或按「立即檢查」。尚未成功檢查時會顯示「尚無更新檢查結果」。有新版時按「開啟下載頁」自行下載磁碟映像檔，依「更新」步驟更換 |
 | 注音頁 | 只留下自訂詞；鍵盤配置、文字範本、本機學習等注音輸入法的項目不顯示 |
 
 ## 邊講邊出字

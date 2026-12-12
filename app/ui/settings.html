@@ -313,12 +313,12 @@
         <h2>更新</h2>
         <div class="card">
           <div class="row">
-            <div class="what"><span class="name" id="update-title">目前已是最新版</span><p id="update-note"></p></div>
+            <div class="what"><span class="name" id="update-title">尚無更新檢查結果</span><p id="update-note"></p></div>
             <div class="group"><button id="update-check" type="button" class="button">立即檢查</button><button id="update-install" type="button" class="button primary" hidden>下載並安裝</button></div></div>
           <div class="row" id="update-notes-row" hidden>
             <details class="what"><summary>這一版改了什麼</summary><div id="update-notes" class="release-notes"></div></details></div>
           <div class="row">
-            <div class="what"><label for="check-updates">自動更新</label><p>開啟時，聽字每天最多向 GitHub 查詢一次有沒有新版，只會送出目前的版本號；有新版就在背景下載並核對，下載好後詢問是否安裝。關閉後不會自動連線，要更新時按「立即檢查」。</p></div>
+            <div class="what"><label for="check-updates" data-mac="自動檢查更新">自動更新</label><p data-mac="開啟後，聽字每天最多向 GitHub 查詢一次有沒有新版。有新版時，按「開啟下載頁」自行下載。關閉後仍可按「立即檢查」。">開啟時，聽字每天最多向 GitHub 查詢一次有沒有新版，只會送出目前的版本號；有新版就在背景下載並核對，下載好後詢問是否安裝。關閉後不會自動連線，要更新時按「立即檢查」。</p></div>
             <input id="check-updates" type="checkbox" role="switch" class="switch"></div>
         </div>
         <h2>開始使用</h2>
