@@ -208,13 +208,14 @@ fn rewrite_keys() -> Shortcut {
 pub fn rewrite_follows(app: &AppHandle, prefs: &Settings) -> bool {
     let shortcuts = app.global_shortcut();
     let held = shortcuts.is_registered(rewrite_keys());
-    match (prefs.rewrite_selection, held) {
-        (true, false) => shortcuts.register(rewrite_keys()).is_ok(),
-        (false, true) => {
-            let _ = shortcuts.unregister(rewrite_keys());
-            true
-        }
-        _ => true,
+    app.state::<Keys>().sync_rewrite(prefs.rewrite_selection, held, |key, on| change_shortcut(app, key, on))
+}
+
+fn change_shortcut(app: &AppHandle, key: Shortcut, on: bool) -> bool {
+    if on {
+        app.global_shortcut().register(key).is_ok()
+    } else {
+        app.global_shortcut().unregister(key).is_ok()
     }
 }
 
@@ -1770,15 +1771,22 @@ impl Keys {
 
     /// Switches to the shortcut in `prefs`. Returns false, keeping the old one, when the system refuses the new one.
     pub fn rebind(&self, app: &AppHandle, prefs: &Settings) -> bool {
-        let wanted = shortcut(prefs);
+        self.bind_recording(shortcut(prefs), |key, on| change_shortcut(app, key, on))
+    }
+
+    fn sync_rewrite(&self, enabled: bool, held: bool, change: impl FnOnce(Shortcut, bool) -> bool) -> bool {
+        enabled == held || change(rewrite_keys(), enabled)
+    }
+
+    fn bind_recording(&self, wanted: Option<(Shortcut, String)>, change: impl Fn(Shortcut, bool) -> bool) -> bool {
         let next = wanted.as_ref().map(|(keys, _)| *keys);
         let mut current = self.current.lock().unwrap();
         if *current != next || !self.bound() {
-            if next.is_some_and(|keys| app.global_shortcut().register(keys).is_err()) {
+            if next.is_some_and(|keys| !change(keys, true)) {
                 return false;
             }
             if let Some(old) = current.filter(|old| Some(*old) != next && self.bound()) {
-                let _ = app.global_shortcut().unregister(old);
+                change(old, false);
             }
             *current = next;
         }
@@ -2184,6 +2192,22 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn disabling_rewrite_leaves_an_assigned_recording_key_in_place() {
+        let keys = Keys::new();
+        let chord = rewrite_keys();
+        let held = std::cell::Cell::new(false);
+        let change = |key, on| {
+            assert_eq!(key, chord);
+            held.replace(on) != on
+        };
+        assert!(keys.bind_recording(Some((chord, hotkey::REWRITE.label())), change));
+        assert!(keys.sync_rewrite(false, held.get(), change));
+        assert!(held.get(), "Ctrl+Alt+E is the recording key");
+        assert!(keys.bind_recording(None, change));
+        assert!(!held.get());
+    }
+
     #[test]
     fn the_draft_shortcut_is_held_only_while_text_waits() {
         use super::{wants_draft_keys, Phase};
