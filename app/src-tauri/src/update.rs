@@ -457,10 +457,19 @@ mod tests {
     fn an_open_settings_page_gets_the_first_success_even_without_a_new_version() {
         let unchanged = state(Record::default());
         assert!(!unchanged.fresh_since(0));
-        let checked = state(Record { checked: DAY, ..Record::default() });
+        let latest = read_release(&answer(json!([])), None);
+        let checked = state(Record { checked: DAY, latest, ..Record::default() });
         assert!(checked.offered.is_none());
         assert!(checked.fresh_since(0));
         assert!(!checked.fresh_since(DAY));
+    }
+
+    #[test]
+    fn a_date_without_a_valid_release_is_not_a_confirmed_update_result() {
+        assert_eq!(state(Record { checked: DAY, ..Record::default() }).checked, 0);
+        let mut release = read_release(&answer(json!([])), None).unwrap();
+        release.version = "unknown".into();
+        assert_eq!(state(Record { checked: DAY, latest: Some(release), ..Record::default() }).checked, 0);
     }
 
     fn answer(assets: serde_json::Value) -> serde_json::Value {

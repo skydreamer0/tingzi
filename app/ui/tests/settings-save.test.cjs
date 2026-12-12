@@ -106,7 +106,8 @@ test('the update panel distinguishes no result, a previous check and a new relea
   assert.doesNotMatch(byId('update-title').textContent, /最新版/);
   assert.equal(byId('update-install').hidden, true);
   context.showUpdate({ current: '1.0', checked: 100, offered: null });
-  assert.match(byId('update-title').textContent, /上次檢查/);
+  assert.match(byId('update-title').textContent, /依上次檢查結果/);
+  assert.doesNotMatch(byId('update-title').textContent, /已是最新版/);
   assert.match(byId('update-note').textContent, /1\.0/);
   context.showUpdate({ current: '1.0', checked: 200, offered: { version: 'v1.1' } });
   assert.equal(byId('update-title').textContent, '有新版 1.1');
