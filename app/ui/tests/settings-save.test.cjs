@@ -129,3 +129,20 @@ test('a refused shortcut change leaves the settings page out of key capture', as
   assert.equal(context.listening, false);
   assert.match(message, /放開/);
 });
+
+test('disabling a shortcut while choosing it ends capture before another key can be saved', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../settings.js'), 'utf8');
+  const calls = [];
+  let click;
+  const context = vm.createContext({
+    listening: true, storing: Promise.resolve(), readHotkey: () => ({ Modifiers: 3 }),
+    byId: () => ({ addEventListener: (_, action) => { click = action; } }),
+    saveHotkey: (_, key) => calls.push(key), showHotkey() {},
+    stopListening: () => { context.listening = false; calls.push('stop'); },
+  });
+  vm.runInContext(source.slice(source.indexOf("byId('hotkey-off').addEventListener"),
+    source.indexOf('// Microphone test')), context);
+  await click();
+  assert.deepEqual(calls, [0, 'stop']);
+  assert.equal(context.listening, false);
+});
