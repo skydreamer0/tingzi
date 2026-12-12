@@ -85,8 +85,8 @@ function follow() {
 }
 
 function startBars() {
-  heard = shown = 0;
-  if (!still.matches && !frame) frame = requestAnimationFrame(follow);
+  stopBars();
+  if (!still.matches) frame = requestAnimationFrame(follow);
 }
 
 function stopBars() {
@@ -97,6 +97,11 @@ function stopBars() {
   key.style.removeProperty('--level');
 }
 
+// A change of system preference must not restart the timer or replay the previous sample.
+still.onchange = () => {
+  if (voice.state === 'recording' && voice.capturing) startBars();
+};
+
 // The keycap dips once, as if the key had been pressed.
 function tap() {
   if (still.matches) return;
@@ -105,7 +110,7 @@ function tap() {
   tapTimer = setTimeout(() => mic.classList.remove('tap'), CARD_MS);
 }
 
-// Only the time shows; the red outline and the moving strokes already say it is recording.
+// The timer keeps its place even when motion is reduced.
 function elapsed() {
   const seconds = Math.floor((performance.now() - recordingSince) / 1000);
   return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
@@ -428,12 +433,15 @@ listen('captions', event => {
 listen('hidden', () => { clearTimeout(fadeTimer); capsule.classList.remove('fade-in', 'fade-out'); capsule.removeAttribute('data-captions'); capsule.classList.add('gone'); });
 // A dictation started with the editor open: its card fades first, then Rust shrinks the window to the slim pill.
 listen('shorten', () => { if (!still.matches && capsule.dataset.layout === 'editor') capsule.classList.add('card-closing'); });
-// Square root keeps quiet speech visible on the meter.
+// Keep the mark subtle. The wider meter uses the top 72 dB of the input range
+// so quiet signals remain legible without adding a floor or changing the recording.
 listen('level', event => {
-  if (!voice.capturing || voice.state !== 'recording' || event.payload.recording_id !== voice.recording_id) return;
+  if (still.matches || !voice.capturing || voice.state !== 'recording' || event.payload.recording_id !== voice.recording_id) return;
   levelAt = performance.now();
-  heard = Math.sqrt(Math.min(1, Math.max(0, Number(event.payload.peak) || 0)));
-  level.style.transform = `scaleX(${heard.toFixed(3)})`;
+  const peak = Math.min(1, Math.max(0, Number(event.payload.peak) || 0));
+  heard = Math.sqrt(peak);
+  const width = Math.max(0, 1 + 20 * Math.log10(peak) / 72);
+  level.style.transform = `scaleX(${width.toFixed(3)})`;
 });
 
 function applyLook(look) {

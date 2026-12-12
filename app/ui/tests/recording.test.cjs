@@ -14,7 +14,7 @@ function page() {
       toggleAttribute(name, on) { if (on) this.attributes.add(name); else this.attributes.delete(name); },
       style: { setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } },
       classList: { add() {}, remove() {} },
-      querySelector: () => node('key'), querySelectorAll: () => [],
+      querySelector: () => node('key'), querySelectorAll: () => [], getBoundingClientRect() { return {}; },
       setAttribute() {}, getAttribute() { return ''; },
     });
     return nodes.get(id);
