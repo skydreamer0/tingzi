@@ -47,3 +47,36 @@ test('the Claude reason shows once Claude is chosen or saved', () => {
 test('nothing is shown when Claude is ready', () => {
   assert.equal(render({ saved: 'claude', chosen: 'claude', available: true, problem: null, optedIn: true }).hidden, true);
 });
+
+test('caption guidance follows the saved engine and never turns on streaming', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../settings.js'), 'utf8');
+  const nodes = new Map();
+  const byId = id => {
+    if (!nodes.has(id)) nodes.set(id, { textContent: '', hidden: false });
+    return nodes.get(id);
+  };
+  const prefs = { Engine: 'codex', StreamingAsr: false, FloatVisibility: 'brief' };
+  const context = vm.createContext({ byId, panel: { prefs }, savedEngine: () => prefs.Engine });
+  const start = source.indexOf('function showFloatPreview()');
+  vm.runInContext(source.slice(start, source.indexOf("listen('voice'", start)), context);
+  function note() {
+    context.showFloatPreview();
+    return byId('float-mode-note').textContent;
+  }
+  byId('float-mode').value = '0';
+  note();
+  assert.ok(byId('float-preview-caption').hidden);
+  byId('float-mode').value = '1';
+  assert.match(note(), /邊講邊出字/);
+  assert.equal(prefs.StreamingAsr, false);
+  prefs.StreamingAsr = true;
+  assert.match(note(), /有即時稿/);
+  for (const engine of ['local', 'api']) {
+    prefs.Engine = engine;
+    byId('engine').value = 'codex'; // A different choice is still waiting for its setup.
+    assert.match(note(), /停止錄音後/);
+  }
+  prefs.FloatVisibility = 'hidden';
+  assert.match(note(), /完全隱藏/);
+  assert.equal(prefs.StreamingAsr, true);
+});
