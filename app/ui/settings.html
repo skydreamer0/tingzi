@@ -65,8 +65,8 @@
             <select id="float-visibility" aria-describedby="float-visibility-note"><option value="hidden">完全隱藏</option><option value="brief" data-mac="語音使用時顯示">切換時短暫提示</option><option value="always">全域顯示</option><option value="follow" data-windows>跟隨聽字輸入法</option></select>
           </div>
           <div class="row">
-            <div class="what"><label for="float-mode">錄音時的樣式</label><p>極簡只顯示錄音狀態；即時字幕會展開可用的即時稿，不等於邊說邊輸入。</p></div>
-            <select id="float-mode" aria-describedby="float-preview"><option value="0">極簡</option><option value="1">即時字幕</option></select>
+            <div class="what"><label for="float-mode">錄音時的樣式</label><p id="float-mode-note" aria-live="polite">極簡只顯示錄音狀態。</p></div>
+            <select id="float-mode" aria-describedby="float-mode-note float-preview"><option value="0">極簡</option><option value="1">即時字幕</option></select>
           </div>
           <div class="row">
             <div class="what"><label for="result-notice">完成後顯示結果</label><p>開啟時，文字輸入或複製完成後，浮窗會顯示結果約一秒半再自動收起。關閉後，完成就直接收起。需要你處理的結果（例如沒能輸入、只留在預覽）仍會打開。</p></div>

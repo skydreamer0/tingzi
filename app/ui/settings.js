@@ -276,7 +276,17 @@ byId('voice-engine-link').addEventListener('click', () => {
   (selected || byId('engine-label')).focus({ preventScroll: true });
 });
 function showFloatPreview() {
-  byId('float-preview-caption').hidden = byId('float-mode').value !== '1';
+  const captions = byId('float-mode').value === '1';
+  byId('float-preview-caption').hidden = !captions;
+  if (!panel) return;
+  // A draft engine can still need setup. Describe the one dictation will actually use.
+  const active = savedEngine();
+  const note = byId('float-mode-note');
+  if (!captions) note.textContent = '極簡只顯示錄音狀態。';
+  else if (panel.prefs.FloatVisibility === 'hidden') note.textContent = '已選「完全隱藏」，錄音時不會自動顯示字幕。';
+  else if (active === 'local' || active === 'api') note.textContent = '目前的辨識方式會在停止錄音後才提供文字，錄音時沒有字幕。';
+  else if (active === 'codex' && !panel.prefs.StreamingAsr) note.textContent = '目前沒有即時字幕。使用 Codex 辨識時，需另開「邊講邊出字」。';
+  else note.textContent = '有即時稿時才展開字幕。是否直接輸入文字由送出方式等設定決定。';
 }
 listen('voice', ({ payload: { state } }) => {
   voiceBusy = state === 'working' || state === 'recording';
@@ -333,6 +343,7 @@ for (const button of engineButtons) {
 }
 function showEngine() {
   renderEngineChoice();
+  showFloatPreview();
   const engine = byId('engine').value;
   byId('engine-note').textContent = [engineWaiting, engineNotes[engine]()].filter(Boolean).join(' ');
   // Draft choices can expose setup for Local/API; cloud panels require the saved engine.
