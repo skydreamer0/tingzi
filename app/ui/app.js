@@ -67,7 +67,7 @@ const still = matchMedia('(prefers-reduced-motion: reduce)');
 const motion = (name, fallback) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--motion-${name}`)) || fallback;
 const CARD_MS = motion('fast', 140);
 // Latest display level and what the strokes currently show.
-let heard = 0, shown = 0, frame = 0, tapTimer = 0, levelAt = 0;
+let latestPeak = null, heard = 0, shown = 0, frame = 0, tapTimer = 0, levelAt = 0;
 
 // Clearing a sample must also stop the transition from the previous reading.
 function setMeter(width) {
@@ -80,14 +80,18 @@ function setMeter(width) {
   level.style.transform = width == null ? '' : `scaleX(${width.toFixed(3)})`;
 }
 
-// Fast attack, slower release, so the bars fall back instead of flickering.
-function releaseStaleLevel() {
-  if (heard > 0 && performance.now() - levelAt > 150) {
-    heard = 0;
-    setMeter(0);
-  }
+// Retain only the current sample. The editor can shrink after audio starts.
+function displayPeak(peak) {
+  latestPeak = peak;
+  heard = capsule.dataset.layout === 'compact' ? Math.max(0, 1 + 20 * Math.log10(peak) / 72) : Math.sqrt(peak);
+  setMeter(heard);
 }
 
+function releaseStaleLevel() {
+  if (latestPeak > 0 && performance.now() - levelAt > 150) displayPeak(0);
+}
+
+// Fast attack, slower release, so the bars fall back instead of flickering.
 function follow() {
   releaseStaleLevel();
   shown = Math.max(heard, shown * 0.85);
@@ -103,6 +107,7 @@ function startBars() {
 function stopBars() {
   cancelAnimationFrame(frame);
   frame = 0;
+  latestPeak = null;
   heard = shown = 0;
   setMeter(null);
   key.style.removeProperty('--level');
@@ -345,6 +350,12 @@ function setLayout(shape) {
     fadeIn();
   }
   capsule.dataset.layout = shape;
+  if (was !== shape && latestPeak !== null) {
+    releaseStaleLevel();
+    shown = 0;
+    key.style.removeProperty('--level');
+    displayPeak(latestPeak);
+  }
   if (shape === 'bar' && was !== 'bar') streamingPreview.scrollTop = streamingPreview.scrollHeight;
   render();
   if (shape === 'editor') {
@@ -449,8 +460,7 @@ listen('level', event => {
   if (still.matches || !voice.capturing || voice.state !== 'recording' || event.payload.recording_id !== voice.recording_id) return;
   levelAt = performance.now();
   const peak = Math.min(1, Math.max(0, Number(event.payload.peak) || 0));
-  heard = capsule.dataset.layout === 'compact' ? Math.max(0, 1 + 20 * Math.log10(peak) / 72) : Math.sqrt(peak);
-  setMeter(heard);
+  displayPeak(peak);
 });
 
 function applyLook(look) {

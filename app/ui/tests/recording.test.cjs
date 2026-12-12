@@ -287,9 +287,37 @@ function wholePage() {
     pointer(inside) { root.fire(inside ? 'pointerenter' : 'pointerleave'); },
     click: id => node(id).fire('click', { preventDefault() {} }),
     answerHide(value) { hideAnswer = value; },
+    bars() { vm.runInContext('follow()', context); return node('key').style['--level']; },
+    meter: () => node('level').style.transform,
     settle,
   };
 }
+
+test('the pill redraws fresh editor input on its own scale without reviving silence or expired peaks', async () => {
+  const p = wholePage();
+  await p.settle();
+  await p.emit('layout', 'editor');
+  await p.voice({ state: 'recording', recording_id: 1, capturing: true });
+  const level = peak => p.emit('level', { recording_id: 1, peak });
+  await level(0.25);
+  assert.equal(p.bars(), '0.500');
+  await level(0);
+  await p.emit('layout', 'compact');
+  assert.equal(p.bars(), '0.000');
+  assert.equal(p.meter(), 'scaleX(0.000)');
+  await p.emit('layout', 'editor');
+  await level(0.001);
+  await p.advance(140);
+  await p.emit('layout', 'compact');
+  assert.equal(p.bars(), '0.167');
+  assert.equal(p.meter(), 'scaleX(0.167)');
+  await p.emit('layout', 'editor');
+  await level(1);
+  await p.advance(151);
+  await p.emit('layout', 'compact');
+  assert.equal(p.bars(), '0.000');
+  assert.equal(p.meter(), 'scaleX(0.000)');
+});
 
 test('a retry alert goes after four seconds and names its own round and state', async () => {
   const p = wholePage();
