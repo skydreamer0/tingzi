@@ -789,6 +789,7 @@ function showHotkey() {
   label.classList.remove('listening');
   label.textContent = Key ? hotkeyLabel(Modifiers, Key) : '停用';
   byId('hotkey-change').textContent = '變更';
+  byId('hotkey-change').setAttribute('aria-label', '變更錄音快捷鍵');
   byId('hotkey-off').disabled = !Key;
 }
 function keyFromCode(code) {
@@ -852,12 +853,14 @@ byId('hotkey-change').addEventListener('click', async () => {
   label.classList.add('listening');
   label.textContent = '請按下組合…';
   byId('hotkey-change').textContent = '取消';
+  byId('hotkey-change').setAttribute('aria-label', '取消變更錄音快捷鍵');
   say(`按下想用的組合，例如 ${hotkeyLabel(3, 82)} 或單獨的 F9；Esc 取消。`, true);
   window.addEventListener('keydown', onHotkeyKey, true);
   window.addEventListener('blur', cancelListening);
 });
 byId('hotkey-off').addEventListener('click', () => {
   saveHotkey(readHotkey().Modifiers, 0);
+  if (listening) return stopListening();
   storing.then(showHotkey);
 });
 
