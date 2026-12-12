@@ -64,7 +64,7 @@ While setup runs, it shows when it is unpacking files, copying files and registe
 3. The text is inserted at the cursor and also copied to the clipboard.
 4. If a homophone came out wrong, press **Windows+Space** and switch to 聽字・注音與語音輸入法 (Tingzi Zhuyin and Voice Input). Delete the wrong character, type its Zhuyin in place, press **↓** to choose a character, then press **Enter**.
 
-If you'd rather hold a key while you talk and send on release, choose 按住說話，放開送出 (hold to talk, release to send) on the 一般 (General) settings page. The recording shortcut can be changed on the same page.
+If you'd rather hold a key while you talk and send on release, choose 按住說話，放開送出 (hold to talk, release to send) on the 一般 (General) settings page. The recording shortcut can be changed on the same page. To record with Ctrl+Alt+E, turn off 用語音改寫選取的文字 (rewrite selected text by voice) first.
 
 ## Features
 

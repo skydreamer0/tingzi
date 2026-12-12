@@ -203,12 +203,9 @@ fn rewrite_keys() -> Shortcut {
     hotkey::REWRITE.shortcut_unchecked()
 }
 
-/// Holds Ctrl+Alt+E while rewriting is on, and lets it go otherwise. Another program may hold it; the settings
-/// page then says so.
+/// Only release the key if rewriting owned it. The user can assign the same chord to recording.
 pub fn rewrite_follows(app: &AppHandle, prefs: &Settings) -> bool {
-    let shortcuts = app.global_shortcut();
-    let held = shortcuts.is_registered(rewrite_keys());
-    app.state::<Keys>().sync_rewrite(prefs.rewrite_selection, held, |key, on| change_shortcut(app, key, on))
+    app.state::<Keys>().sync_rewrite(prefs.rewrite_selection, |key, on| change_shortcut(app, key, on))
 }
 
 fn change_shortcut(app: &AppHandle, key: Shortcut, on: bool) -> bool {
@@ -1743,11 +1740,15 @@ pub struct Keys {
     current: Mutex<Option<Shortcut>>,
     label: Mutex<String>,
     bound: AtomicBool,
+    rewrite_bound: AtomicBool,
 }
 
 impl Keys {
     fn new() -> Self {
-        Self { current: Mutex::new(None), label: Mutex::new("停用".into()), bound: AtomicBool::new(false) }
+        Self {
+            current: Mutex::new(None), label: Mutex::new("停用".into()),
+            bound: AtomicBool::new(false), rewrite_bound: AtomicBool::new(false),
+        }
     }
 
     pub fn label(&self) -> String {
@@ -1771,23 +1772,32 @@ impl Keys {
 
     /// Switches to the shortcut in `prefs`. Returns false, keeping the old one, when the system refuses the new one.
     pub fn rebind(&self, app: &AppHandle, prefs: &Settings) -> bool {
-        self.bind_recording(shortcut(prefs), |key, on| change_shortcut(app, key, on))
+        self.bind_recording(shortcut(prefs), prefs.rewrite_selection, |key, on| change_shortcut(app, key, on))
     }
 
-    fn sync_rewrite(&self, enabled: bool, held: bool, change: impl FnOnce(Shortcut, bool) -> bool) -> bool {
-        enabled == held || change(rewrite_keys(), enabled)
+    fn sync_rewrite(&self, enabled: bool, change: impl FnOnce(Shortcut, bool) -> bool) -> bool {
+        if enabled == self.rewrite_bound.load(Ordering::SeqCst) { return true; }
+        if !change(rewrite_keys(), enabled) { return false; }
+        self.rewrite_bound.store(enabled, Ordering::SeqCst);
+        true
     }
 
-    fn bind_recording(&self, wanted: Option<(Shortcut, String)>, change: impl Fn(Shortcut, bool) -> bool) -> bool {
+    fn bind_recording(&self, wanted: Option<(Shortcut, String)>, rewrite: bool, change: impl Fn(Shortcut, bool) -> bool) -> bool {
         let next = wanted.as_ref().map(|(keys, _)| *keys);
+        if rewrite && next == Some(rewrite_keys()) { return false; }
         let mut current = self.current.lock().unwrap();
         if *current != next || !self.bound() {
-            if next.is_some_and(|keys| !change(keys, true)) {
+            // Saving or rolling back both settings at once can transfer Ctrl+Alt+E
+            // without releasing it to another application between the two uses.
+            let old = current.filter(|_| self.bound());
+            let take = next == Some(rewrite_keys()) && self.rewrite_bound.load(Ordering::SeqCst);
+            let give = old == Some(rewrite_keys()) && rewrite;
+            if !take && next.is_some_and(|key| !change(key, true)) { return false; }
+            if !give && old.is_some_and(|key| !change(key, false)) {
+                if let Some(key) = next.filter(|_| !take) { change(key, false); }
                 return false;
             }
-            if let Some(old) = current.filter(|old| Some(*old) != next && self.bound()) {
-                change(old, false);
-            }
+            if give || take { self.rewrite_bound.store(give, Ordering::SeqCst); }
             *current = next;
         }
         *self.label.lock().unwrap() = wanted.map_or_else(|| "停用".into(), |(_, name)| name);
@@ -2034,7 +2044,7 @@ fn main() {
                         } else {
                             session.script_held.store(false, Ordering::SeqCst);
                         }
-                    } else if *keys == rewrite_keys() {
+                    } else if *keys == rewrite_keys() && app.state::<Keys>().rewrite_bound.load(Ordering::SeqCst) {
                         if pressed {
                             rewrite_key(app);
                         }
@@ -2201,11 +2211,50 @@ mod tests {
             assert_eq!(key, chord);
             held.replace(on) != on
         };
-        assert!(keys.bind_recording(Some((chord, hotkey::REWRITE.label())), change));
-        assert!(keys.sync_rewrite(false, held.get(), change));
+        assert!(keys.bind_recording(Some((chord, hotkey::REWRITE.label())), false, change));
+        assert!(keys.sync_rewrite(false, change));
         assert!(held.get(), "Ctrl+Alt+E is the recording key");
-        assert!(keys.bind_recording(None, change));
+        assert!(!keys.rewrite_bound.load(Ordering::SeqCst));
+        assert!(keys.bind_recording(None, false, change));
         assert!(!held.get());
+    }
+
+    #[test]
+    fn recording_and_rewrite_transfer_the_key_in_place_and_can_roll_back() {
+        let keys = Keys::new();
+        let record = || Some((rewrite_keys(), hotkey::REWRITE.label()));
+        assert!(keys.sync_rewrite(true, |key, on| key == rewrite_keys() && on));
+        let unchanged = |_, _| panic!("the chord should stay registered");
+        assert!(!keys.bind_recording(record(), true, unchanged));
+        assert!(keys.bind_recording(record(), false, unchanged));
+        assert!(keys.sync_rewrite(false, unchanged));
+        assert!(!keys.rewrite_bound.load(Ordering::SeqCst));
+        assert!(keys.bind_recording(None, true, unchanged));
+        assert!(keys.sync_rewrite(true, unchanged));
+        assert!(keys.rewrite_bound.load(Ordering::SeqCst));
+        assert!(!keys.sync_rewrite(false, |_, _| false));
+        assert!(keys.rewrite_bound.load(Ordering::SeqCst));
+        assert!(keys.sync_rewrite(false, |key, on| key == rewrite_keys() && !on));
+    }
+
+    #[test]
+    fn an_occupied_rewrite_chord_keeps_the_previous_recording_key() {
+        let keys = Keys::new();
+        let old = hotkey::DEFAULT;
+        assert!(keys.bind_recording(Some((old.shortcut_unchecked(), old.label())), false, |_, on| on));
+        assert!(!keys.bind_recording(Some((rewrite_keys(), hotkey::REWRITE.label())), false, |_, _| false));
+        assert!(!keys.sync_rewrite(true, |_, _| false));
+        assert_eq!(keys.label(), old.label());
+        assert!(keys.bound());
+        assert!(!keys.rewrite_bound.load(Ordering::SeqCst));
+        // A refusal to release the previous key also leaves it as the only recording key.
+        let held = std::cell::Cell::new(false);
+        assert!(!keys.bind_recording(Some((rewrite_keys(), hotkey::REWRITE.label())), false, |key, on| {
+            if key != rewrite_keys() { return false; }
+            held.replace(on) != on
+        }));
+        assert!(!held.get());
+        assert_eq!(keys.label(), old.label());
     }
 
     #[test]
