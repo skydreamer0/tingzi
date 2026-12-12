@@ -64,6 +64,12 @@ pub struct UpdateState {
 
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 
+impl UpdateState {
+    fn fresh_since(&self, previous: u64) -> bool {
+        self.checked != 0 && self.checked != previous
+    }
+}
+
 /// The numbers of a version such as `v0.8.1`; None for anything else, including pre-releases.
 fn parts(version: &str) -> Option<Vec<u64>> {
     let numbers = version.trim().trim_start_matches(['v', 'V']);
@@ -262,6 +268,7 @@ pub fn start(app: &AppHandle) {
 
 fn look(app: &AppHandle, asked: &mut Option<String>) {
     let mut record = load();
+    let last_check = record.checked;
     let earlier = record.latest.as_ref().map(|release| release.version.clone());
     let tried = now();
     let state = if automatic_check_due(&record, tried) {
@@ -272,10 +279,11 @@ fn look(app: &AppHandle, asked: &mut Option<String>) {
             state(record)
         })
     } else { state(record) };
-    let Some(offered) = state.offered.clone() else { return };
-    if earlier.as_deref() != Some(&offered.version) {
+    // An open About page needs the successful check time even without an offer.
+    if state.fresh_since(last_check) {
         let _ = app.emit("update", &state);
     }
+    let Some(offered) = state.offered.clone() else { return };
     if asked.as_deref() == Some(&offered.version) {
         return;
     }

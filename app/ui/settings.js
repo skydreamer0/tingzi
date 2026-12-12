@@ -622,6 +622,7 @@ function store(control) {
         if (valueOf(control) === submittedValue) {
           if (control.type === 'checkbox') control.checked = accepted.get(control.id);
           else control.value = accepted.get(control.id);
+          if (control.id === 'float-mode') showFloatPreview();
         }
         say(String(reason));
       }
@@ -861,10 +862,7 @@ byId('hotkey-off').addEventListener('click', () => {
 });
 
 // Microphone test
-byId('float-mode').addEventListener('change', () => {
-  showFloatPreview();
-  queueMicrotask(() => storing.then(showFloatPreview));
-});
+byId('float-mode').addEventListener('change', showFloatPreview);
 const micTest = byId('mic-test');
 let micRound = null;
 let micAction = Promise.resolve();

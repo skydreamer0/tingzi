@@ -233,7 +233,7 @@ pub(crate) fn extra_shortcuts_follow(app: &AppHandle, prefs: &Settings) -> Resul
             let handle = app_handle.clone();
             let _ = app_handle.run_on_main_thread(move || {
                 let session = handle.state::<Session>();
-                if session.right_alt_visit.load(Ordering::SeqCst) != config
+                if handle.state::<Keys>().capturing() || session.right_alt_visit.load(Ordering::SeqCst) != config
                     || session.run.load(Ordering::SeqCst) != run || point != Spot::current()
                     || foreground_visit(point) != Some(visit) || !sys::right_alt_target_ready()
                     || point != Spot::current() || foreground_visit(point) != Some(visit)
@@ -1740,6 +1740,7 @@ pub struct Keys {
     current: Mutex<Option<Shortcut>>,
     label: Mutex<String>,
     bound: AtomicBool,
+    capturing: AtomicBool,
     // The event handler must not wait for a lock held across a system registration.
     recording_id: AtomicU32,
     rewrite_bound: AtomicBool,
@@ -1749,7 +1750,8 @@ impl Keys {
     fn new() -> Self {
         Self {
             current: Mutex::new(None), label: Mutex::new("停用".into()),
-            bound: AtomicBool::new(false), recording_id: AtomicU32::new(u32::MAX),
+            bound: AtomicBool::new(false), capturing: AtomicBool::new(false),
+            recording_id: AtomicU32::new(u32::MAX),
             rewrite_bound: AtomicBool::new(false),
         }
     }
@@ -1764,7 +1766,26 @@ impl Keys {
     }
 
     fn owns_recording(&self, key: Shortcut) -> bool {
-        self.bound() && self.recording_id.load(Ordering::SeqCst) == key.id()
+        !self.capturing() && self.bound() && self.recording_id.load(Ordering::SeqCst) == key.id()
+    }
+
+    fn capturing(&self) -> bool {
+        self.capturing.load(Ordering::SeqCst)
+    }
+
+    fn reject_recording_key(&self) {
+        self.recording_id.store(u32::MAX, Ordering::SeqCst);
+    }
+
+    fn finish_capture(&self, restored: bool) {
+        if !restored { self.reject_recording_key(); }
+        self.capturing.store(false, Ordering::SeqCst);
+    }
+
+    fn resume(&self, app: &AppHandle) -> bool {
+        let restored = self.rebind(app, &Settings::load());
+        self.finish_capture(restored);
+        restored
     }
 
     /// Lets go of the shortcut while the settings page listens for new keys, so pressing the current ones does not start a recording.
@@ -1775,6 +1796,7 @@ impl Keys {
             if !change_shortcut(app, keys, false) { return false; }
             self.bound.store(false, Ordering::SeqCst);
         }
+        self.capturing.store(true, Ordering::SeqCst);
         true
     }
 
@@ -1807,8 +1829,9 @@ impl Keys {
             }
             if give || take { self.rewrite_bound.store(give, Ordering::SeqCst); }
             *current = next;
-            self.recording_id.store(next.map_or(u32::MAX, |key| key.id()), Ordering::SeqCst);
         }
+        // u32::MAX is outside the set of modifier/key IDs supported by hotkey.rs.
+        self.recording_id.store(next.map_or(u32::MAX, |key| key.id()), Ordering::SeqCst);
         *self.label.lock().unwrap() = wanted.map_or_else(|| "停用".into(), |(_, name)| name);
         self.bound.store(true, Ordering::SeqCst);
         true
@@ -2045,6 +2068,7 @@ fn main() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, keys, event| {
                     let pressed = event.state() == ShortcutState::Pressed;
+                    if pressed && app.state::<Keys>().capturing() { return; }
                     if *keys == script_keys() && app.state::<Session>().next_script_bound.load(Ordering::SeqCst) {
                         let session = app.state::<Session>();
                         if pressed {
@@ -2141,7 +2165,9 @@ fn main() {
                 window.state::<panel::MicTest>().stop();
                 // Closed while it listened for new keys: the page never got to give the shortcut back.
                 // Does nothing when the shortcut is already held.
-                window.state::<Keys>().rebind(window.app_handle(), &Settings::load());
+                if !window.state::<Keys>().resume(window.app_handle()) {
+                    report::note("關閉設定後無法恢復錄音快捷鍵");
+                }
             }
             // A minimised window is parked far off screen; that is not a place the user chose.
             if let (WindowEvent::Moved(to), "capsule") = (event, window.label()) {

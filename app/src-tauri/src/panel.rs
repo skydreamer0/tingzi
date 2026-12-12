@@ -123,7 +123,7 @@ pub fn load_settings(app: AppHandle) -> Panel {
         zhuyin: Zhuyin::load(),
         startup: starts_at_login(),
         microphones: audio::microphones(),
-        shortcut_bound: keys.bound(),
+        shortcut_bound: crate::shortcut(&prefs).is_none_or(|(key, _)| keys.owns_recording(key)),
         api_key_set: crate::secret::exists(),
         refine_key_set: crate::secret::refine_exists(),
         version: env!("CARGO_PKG_VERSION"),
@@ -156,7 +156,7 @@ pub fn capture_shortcut(app: AppHandle, on: bool) -> Result<(), String> {
     if on {
         require_released(&app)?;
         if !keys.suspend(&app) { return Err("無法暫停錄音快捷鍵，請稍後再試。".into()); }
-    } else if !keys.rebind(&app, &Settings::load()) {
+    } else if !keys.resume(&app) {
         return Err("錄音快捷鍵未能註冊，請按「變更」換一組。".into());
     }
     Ok(())
@@ -240,31 +240,34 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
     // The page saves after every change; a shortcut another program already held must not block the other choices.
     let same_keys = before.hotkey() == prefs.hotkey();
     if !same_keys { require_released(&app)?; }
-    if !keys.rebind(&app, &prefs) && !same_keys {
+    let registered = (same_keys && keys.capturing()) || keys.rebind(&app, &prefs);
+    if !registered && !same_keys {
         let taken = prefs.hotkey();
         return Err(match crate::free_keys(&app, taken) {
             Some(free) => format!("{} 已被其他程式或系統占用，請換一組，例如 {}。", taken.label(), free.label()),
             None => format!("{} 已被其他程式或系統占用，請換一組。", taken.label()),
         });
     }
+    let rollback = |mut problem: String| {
+        // If the old chord has been taken, a rejected key must not start recording.
+        let restored = keys.rebind(&app, &before);
+        if !restored { keys.reject_recording_key(); }
+        let rewrite = restored && crate::rewrite_follows(&app, &before);
+        let extra = crate::extra_shortcuts_follow(&app, &before);
+        if !rewrite || extra.is_err() {
+            problem.push_str("無法恢復全部快捷鍵，請重新開啟設定確認。");
+        }
+        problem
+    };
     if let Err(problem) = crate::extra_shortcuts_follow(&app, &prefs) {
-        keys.rebind(&app, &before);
-        let _ = crate::extra_shortcuts_follow(&app, &before);
-        return Err(problem);
+        return Err(rollback(problem));
     }
     if !crate::rewrite_follows(&app, &prefs) {
-        keys.rebind(&app, &before);
-        let _ = crate::extra_shortcuts_follow(&app, &before);
-        return Err(format!("{} 已被其他程式占用，暫時無法用語音改寫選取的文字。", crate::hotkey::REWRITE.label()));
+        return Err(rollback(format!("無法套用 {} 的語音改寫設定。", crate::hotkey::REWRITE.label())));
     }
     let file_verified = match prefs.store_file() {
         Ok(verified) => verified,
-        Err(_) => {
-            keys.rebind(&app, &before);
-            crate::rewrite_follows(&app, &before);
-            let _ = crate::extra_shortcuts_follow(&app, &before);
-            return Err("無法安全寫入設定，原檔未被取代。".into());
-        }
+        Err(_) => return Err(rollback("無法安全寫入設定，原檔未被取代。".into())),
     };
     let shared = crate::sys::share_with_text_service(prefs.simplified, prefs.appearance);
     let zhuyin_write = zhuyin.save();
