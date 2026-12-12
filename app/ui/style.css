@@ -155,6 +155,7 @@ html, body { background: transparent; }
 }
 @media (prefers-reduced-motion: no-preference) {
   [data-capturing] .meter { display: block; }
+  #level[data-signal] { transition: transform var(--motion-meter) linear; }
 }
 /* Scaled rather than resized, so following the microphone does not lay the pill out again many times a second. */
 #level {
@@ -163,7 +164,6 @@ html, body { background: transparent; }
   background: var(--accent);
   transform: scaleX(0);
   transform-origin: left;
-  transition: transform var(--motion-meter) linear;
 }
 /* It fills from the keycap's side, the way the pill grows. */
 [data-side="right"] #level { transform-origin: right; }
@@ -281,7 +281,7 @@ html, body { background: transparent; }
   #level, .key-face, .key-bar, .tools .tool { transition: none; }
   .tools .tool { transform: none; }
   .mic:hover .key-face, .mic:active .key-face, .mic.tap .key-face { transform: none; }
-  [data-state] .key-bar { transform: none; animation: none; }
+  [data-state] .key-bar { transform: none; animation: none; transition: none; }
   [data-layout="docked"][data-state="done"] .done-badge { animation-name: badge-fade; }
 }
 @keyframes badge-fade {

@@ -69,11 +69,17 @@ const CARD_MS = motion('fast', 140);
 // Latest microphone level (square-rooted) and what the bars currently show.
 let heard = 0, shown = 0, frame = 0, tapTimer = 0, levelAt = 0;
 
+// Clearing a sample must also stop the transition from the previous reading.
+function setMeter(width) {
+  level.toggleAttribute('data-signal', width > 0);
+  level.style.transform = width == null ? '' : `scaleX(${width.toFixed(3)})`;
+}
+
 // Fast attack, slower release, so the bars fall back instead of flickering.
 function releaseStaleLevel() {
   if (heard > 0 && performance.now() - levelAt > 150) {
     heard = 0;
-    level.style.transform = 'scaleX(0.000)';
+    setMeter(0);
   }
 }
 
@@ -93,7 +99,7 @@ function stopBars() {
   cancelAnimationFrame(frame);
   frame = 0;
   heard = shown = 0;
-  level.style.transform = '';
+  setMeter(null);
   key.style.removeProperty('--level');
 }
 
@@ -169,7 +175,6 @@ function render() {
   mic.setAttribute('aria-pressed', String(state === 'recording'));
   mic.setAttribute('aria-label', micLabels[state] || '開始錄音');
   mic.title = mic.getAttribute('aria-label');
-  if (state !== 'recording') level.style.transform = '';
 }
 
 const dictating = state => state === 'recording' || state === 'working';
@@ -179,7 +184,7 @@ function receive(next) {
   if (next.recording_id < voice.recording_id) return;
   const was = voice.state;
   // Recognition is over: the bars ease back from wherever the wave left them, rather than jump.
-  const held = was === 'working' && next.state !== 'working' && !still.matches ? bars.map(bar => getComputedStyle(bar).transform) : null;
+  const held = was === 'working' && !dictating(next.state) && !still.matches ? bars.map(bar => getComputedStyle(bar).transform) : null;
   const capturing = next.state === 'recording' && next.capturing;
   const wasCapturing = was === 'recording' && voice.capturing;
   if (capturing && (!wasCapturing || next.recording_id !== voice.recording_id)) {
@@ -433,15 +438,14 @@ listen('captions', event => {
 listen('hidden', () => { clearTimeout(fadeTimer); capsule.classList.remove('fade-in', 'fade-out'); capsule.removeAttribute('data-captions'); capsule.classList.add('gone'); });
 // A dictation started with the editor open: its card fades first, then Rust shrinks the window to the slim pill.
 listen('shorten', () => { if (!still.matches && capsule.dataset.layout === 'editor') capsule.classList.add('card-closing'); });
-// Keep the mark subtle. The wider meter uses the top 72 dB of the input range
+// Keep the mark subtle. The compact meter uses the top 72 dB of the input range
 // so quiet signals remain legible without adding a floor or changing the recording.
 listen('level', event => {
   if (still.matches || !voice.capturing || voice.state !== 'recording' || event.payload.recording_id !== voice.recording_id) return;
   levelAt = performance.now();
   const peak = Math.min(1, Math.max(0, Number(event.payload.peak) || 0));
   heard = Math.sqrt(peak);
-  const width = Math.max(0, 1 + 20 * Math.log10(peak) / 72);
-  level.style.transform = `scaleX(${width.toFixed(3)})`;
+  setMeter(capsule.dataset.layout === 'compact' ? Math.max(0, 1 + 20 * Math.log10(peak) / 72) : heard);
 });
 
 function applyLook(look) {

@@ -44,6 +44,8 @@ function page() {
     edge: () => node('capsule').dataset.edge,
     capturing: () => node('capsule').attributes.has('data-capturing'),
     meter: () => node('level').style.transform,
+    signal: () => node('level').attributes.has('data-signal'),
+    layout(value) { node('capsule').dataset.layout = value; },
     bars() { vm.runInContext('follow()', context); return node('key').style['--level']; },
     intervals: () => intervals.size,
   };
@@ -72,7 +74,7 @@ test('real levels rise and fall, and stopped or superseded rounds cannot move th
   p.level({ recording_id: 1, peak: 0 });
   assert.equal(p.meter(), 'scaleX(0.000)');
   p.level({ recording_id: 1, peak: 0.25 });
-  assert.match(p.meter(), /^scaleX\(0\.83\d\)$/);
+  assert.equal(p.meter(), 'scaleX(0.500)');
   assert.equal(p.bars(), '0.500');
   p.advance(200);
   assert.equal(p.bars(), '0.425');
@@ -93,16 +95,23 @@ test('real levels rise and fall, and stopped or superseded rounds cannot move th
 
 test('the meter distinguishes quiet input, clamps peaks and starts every round empty', () => {
   const p = page();
+  p.layout('compact');
   p.send({ state: 'recording', recording_id: 4, capturing: true });
   const width = peak => {
     p.level({ recording_id: 4, peak });
     return Number(p.meter().slice(7, -1));
   };
   assert.equal(width(0), 0);
+  assert.equal(p.signal(), false);
   const quiet = width(0.001);
   assert.ok(quiet > 0.1 && quiet < width(0.004));
+  assert.equal(p.signal(), true);
+  p.advance(200);
+  assert.equal(p.signal(), false);
+  assert.equal(p.meter(), 'scaleX(0.000)');
   assert.equal(width(2), 1);
   p.send({ state: 'recording', recording_id: 5, capturing: true });
+  assert.equal(p.signal(), false);
   assert.equal(p.meter(), '');
   p.level({ recording_id: 4, peak: 1 });
   assert.equal(p.meter(), '');
