@@ -79,3 +79,24 @@ test('a stored value the page has no option for shows as the status bar, as the 
   assert.equal(registry.StatusBar, 7);
   assert.equal(p.shown('status-hint'), '1');
 });
+
+test('the update panel distinguishes no result, a previous check and a new release', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../settings.js'), 'utf8');
+  const nodes = new Map();
+  function byId(id) {
+    if (!nodes.has(id)) nodes.set(id, {});
+    return nodes.get(id);
+  }
+  const context = vm.createContext({ byId });
+  vm.runInContext(source.slice(source.indexOf('let update = null;'), source.indexOf("byId('update-check').addEventListener")), context);
+  context.showUpdate({ current: '1.0', checked: 0, offered: null });
+  assert.doesNotMatch(byId('update-title').textContent, /最新版/);
+  assert.equal(byId('update-install').hidden, true);
+  context.showUpdate({ current: '1.0', checked: 100, offered: null });
+  assert.match(byId('update-title').textContent, /上次檢查/);
+  assert.match(byId('update-note').textContent, /1\.0/);
+  context.showUpdate({ current: '1.0', checked: 200, offered: { version: 'v1.1' } });
+  assert.equal(byId('update-title').textContent, '有新版 1.1');
+  assert.equal(byId('update-install').textContent, '開啟下載頁');
+  assert.equal(byId('update-install').hidden, false);
+});
