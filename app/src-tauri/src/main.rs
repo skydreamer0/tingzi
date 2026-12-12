@@ -1740,6 +1740,8 @@ pub struct Keys {
     current: Mutex<Option<Shortcut>>,
     label: Mutex<String>,
     bound: AtomicBool,
+    // The event handler must not wait for a lock held across a system registration.
+    recording_id: AtomicU32,
     rewrite_bound: AtomicBool,
 }
 
@@ -1747,7 +1749,8 @@ impl Keys {
     fn new() -> Self {
         Self {
             current: Mutex::new(None), label: Mutex::new("停用".into()),
-            bound: AtomicBool::new(false), rewrite_bound: AtomicBool::new(false),
+            bound: AtomicBool::new(false), recording_id: AtomicU32::new(u32::MAX),
+            rewrite_bound: AtomicBool::new(false),
         }
     }
 
@@ -1760,14 +1763,19 @@ impl Keys {
         self.bound.load(Ordering::SeqCst)
     }
 
+    fn owns_recording(&self, key: Shortcut) -> bool {
+        self.bound() && self.recording_id.load(Ordering::SeqCst) == key.id()
+    }
+
     /// Lets go of the shortcut while the settings page listens for new keys, so pressing the current ones does not start a recording.
     /// `rebind` takes it back.
-    pub fn suspend(&self, app: &AppHandle) {
+    pub fn suspend(&self, app: &AppHandle) -> bool {
         let current = self.current.lock().unwrap();
         if let Some(keys) = current.filter(|_| self.bound()) {
-            let _ = app.global_shortcut().unregister(keys);
+            if !change_shortcut(app, keys, false) { return false; }
             self.bound.store(false, Ordering::SeqCst);
         }
+        true
     }
 
     /// Switches to the shortcut in `prefs`. Returns false, keeping the old one, when the system refuses the new one.
@@ -1799,6 +1807,7 @@ impl Keys {
             }
             if give || take { self.rewrite_bound.store(give, Ordering::SeqCst); }
             *current = next;
+            self.recording_id.store(next.map_or(u32::MAX, |key| key.id()), Ordering::SeqCst);
         }
         *self.label.lock().unwrap() = wanted.map_or_else(|| "停用".into(), |(_, name)| name);
         self.bound.store(true, Ordering::SeqCst);
@@ -2054,7 +2063,7 @@ fn main() {
                         } else if pressed {
                             paste_last(app);
                         }
-                    } else {
+                    } else if app.state::<Keys>().owns_recording(*keys) {
                         record_key(app, pressed);
                     }
                 })
@@ -2214,6 +2223,7 @@ mod tests {
         assert!(keys.bind_recording(Some((chord, hotkey::REWRITE.label())), false, change));
         assert!(keys.sync_rewrite(false, change));
         assert!(held.get(), "Ctrl+Alt+E is the recording key");
+        assert!(keys.owns_recording(chord));
         assert!(!keys.rewrite_bound.load(Ordering::SeqCst));
         assert!(keys.bind_recording(None, false, change));
         assert!(!held.get());
@@ -2228,8 +2238,10 @@ mod tests {
         assert!(!keys.bind_recording(record(), true, unchanged));
         assert!(keys.bind_recording(record(), false, unchanged));
         assert!(keys.sync_rewrite(false, unchanged));
+        assert!(keys.owns_recording(rewrite_keys()));
         assert!(!keys.rewrite_bound.load(Ordering::SeqCst));
         assert!(keys.bind_recording(None, true, unchanged));
+        assert!(!keys.owns_recording(rewrite_keys()));
         assert!(keys.sync_rewrite(true, unchanged));
         assert!(keys.rewrite_bound.load(Ordering::SeqCst));
         assert!(!keys.sync_rewrite(false, |_, _| false));

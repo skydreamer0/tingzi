@@ -140,15 +140,26 @@ pub fn load_settings(app: AppHandle) -> Panel {
     }
 }
 
+// Hold-to-talk still needs the key-up event to stop the microphone.
+fn require_released(app: &AppHandle) -> Result<(), String> {
+    let held = app.state::<crate::Session>().held_since.lock().unwrap().is_some();
+    if held && crate::busy(app) {
+        return Err("請先放開錄音快捷鍵，再變更或停用。".into());
+    }
+    Ok(())
+}
+
 /// While the page waits for the user to press new keys, the current shortcut is let go so it reaches the page; `on` false takes it back.
 #[tauri::command]
-pub fn capture_shortcut(app: AppHandle, on: bool) {
+pub fn capture_shortcut(app: AppHandle, on: bool) -> Result<(), String> {
     let keys = app.state::<crate::Keys>();
     if on {
-        keys.suspend(&app);
-    } else {
-        keys.rebind(&app, &Settings::load());
+        require_released(&app)?;
+        if !keys.suspend(&app) { return Err("無法暫停錄音快捷鍵，請稍後再試。".into()); }
+    } else if !keys.rebind(&app, &Settings::load()) {
+        return Err("錄音快捷鍵未能註冊，請按「變更」換一組。".into());
     }
+    Ok(())
 }
 
 fn check_engine_change(app: &AppHandle, engine: crate::settings::Engine, prefs: &Settings) -> Result<(),String> {
@@ -228,6 +239,7 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
     let keys = app.state::<crate::Keys>();
     // The page saves after every change; a shortcut another program already held must not block the other choices.
     let same_keys = before.hotkey() == prefs.hotkey();
+    if !same_keys { require_released(&app)?; }
     if !keys.rebind(&app, &prefs) && !same_keys {
         let taken = prefs.hotkey();
         return Err(match crate::free_keys(&app, taken) {
@@ -315,11 +327,16 @@ pub fn set_refine_key(key: String) -> Result<(), String> {
 /// switched off as well; otherwise every later change to the settings would be refused for the missing key.
 /// Returns whether refinement was switched off.
 #[tauri::command]
-pub fn clear_refine_key() -> bool {
+pub fn clear_refine_key(app: AppHandle) -> bool {
     crate::secret::refine_clear();
     let prefs = Settings::load();
     let stranded = (prefs.refine || prefs.rewrite_selection) && crate::refine::problem(&prefs.refine_url, &prefs.refine_model, false).is_some();
-    stranded && Settings { refine: false, rewrite_selection: false, ..prefs }.store().is_ok()
+    let disabled = Settings { refine: false, rewrite_selection: false, ..prefs };
+    if !stranded || disabled.store().is_err() { return false; }
+    if !crate::rewrite_follows(&app, &disabled) {
+        report::note("已關閉語音改寫，但未能釋放改寫快捷鍵");
+    }
+    true
 }
 
 /// Refines the fixed sample with what the page has filled in and the stored key, whether or not Refine is on.

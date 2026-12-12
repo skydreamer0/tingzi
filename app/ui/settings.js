@@ -282,11 +282,13 @@ function showFloatPreview() {
   // A draft engine can still need setup. Describe the one dictation will actually use.
   const active = savedEngine();
   const note = byId('float-mode-note');
-  if (!captions) note.textContent = '極簡只顯示錄音狀態。';
-  else if (panel.prefs.FloatVisibility === 'hidden') note.textContent = '已選「完全隱藏」，錄音時不會自動顯示字幕。';
-  else if (active === 'local' || active === 'api') note.textContent = '目前的辨識方式會在停止錄音後才提供文字，錄音時沒有字幕。';
-  else if (active === 'codex' && !panel.prefs.StreamingAsr) note.textContent = '目前沒有即時字幕。使用 Codex 辨識時，需另開「邊講邊出字」。';
-  else note.textContent = '有即時稿時才展開字幕。是否直接輸入文字由送出方式等設定決定。';
+  let message;
+  if (!captions) message = '極簡只顯示錄音狀態。';
+  else if (panel.prefs.FloatVisibility === 'hidden') message = '已選「完全隱藏」，錄音時不會自動顯示字幕。';
+  else if (active === 'local' || active === 'api') message = '目前的辨識方式會在停止錄音後才提供文字，錄音時沒有字幕。';
+  else if (active === 'codex' && !panel.prefs.StreamingAsr) message = '目前沒有即時字幕。使用 Codex 辨識時，需另開「邊講邊出字」。';
+  else message = '有即時稿時才展開字幕。是否直接輸入文字由送出方式等設定決定。';
+  if (note.textContent !== message) note.textContent = message;
 }
 listen('voice', ({ payload: { state } }) => {
   voiceBusy = state === 'working' || state === 'recording';
@@ -803,7 +805,14 @@ async function stopListening() {
   window.removeEventListener('keydown', onHotkeyKey, true);
   window.removeEventListener('blur', cancelListening);
   await storing;
-  await invoke('capture_shortcut', { on: false });
+  try {
+    await invoke('capture_shortcut', { on: false });
+    panel.shortcut_bound = true;
+  } catch (reason) {
+    panel.shortcut_bound = false;
+    say(String(reason));
+  }
+  showShortcutNote();
   showHotkey();
 }
 function cancelListening() {
@@ -831,7 +840,13 @@ function onHotkeyKey(event) {
 byId('hotkey-change').addEventListener('click', async () => {
   if (listening) return cancelListening();
   listening = true;
-  await invoke('capture_shortcut', { on: true });
+  try {
+    await invoke('capture_shortcut', { on: true });
+  } catch (reason) {
+    listening = false;
+    return say(String(reason));
+  }
+  if (!listening) return;
   const label = byId('hotkey-label');
   label.classList.add('listening');
   label.textContent = '請按下組合…';
