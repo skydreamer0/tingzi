@@ -21,6 +21,7 @@ function page(registry) {
   byId('startup').type = 'checkbox';
   const saves = [];
   const save = ({ zhuyin }) => {
+    if (registry.refuse) throw new Error('拒絕儲存');
     saves.push(structuredClone(zhuyin));
     if (zhuyin.status_hint != null) registry.StatusBar = zhuyin.status_hint;
     return { file_verified: true, unconfirmed: [], startup: false,
@@ -37,13 +38,15 @@ function page(registry) {
     const valueOf = control => control.type === 'checkbox' ? control.checked : control.value;
     const accepted = new Map();
     let storing = Promise.resolve();
+    ${slice('function showFloatPreview()', "listen('voice'")}
     ${slice('function collect(', '\n// Recognition engine')}
     ${slice('function store(control)', "\nbyId('api-key')")}
-    for (const id of ['key-layout', 'line-size', 'status-hint']) accepted.set(id, byId(id).value);
+    for (const id of ['key-layout', 'line-size', 'status-hint', 'float-mode']) accepted.set(id, byId(id).value);
   `, context);
   return {
     change(id, value) { byId(id).value = value; return vm.runInContext(`store(byId(${JSON.stringify(id)}))`, context); },
     shown: id => byId(id).value,
+    preview() { context.showFloatPreview(); return byId('float-preview-caption'); },
     saves,
   };
 }
@@ -58,6 +61,16 @@ test('another choice does not write back the hint the page read when it opened',
   assert.equal(p.shown('status-hint'), '0'); // the page follows what is stored
   await p.change('key-layout', '1');
   assert.equal(registry.StatusBar, 0);
+});
+
+test('a rejected caption choice restores its preview as well as the selector', async () => {
+  const p = page({ StatusBar: 1, refuse: true });
+  const saved = p.change('float-mode', '1');
+  const example = p.preview();
+  assert.equal(example.hidden, false);
+  await saved;
+  assert.equal(p.shown('float-mode'), '0');
+  assert.equal(example.hidden, true);
 });
 
 test('the hint itself is still stored from the page', async () => {

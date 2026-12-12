@@ -445,6 +445,16 @@ mod tests {
         assert!(automatic_check_due(&record, 3 * DAY));
     }
 
+    #[test]
+    fn an_open_settings_page_gets_the_first_success_even_without_a_new_version() {
+        let unchanged = state(Record::default());
+        assert!(!unchanged.fresh_since(0));
+        let checked = state(Record { checked: DAY, ..Record::default() });
+        assert!(checked.offered.is_none());
+        assert!(checked.fresh_since(0));
+        assert!(!checked.fresh_since(DAY));
+    }
+
     fn answer(assets: serde_json::Value) -> serde_json::Value {
         json!({
             "tag_name": "v0.8.0",

@@ -2286,6 +2286,21 @@ mod tests {
     }
 
     #[test]
+    fn saving_another_option_during_key_capture_cannot_start_a_recording() {
+        let keys = Keys::new();
+        let chord = hotkey::DEFAULT.shortcut_unchecked();
+        keys.capturing.store(true, Ordering::SeqCst);
+        assert!(keys.bind_recording(Some((chord, hotkey::DEFAULT.label())), false, |_, on| on));
+        assert!(!keys.owns_recording(chord));
+        keys.finish_capture(true);
+        assert!(keys.owns_recording(chord));
+        keys.finish_capture(false);
+        assert!(!keys.owns_recording(chord));
+        assert!(keys.bind_recording(Some((chord, hotkey::DEFAULT.label())), false, |_, _| panic!()));
+        assert!(keys.owns_recording(chord));
+    }
+
+    #[test]
     fn the_draft_shortcut_is_held_only_while_text_waits() {
         use super::{wants_draft_keys, Phase};
         assert!(wants_draft_keys(Phase::Done, "草稿"));
