@@ -235,10 +235,11 @@ fn check_now() -> Result<UpdateState, String> {
 
 fn state(record: Record) -> UpdateState {
     let current = env!("CARGO_PKG_VERSION");
+    let latest = record.latest.filter(|release| record.checked != 0 && parts(&release.version).is_some());
     UpdateState {
         current,
-        checked: record.checked,
-        offered: record.latest.filter(|latest| newer(current, &latest.version)),
+        checked: if latest.is_some() { record.checked } else { 0 },
+        offered: latest.filter(|release| newer(current, &release.version)),
         installing: INSTALLING.load(Ordering::Relaxed),
     }
 }
