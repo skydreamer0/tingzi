@@ -989,12 +989,36 @@ pub fn owner(window: Option<tauri::WebviewWindow>) -> isize {
 
 /// Restore only our hidden/minimized capsule at its existing location without taking focus.
 pub fn reveal(window: &tauri::WebviewWindow) {
-    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, SW_SHOWNOACTIVATE};
     let Ok(hwnd) = window.hwnd() else { return };
-    let hwnd = handle(hwnd.0 as isize);
+    reveal_capsule(handle(hwnd.0 as isize));
+}
+
+fn reveal_capsule(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, SW_SHOWNOACTIVATE};
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
+/// Native reveal does not update the framework's visibility cache. A subsequent
+/// hide can therefore leave the transparent capsule visible to Windows.
+pub fn conceal(window: &tauri::WebviewWindow) {
+    let _ = window.hide();
+    if let Ok(hwnd) = window.hwnd() {
+        finish_hiding_capsule(handle(hwnd.0 as isize));
+    }
+}
+
+fn finish_hiding_capsule(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_HIDEWINDOW, SWP_NOZORDER};
+    // SAFETY: this is our capsule. Hide it in place, without activating another
+    // window or queuing a delayed hide that could race the next recording.
+    unsafe {
+        if IsWindowVisible(hwnd).as_bool() {
+            let flags = SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+            let _ = SetWindowPos(hwnd, HWND::default(), 0, 0, 0, 0, flags);
         }
     }
 }
@@ -1608,6 +1632,29 @@ pub fn forget_dictations() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_natively_revealed_capsule_can_be_hidden_and_reopened() {
+        use windows::Win32::Foundation::HINSTANCE;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HMENU, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP};
+        // A one-pixel popup owned by this test, off screen and unable to take focus.
+        let class: Vec<u16> = "STATIC".encode_utf16().chain(std::iter::once(0)).collect();
+        let hwnd = unsafe {
+            CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, PCWSTR(class.as_ptr()), PCWSTR::null(),
+                WS_POPUP, -32000, -32000, 1, 1, HWND::default(), HMENU::default(), HINSTANCE::default(), None).unwrap()
+        };
+        let visible = || unsafe { IsWindowVisible(hwnd).as_bool() };
+        for _ in 0..2 {
+            assert!(!visible());
+            reveal_capsule(hwnd);
+            assert!(visible());
+            // The framework may still think this window is hidden after a native reveal.
+            finish_hiding_capsule(hwnd);
+            assert!(!visible(), "the transparent capsule is still visible to Windows");
+            finish_hiding_capsule(hwnd);
+        }
+        unsafe { DestroyWindow(hwnd).unwrap() };
+    }
 
     #[test]
     fn a_virtual_edit_with_no_pid_requires_an_owned_window_in_its_uia_ancestry() {
