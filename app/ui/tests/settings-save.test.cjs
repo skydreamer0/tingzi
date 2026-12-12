@@ -100,3 +100,18 @@ test('the update panel distinguishes no result, a previous check and a new relea
   assert.equal(byId('update-install').textContent, '開啟下載頁');
   assert.equal(byId('update-install').hidden, false);
 });
+
+test('a refused shortcut change leaves the settings page out of key capture', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../settings.js'), 'utf8');
+  let action, message;
+  const control = { addEventListener: (_, callback) => { action = callback; } };
+  const context = vm.createContext({
+    listening: false, byId: () => control, say: text => { message = text; },
+    invoke: async () => { throw '請先放開錄音快捷鍵。'; },
+  });
+  vm.runInContext(source.slice(source.indexOf("byId('hotkey-change').addEventListener"),
+    source.indexOf("byId('hotkey-off').addEventListener")), context);
+  await action();
+  assert.equal(context.listening, false);
+  assert.match(message, /放開/);
+});

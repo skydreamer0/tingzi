@@ -2258,6 +2258,22 @@ mod tests {
     }
 
     #[test]
+    fn failed_unregistration_cannot_route_a_stray_shortcut_to_the_microphone() {
+        let keys = Keys::new();
+        let old = hotkey::DEFAULT.shortcut_unchecked();
+        let other = rewrite_keys();
+        assert!(keys.bind_recording(Some((old, hotkey::DEFAULT.label())), false, |_, on| on));
+        // Registering E succeeds, but releasing the old key and rolling back E both fail.
+        assert!(!keys.bind_recording(Some((other, hotkey::REWRITE.label())), false, |_, on| on));
+        assert!(keys.owns_recording(old));
+        assert!(!keys.owns_recording(other));
+        assert!(!keys.owns_recording(script_keys()));
+        assert!(keys.bind_recording(None, false, |_, _| true));
+        assert!(!keys.owns_recording(old));
+        assert!(!keys.owns_recording(other));
+    }
+
+    #[test]
     fn the_draft_shortcut_is_held_only_while_text_waits() {
         use super::{wants_draft_keys, Phase};
         assert!(wants_draft_keys(Phase::Done, "草稿"));
