@@ -153,7 +153,10 @@ html, body { background: transparent; }
   overflow: hidden;
   display: none;
 }
-[data-state="recording"] .meter { display: block; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-capturing] .meter { display: block; }
+  #level[data-signal] { transition: transform var(--motion-meter) linear; }
+}
 /* Scaled rather than resized, so following the microphone does not lay the pill out again many times a second. */
 #level {
   display: block;
@@ -161,7 +164,6 @@ html, body { background: transparent; }
   background: var(--accent);
   transform: scaleX(0);
   transform-origin: left;
-  transition: transform var(--motion-meter) linear;
 }
 /* It fills from the keycap's side, the way the pill grows. */
 [data-side="right"] #level { transform-origin: right; }
@@ -279,7 +281,7 @@ html, body { background: transparent; }
   #level, .key-face, .key-bar, .tools .tool { transition: none; }
   .tools .tool { transform: none; }
   .mic:hover .key-face, .mic:active .key-face, .mic.tap .key-face { transform: none; }
-  [data-state] .key-bar { transform: none; animation: none; }
+  [data-state] .key-bar { transform: none; animation: none; transition: none; }
   [data-layout="docked"][data-state="done"] .done-badge { animation-name: badge-fade; }
 }
 @keyframes badge-fade {
@@ -308,7 +310,14 @@ html, body { background: transparent; }
 .capsule[data-layout="compact"] .key { width: 30px; height: 30px; margin: -2px 0 0 -2px; }
 .capsule:is([data-layout="compact"], [data-layout="docked"]) :is(.key-base, .key-top) { display: none; }
 .capsule[data-layout="compact"] .status { font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
-.capsule[data-layout="compact"] :is(.tools, .detail, .meter, .streaming-preview, .editor) { display: none; }
+.capsule[data-layout="compact"] :is(.tools, .detail, .streaming-preview, .editor) { display: none; }
+.capsule[data-layout="compact"] .meter { height: 3px; margin-top: 1px; }
+/* A silent or expired sample must not leave the previous stroke height easing out. */
+.capsule[data-layout="compact"][data-state="recording"] .key:not([data-signal]) .key-bar { transition: none; }
+.capsule[data-layout="compact"] #level { transform-origin: left; background: var(--text); }
+@media (forced-colors: active) {
+  .capsule[data-layout="compact"] #level { background: CanvasText; }
+}
 /* The words sit beside the mark, whichever edge the window was dragged to. */
 .capsule[data-layout="compact"] .body { text-align: left; }
 .capsule[data-layout="compact"]:is([data-state="done"], [data-state="sent"]) .status { color: var(--accent-text); }

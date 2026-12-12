@@ -64,6 +64,12 @@ pub struct UpdateState {
 
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 
+impl UpdateState {
+    fn fresh_since(&self, previous: u64) -> bool {
+        self.checked != 0 && self.checked != previous
+    }
+}
+
 /// The numbers of a version such as `v0.8.1`; None for anything else, including pre-releases.
 fn parts(version: &str) -> Option<Vec<u64>> {
     let numbers = version.trim().trim_start_matches(['v', 'V']);
@@ -229,10 +235,11 @@ fn check_now() -> Result<UpdateState, String> {
 
 fn state(record: Record) -> UpdateState {
     let current = env!("CARGO_PKG_VERSION");
+    let latest = record.latest.filter(|release| record.checked != 0 && parts(&release.version).is_some());
     UpdateState {
         current,
-        checked: record.checked,
-        offered: record.latest.filter(|latest| newer(current, &latest.version)),
+        checked: if latest.is_some() { record.checked } else { 0 },
+        offered: latest.filter(|release| newer(current, &release.version)),
         installing: INSTALLING.load(Ordering::Relaxed),
     }
 }
@@ -262,6 +269,7 @@ pub fn start(app: &AppHandle) {
 
 fn look(app: &AppHandle, asked: &mut Option<String>) {
     let mut record = load();
+    let last_check = record.checked;
     let earlier = record.latest.as_ref().map(|release| release.version.clone());
     let tried = now();
     let state = if automatic_check_due(&record, tried) {
@@ -272,10 +280,11 @@ fn look(app: &AppHandle, asked: &mut Option<String>) {
             state(record)
         })
     } else { state(record) };
-    let Some(offered) = state.offered.clone() else { return };
-    if earlier.as_deref() != Some(&offered.version) {
+    // An open About page needs the successful check time even without an offer.
+    if state.fresh_since(last_check) {
         let _ = app.emit("update", &state);
     }
+    let Some(offered) = state.offered.clone() else { return };
     if asked.as_deref() == Some(&offered.version) {
         return;
     }
@@ -443,6 +452,25 @@ mod tests {
         record.tried = 2 * DAY;
         assert!(!automatic_check_due(&record, 3 * DAY - 1));
         assert!(automatic_check_due(&record, 3 * DAY));
+    }
+
+    #[test]
+    fn an_open_settings_page_gets_the_first_success_even_without_a_new_version() {
+        let unchanged = state(Record::default());
+        assert!(!unchanged.fresh_since(0));
+        let latest = read_release(&answer(json!([])), None);
+        let checked = state(Record { checked: DAY, latest, ..Record::default() });
+        assert!(checked.offered.is_none());
+        assert!(checked.fresh_since(0));
+        assert!(!checked.fresh_since(DAY));
+    }
+
+    #[test]
+    fn a_date_without_a_valid_release_is_not_a_confirmed_update_result() {
+        assert_eq!(state(Record { checked: DAY, ..Record::default() }).checked, 0);
+        let mut release = read_release(&answer(json!([])), None).unwrap();
+        release.version = "unknown".into();
+        assert_eq!(state(Record { checked: DAY, latest: Some(release), ..Record::default() }).checked, 0);
     }
 
     fn answer(assets: serde_json::Value) -> serde_json::Value {
