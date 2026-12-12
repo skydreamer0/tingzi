@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 
 function page() {
+  const motion = { matches: false };
   const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
   const nodes = new Map();
   const node = id => {
@@ -24,7 +25,7 @@ function page() {
   const context = vm.createContext({
     window: { __TAURI__: { core: { invoke() {} }, event: { listen(name, fn) { listeners.set(name, fn); } } } },
     document: { querySelector: () => node('capsule'), getElementById: node, createElement: () => node('pending') },
-    matchMedia: () => ({ matches: true }), getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    matchMedia: () => motion, getComputedStyle: () => ({ getPropertyValue: () => '', transform: 'none' }),
     performance: { now: () => now },
     setInterval(fn) { intervals.add(fn); return fn; }, clearInterval(fn) { intervals.delete(fn); },
     setTimeout() {}, clearTimeout() {}, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
@@ -36,6 +37,8 @@ function page() {
   return {
     send(value) { context.next = { message: '', text: '', ...value }; vm.runInContext('receive(next)', context); },
     level(value) { listeners.get('level')({ payload: value }); },
+    reduce(on) { motion.matches = on; motion.onchange?.(); },
+    animating() { return vm.runInContext('!!frame', context); },
     advance(ms) { now += ms; intervals.forEach(fn => fn()); },
     status: () => node('status').textContent,
     edge: () => node('capsule').dataset.edge,
@@ -69,7 +72,7 @@ test('real levels rise and fall, and stopped or superseded rounds cannot move th
   p.level({ recording_id: 1, peak: 0 });
   assert.equal(p.meter(), 'scaleX(0.000)');
   p.level({ recording_id: 1, peak: 0.25 });
-  assert.equal(p.meter(), 'scaleX(0.500)');
+  assert.match(p.meter(), /^scaleX\(0\.83\d\)$/);
   assert.equal(p.bars(), '0.500');
   p.advance(200);
   assert.equal(p.bars(), '0.425');
@@ -86,6 +89,47 @@ test('real levels rise and fall, and stopped or superseded rounds cannot move th
   p.advance(1000);
   p.send({ state: 'error', recording_id: 1, capturing: false, message: '舊錯誤' });
   assert.equal(p.status(), '00:01');
+});
+
+test('the meter distinguishes quiet input, clamps peaks and starts every round empty', () => {
+  const p = page();
+  p.send({ state: 'recording', recording_id: 4, capturing: true });
+  const width = peak => {
+    p.level({ recording_id: 4, peak });
+    return Number(p.meter().slice(7, -1));
+  };
+  assert.equal(width(0), 0);
+  const quiet = width(0.001);
+  assert.ok(quiet > 0.1 && quiet < width(0.004));
+  assert.equal(width(2), 1);
+  p.send({ state: 'recording', recording_id: 5, capturing: true });
+  assert.equal(p.meter(), '');
+  p.level({ recording_id: 4, peak: 1 });
+  assert.equal(p.meter(), '');
+});
+
+test('motion changes during capture stop and resume feedback without restarting the clock', () => {
+  const p = page();
+  p.reduce(true);
+  p.send({ state: 'recording', recording_id: 6, capturing: true });
+  p.level({ recording_id: 6, peak: 1 });
+  assert.equal(p.animating(), false);
+  assert.equal(p.meter(), '');
+  assert.equal(p.edge(), 'recording');
+  p.advance(2000);
+  p.reduce(false);
+  assert.equal(p.animating(), true);
+  assert.equal(p.meter(), '');
+  p.level({ recording_id: 6, peak: 1 });
+  assert.equal(p.meter(), 'scaleX(1.000)');
+  p.reduce(true);
+  assert.equal(p.animating(), false);
+  assert.equal(p.meter(), '');
+  p.advance(1000);
+  assert.equal(p.status(), '00:03');
+  p.send({ state: 'idle', recording_id: 7 });
+  p.reduce(false);
+  assert.equal(p.animating(), false);
 });
 
 test('the outline turns red only while sound is taken, and follows the real state after', () => {
