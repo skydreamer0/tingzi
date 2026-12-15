@@ -60,7 +60,7 @@ cargo build --release
 
 要看開發版在做什麼，在 `app/src-tauri` 執行 `dev-run.cmd`（先用 `cargo build` 建出 `target\debug\Tingzi.exe`）。腳本用 `TINGZI_RECORD_KEY` 讓開發版使用自己的單一執行個體名稱，不會把要求轉給已安裝的浮窗，兩者可同時開著。程式停住的原因與離開碼留在同一個視窗裡。
 
-未設定 `TINGZI_RECORD_KEY` 時，腳本預設用 `devbuild`，錄音鍵是 `D`。開發版取變數值開頭的英文字母（`A`–`Z`，不分大小寫）當錄音鍵；儲存的修飾鍵若包含 Ctrl、Alt 或 Windows 鍵，就沿用該組合，否則使用預設的 Ctrl＋Alt。單一執行個體名稱分開，並不代表快捷鍵也分開：如果完整組合和已安裝版本相同，就會衝突。請選一個未被佔用的組合，例如在命令提示字元中把錄音鍵改成 `T`：
+未設定 `TINGZI_RECORD_KEY` 時，腳本預設用 `devbuild`，錄音鍵是 `D`。開發版取變數值開頭的英文字母（`A`–`Z`，不分大小寫）當錄音鍵；儲存的修飾鍵若包含 Ctrl、Alt 或 Windows 鍵，就沿用該組合，否則使用預設的 Ctrl＋Alt。單一執行個體名稱分開，並不代表快捷鍵也分開：如果完整組合和已安裝版本相同，就會衝突。聽字也保留 Ctrl＋Alt＋E（語音改寫）、Ctrl＋Alt＋V（貼入草稿）與 Alt＋Shift＋Z（貼上上一則）；如果沿用的修飾鍵會組成其中一組，請改選其他字母。例如，在命令提示字元中把錄音鍵改成 `T`：
 
 ```bat
 set "TINGZI_RECORD_KEY=T"
