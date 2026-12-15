@@ -39,11 +39,23 @@ Claudio 移植（B2）分兩件事判定：**程式移植完成度**看聽字的
 
 ## 二、服務接入可用性
 
-依據 Claude Code 官方文件（2026-12-04 查閱）：
+依據 Claude Code 官方文件（2026-12-04 查閱，2026-12-13 複查未見改變）：
 
 - [語音聽寫](https://code.claude.com/docs/en/voice-dictation)：只在 Claude Code 命令列與 VS Code 擴充裡、用 Claude 帳號登入時可用，語音只進它自己的提示輸入框。支援的語言清單**沒有中文**；設定不支援的語言時會改用英文。轉錄不計入訂閱用量。
 - [憑證使用規範](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)：訂閱登入只供 Claude Code 與 Anthropic 自己的應用程式使用；第三方開發者不得在自己的程式提供 Claude 登入、不得以使用者的訂閱憑證轉送請求，也不得收集、儲存或轉介 Claude 的憑證或工作階段權杖。Anthropic 可不經通知執行限制。
 - [Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview)：「除非事先核准」，第三方不得提供 Claude 登入；SDK 只收文字，沒有音訊輸入。
+
+### 2026-12-13 逐字複查
+
+`Authentication and credential use` 一節的原文（英文）如下，判定都以這段為準：
+
+> Developers building products or services that interact with Claude's capabilities, including those using the Agent SDK, should use API key authentication through Claude Console or a supported cloud provider. **Anthropic does not permit third-party developers to offer Claude.ai login into their own applications, or to route requests through Free, Pro, Max, or Ultra plan credentials on behalf of their users.** Moreover, developers may not collect, store, or intermediate Claude.ai credentials or session tokens — sign-in to a Claude account must complete through Anthropic's own flow.
+
+同段另有一句畫出「使用者自己用官方程式」的界線，聽字的本機診斷只能停在這一側：
+
+> Nor does it prevent an end user from signing in to the unmodified Claude Code binary with their own Claude subscription, including where a platform hosts Claude Code as described under *Can customers offer Claude Code in their products?* above.
+
+語音聽寫頁把「只在 claude.ai 帳號登入時可用」寫成可驗證的條件：設了 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`apiKeyHelper`，或改用 Amazon Bedrock、Google Cloud's Agent Platform、Microsoft Foundry 時，`/voice` 直接拒絕，訊息是 `/voice needs a Claude subscription` 與 `/voice isn't available with <provider>`；組織政策也可能關掉它（`Voice mode is disabled by your organization's policy`）。雲端工作階段與 SSH 工作階段因沒有本機麥克風而不可用，VS Code Remote（含 SSH、Dev Containers、Codespaces）同理。文件的語言表目前是 20 種（`cs da de el en es fr hi id it ja ko nl no pl pt ru sv tr uk`），不含 `zh` 或任何中文變體；`language` 設成表外語言會在啟用 `/voice` 時警告並回退英文。全文沒有端點、SDK 或第三方呼叫方式。
 
 | 入口 | 做法 | 官方是否允許第三方 | 風險 | 可用性 |
 | --- | --- | --- | --- | --- |
