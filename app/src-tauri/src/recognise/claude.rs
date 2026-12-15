@@ -20,8 +20,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Why the engine is offered as unavailable: Claude's dictation is limited to Claude Code's own
+/// prompt box, the terms forbid a third-party app from using a subscription login, and the
+/// official voice does not take Chinese. This is a service boundary, not a feature still missing.
+/// Evidence and the re-open conditions: `docs/specs/claude-service-access.md`.
 pub(crate) const PRODUCT_UNAVAILABLE: &str =
-    "此版本未開放 Claude 語音辨識，不會讀取 Claude Code 的登入或傳送錄音。請選其他辨識方式。";
+    "此版本未開放 Claude 語音辨識：Anthropic 沒有開放給第三方應用的語音辨識入口，訂閱的語音只在 Claude Code 自己裡可用，條款也不允許其他程式代用使用者的登入。聽字不會讀取 Claude Code 的登入，也不會傳送錄音。請選其他辨識方式。";
 pub(crate) const WAV_UNSUPPORTED: &str = "Claude 目前沒有音檔辨識入口。";
 const REWRITE_UNSUPPORTED: &str = "Claude 目前沒有語音改寫入口。";
 
