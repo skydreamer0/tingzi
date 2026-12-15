@@ -8,6 +8,8 @@
 
 ## [尚未發行]
 
+## [0.12.1] - 2026-12-15
+
 ### 變更
 
 - 設定頁選不到 Claude 辨識時，說明改成指出這是服務端的限制：Anthropic 沒有開放給第三方應用的語音辨識入口，訂閱的語音只在 Claude Code 自己裡可用；不再讓人以為再等一版就會開放。
@@ -270,7 +272,8 @@
 - 語音：以自訂詞校正同音字、取代規則，以及依程式套用不同設定。
 - 語音：保留最近 50 則辨識紀錄，Alt＋Shift＋Z 可以再次貼上上一則。
 
-[尚未發行]: https://github.com/skydreamer0/tingzi/compare/v0.12.0...HEAD
+[尚未發行]: https://github.com/skydreamer0/tingzi/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/skydreamer0/tingzi/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/skydreamer0/tingzi/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/skydreamer0/tingzi/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/skydreamer0/tingzi/compare/v0.9.0...v0.10.0
