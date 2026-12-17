@@ -1381,6 +1381,12 @@ pub fn install() -> Option<PathBuf> {
         return Some(folder);
     }
     let programs = PathBuf::from(std::env::var_os("ProgramFiles")?).join("Tingzi");
+    newest_version_folder(&programs)
+}
+
+/// The newest version folder under `programs`, compared by number so `v0.10.0` outranks `v0.9.0`.
+/// Folders without a `v<num>.<num>...` name, such as a development build's, are not versions.
+fn newest_version_folder(programs: &std::path::Path) -> Option<PathBuf> {
     let mut versions: Vec<(Vec<u32>, PathBuf)> = std::fs::read_dir(programs)
         .ok()?
         .flatten()
@@ -1654,6 +1660,26 @@ mod tests {
             finish_hiding_capsule(hwnd);
         }
         unsafe { DestroyWindow(hwnd).unwrap() };
+    }
+
+    #[test]
+    fn the_newest_version_folder_is_chosen_by_number_not_by_name() {
+        let root = tempfile::tempdir().unwrap();
+        for folder in ["v0.9.0", "v0.10.0", "v0.7.7", "dev"] {
+            std::fs::create_dir_all(root.path().join(folder)).unwrap();
+        }
+        let newest = |root: &std::path::Path| {
+            newest_version_folder(root).map(|folder| folder.file_name().unwrap().to_string_lossy().into_owned())
+        };
+        // By name, v0.9.0 sorts after v0.10.0, so an upgrade would pick the older copy to start at login.
+        assert_eq!(newest(root.path()), Some("v0.10.0".to_string()));
+        // A development folder is not a version; removing the newest one falls back to the next.
+        std::fs::remove_dir(root.path().join("v0.10.0")).unwrap();
+        assert_eq!(newest(root.path()), Some("v0.9.0".to_string()));
+        for folder in ["v0.9.0", "v0.7.7"] {
+            std::fs::remove_dir(root.path().join(folder)).unwrap();
+        }
+        assert_eq!(newest(root.path()), None, "only a development folder is left");
     }
 
     #[test]

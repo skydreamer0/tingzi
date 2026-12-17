@@ -899,3 +899,34 @@ mod tests {
         assert!(Settings { modifiers: 5, record_key: u32::from(b'Z'), ..Settings::default() }.problem().is_some());
     }
 }
+
+/// Windows can hold the settings file open while another process renames onto it. That is the
+/// one platform where the replacement is denied instead of silently truncating, so the guard is
+/// only provable there.
+#[cfg(all(test, windows))]
+mod windows_locked_file {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn a_locked_settings_file_is_refused_then_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let initial = r#"{"RecordKey":84,"Engine":"local","Future":"保留"}"#;
+        std::fs::write(&file, initial).unwrap();
+        let next = Settings { record_key: 82, ..Settings::default() };
+        // FILE_SHARE_READ alone: the preflight read still works, the rename onto it does not.
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(&file).unwrap();
+        assert_eq!(Settings::read_for_edit(&file).unwrap().1.record_key, 84);
+        let failure = next.store_file_at(&file, true).expect_err("a locked destination must refuse replacement");
+        assert!(matches!(failure.raw_os_error(), Some(5 | 32)), "expected a Windows lock denial, got {failure}");
+        assert_eq!(std::fs::read(&file).unwrap(), initial.as_bytes());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "the failed draft must be gone");
+        drop(lock);
+
+        assert!(next.store_file_at(&file, true).unwrap());
+        let (raw, reread) = Settings::read_for_edit(&file).unwrap();
+        assert_eq!(reread.record_key, 82);
+        assert_eq!(raw["Future"], "保留");
+    }
+}
