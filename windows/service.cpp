@@ -183,22 +183,18 @@ class Service final:public ITfTextInputProcessorEx, public ITfKeyEventSink, publ
         if(now<refreshEnglishAfter)return;
         refreshEnglishAfter=now+250;
         const bool chosen=!(activationFlags&(TF_TMAE_SECUREMODE|TF_TMAE_COMLESS|TF_TMAE_CONSOLE)) && englishLockForProcess();
-        if(chosen!=englishLocked){englishLocked=chosen;indicateMode();}
+        if(chosen!=englishLocked){englishLocked=chosen;clearWidth();indicateMode();}
     }
-    // Letters, digits and the space bar come out full-width while this is on; Shift+Space switches it.
-    // Every program shares the choice, and it is kept for the next sign-in.
+    // Per-focus, one-shot shape. Never inherit a persistent FullWidth setting from older versions.
     bool fullWidth=false;
-    void loadFullWidth(){
-        DWORD on=0,bytes=sizeof(on);
-        fullWidth=RegGetValueW(HKEY_CURRENT_USER,tingzi::engineKey,L"FullWidth",RRF_RT_REG_DWORD,nullptr,&on,&bytes)==ERROR_SUCCESS && on;
-    }
-    void saveFullWidth() const {
-        const DWORD on=fullWidth?1:0;
-        RegSetKeyValueW(HKEY_CURRENT_USER,tingzi::engineKey,L"FullWidth",REG_DWORD,&on,sizeof(on));
+    void clearWidth(){
+        if(!fullWidth)return;
+        fullWidth=false;
+        indicateMode();statusBar.update();
     }
     // Full-width cannot change in the middle of a composition or a list, the same as with Shift+Space.
     bool canChangeWidth() const {return !losingFocus && input && !input->active() && !input->selecting();}
-    void switchWidth(){fullWidth=!fullWidth;saveFullWidth();indicateMode();refreshStatusBar();briefHint();}
+    void switchWidth(){fullWidth=!fullWidth;indicateMode();refreshStatusBar();briefHint();}
     // GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION. Windows' own Shift+Space ("shape toggle") for Traditional
     // Chinese changes its full-shape flag before the key reaches this input method, so the flag is followed too.
     static constexpr GUID conversionId={0xccf05dd8,0x4a87,0x11d7,{0xa6,0xe2,0x00,0x06,0x5b,0x84,0x43,0x5c}};
@@ -310,12 +306,12 @@ private:
     bool widthSwitch(ITfContext* c,WPARAM k) const {
         return k==VK_SPACE && (GetKeyState(VK_SHIFT)&0x8000) && !otherModifier() && c && canChangeWidth();
     }
-    static WPARAM printable(WPARAM k,LPARAM flags,bool wide) {
+    static WPARAM printable(WPARAM k,LPARAM flags) {
         BYTE state[256];wchar_t typed[4];
         // Flag 4 asks Windows to translate without disturbing dead-key state.
         if(!GetKeyboardState(state) || ToUnicode(UINT(k),UINT((flags>>16)&0xff),state,typed,4,4)!=1)return 0;
         if(typed[0]<0x20 || typed[0]>0x7e)return 0;
-        return wide?fullWidthOf(typed[0]):typed[0];
+        return typed[0];
     }
     static WPARAM withShift(WPARAM k){return (GetKeyState(VK_SHIFT)&0x8000)?(k|shiftKey):k;}
     static bool shift(WPARAM k){return k==VK_SHIFT || k==VK_LSHIFT || k==VK_RSHIFT;}
@@ -560,9 +556,9 @@ private:
         if(!chinese){
             if(otherModifier())return 0;
             if(!input->active()){
-                // With nothing being composed, English keys go to the program, full-width when that is on.
+                // With no preedit, English keys normally pass through; intercept one printable key when armed.
                 if(!fullWidth || input->selecting())return 0;
-                const WPARAM ch=printable(key,flags,true);
+                const WPARAM ch=printable(key,flags);
                 return ch?literalKey|ch:0;
             }
             if(c!=composingIn.Get())return 0;
@@ -574,7 +570,7 @@ private:
                 return caretEndKey;
             default:
                 if(input->selecting())return 0;
-                const WPARAM ch=printable(key,flags,fullWidth);
+                const WPARAM ch=printable(key,flags);
                 return ch?letterKey|ch:0;
             }
         }
@@ -586,13 +582,13 @@ private:
         }
         const WPARAM typed=withShift(key);
         if(fullWidth && (typed&shiftKey) && key>='A' && key<='Z' && input->active() && input->wants(letterKey|key)){
-            // A capital typed into a Chinese sentence is full-width too.
-            const WPARAM ch=printable(key,flags,true);
+            // Keep shifted letters raw until the final composition commits.
+            const WPARAM ch=printable(key,flags);
             if(ch)return letterKey|ch;
         }
         if(input->wants(typed))return typed;
         if(fullWidth && !input->active() && !input->selecting()){
-            const WPARAM ch=printable(key,flags,true);
+            const WPARAM ch=printable(key,flags);
             if(ch)return literalKey|ch;
         }
         return 0;
@@ -626,7 +622,7 @@ public:
     void forgetRetired(KeyEdit* edit){
         retiringEdits.erase(std::remove(retiringEdits.begin(),retiringEdits.end(),edit),retiringEdits.end());
     }
-    InputMode inputMode() const override {return {chinese,fullWidth,englishLocked};}
+    InputMode inputMode() const override {return {chinese,fullWidth,englishLocked,configuredSimplifiedOutput()};}
     // The taskbar indicator's choices; a Chinese list being picked from keeps its mode, like Shift.
     void chooseChinese(bool on) override {
         if(englishLocked || !input || input->selecting() || chinese==on)return;
@@ -635,6 +631,12 @@ public:
     void chooseFullWidth(bool on) override {
         if(englishLocked || !canChangeWidth() || fullWidth==on)return;
         switchWidth();
+    }
+    void chooseSimplified(bool on) override {
+        if(englishLocked || !canChangeWidth())return;
+        const DWORD value=on?1:0;
+        if(RegSetKeyValueW(HKEY_CURRENT_USER,tingzi::engineKey,L"SimplifiedOutput",REG_DWORD,&value,sizeof(value))==ERROR_SUCCESS)
+            statusBar.update();
     }
     void chooseStatusHint(StatusHint hint) override {
         saveStatusHint(hint);dropHint();
@@ -701,7 +703,7 @@ public:
         }
         // A program coming back to the front keeps its focused field, so only this tells the status bar to return.
         if(FAILED(source->AdviseSink(IID_ITfThreadFocusSink,static_cast<ITfThreadFocusSink*>(this),&threadFocusCookie)))threadFocusCookie=TF_INVALID_COOKIE;
-        loadFullWidth();addModeButton();watchConversion();
+        fullWidth=false;addModeButton();watchConversion();
 #ifndef TINGZI_STANDALONE
         profileDeactivated=false;
         if(!(flags&(TF_TMAE_SECUREMODE|TF_TMAE_COMLESS|TF_TMAE_CONSOLE))){
@@ -755,7 +757,7 @@ public:
     STDMETHODIMP OnActivated(DWORD type,LANGID lang,REFCLSID cls,REFGUID category,REFGUID profile,HKL,DWORD flags) override {
         const bool ours=type==TF_PROFILETYPE_INPUTPROCESSOR && lang==languageId && cls==serviceId && profile==profileId;
         const bool selected=(flags&TF_IPSINK_FLAG_ACTIVE)!=0;
-        if(ours){profileDeactivated=!selected;if(selected){trackPresence();refreshStatusBar();}else{clearPresence();statusBar.hide();dropHint();}}
+        if(ours){profileDeactivated=!selected;if(selected){trackPresence();refreshStatusBar();}else{clearWidth();clearPresence();statusBar.hide();dropHint();}}
         else if(selected && (type==TF_PROFILETYPE_KEYBOARDLAYOUT || category==GUID_TFCAT_TIP_KEYBOARD)){
             // Recheck the actual selection; another apartment's late notification
             // must not replace newer foreground evidence with a bare profile name.
@@ -770,17 +772,17 @@ public:
         if(keyFocus)trackPresence();else clearPresence();
 #endif
         shiftPending=false;
-        if(!foreground){statusBar.hide();dropHint();}
+        if(!foreground){clearWidth();statusBar.hide();dropHint();}
         if(!foreground || losingFocus)endLater();
         else {
-            refreshEnglishAfter=0;refreshEnglishLock();loadFullWidth();startFloat();
+            refreshEnglishAfter=0;refreshEnglishLock();startFloat();
             if(showsStatusBar())statusBar.show(module,this);
             indicateMode();
         }
         return S_OK;
     }
     STDMETHODIMP OnSetFocus(ITfDocumentMgr* doc,ITfDocumentMgr* previous) override {
-        if(doc!=previous)dropHint();
+        if(doc!=previous){clearWidth();dropHint();}
         if(doc && profileReadyPending)startFloat();
         if(doc)refreshStatusBar();
 #ifndef TINGZI_STANDALONE
@@ -793,7 +795,7 @@ public:
     }
     // Switching back to an open program: the status bar chosen in the meantime appears without reopening it.
     STDMETHODIMP OnSetThreadFocus() override {refreshStatusBar();return S_OK;}
-    STDMETHODIMP OnKillThreadFocus() override {statusBar.hide();dropHint();return S_OK;}
+    STDMETHODIMP OnKillThreadFocus() override {clearWidth();statusBar.hide();dropHint();return S_OK;}
     STDMETHODIMP OnInitDocumentMgr(ITfDocumentMgr*) override {return S_OK;}
     STDMETHODIMP OnUninitDocumentMgr(ITfDocumentMgr*) override {return S_OK;}
     STDMETHODIMP OnPushContext(ITfContext* c) override {
@@ -806,13 +808,14 @@ public:
 #ifndef TINGZI_STANDALONE
         clearPresence();
 #endif
-        if(c==composingIn.Get())endLater();return S_OK;
+        clearWidth();if(c==composingIn.Get())endLater();return S_OK;
     }
     STDMETHODIMP OnTestKeyDown(ITfContext* c,WPARAM k,LPARAM flags,BOOL* eat) override {
         if(!eat)return E_POINTER;
         refreshEnglishLock();
         if(englishLocked){*eat=FALSE;return S_OK;}
         if(!shift(k))shiftPending=false;
+        if(k==VK_ESCAPE && !engineKey(c,k,flags))clearWidth();
         *eat=shift(k)?canSwitch():(widthSwitch(c,k) || engineKey(c,k,flags));return S_OK;
     }
     STDMETHODIMP OnKeyDown(ITfContext* c,WPARAM k,LPARAM flags,BOOL* eat) override {
@@ -828,6 +831,7 @@ public:
             if(!(flags&(1L<<30)) && GetTickCount64()-shapeSwitchedAt>500)switchWidth(); // Not again while the key repeats.
             *eat=TRUE;return S_OK;
         }
+        if(k==VK_ESCAPE)clearWidth();
         const WPARAM typed=engineKey(c,k,flags);
         *eat=FALSE;if(!typed)return S_OK;
         auto session=new KeyEdit(this,c,typed);HRESULT result=E_FAIL;
@@ -855,6 +859,7 @@ public:
     STDMETHODIMP OnPreservedKey(ITfContext*,REFGUID,BOOL* e) override {*e=FALSE;return S_OK;}
     STDMETHODIMP OnCompositionTerminated(TfEditCookie,ITfComposition* which) override {
         if(which==composition.Get()){
+            if(input && input->active())clearWidth();
             if(input && input->active())noteOften(endedByProgram,L"程式在組字途中結束了組字，未送出的注音被清掉");
             hideCompositionUI();detachLayout();composition.Reset();composingIn.Reset();++compositionGeneration;losingFocus=false;if(input)input->clear();}return S_OK;
     }
@@ -953,6 +958,7 @@ public:
         auto fresh=next.newWords();
         Text commit;
         if(key)commit=next.press(key);else next.clear();
+        const bool usedWidth=fullWidth && !next.active() && !next.selecting() && widenFirstEligible(commit);
         if(allowed && next.inSymbolTable() && !input->inSymbolTable()){
             Learning store;
             const bool enabled=store.enabled();
@@ -985,7 +991,7 @@ public:
         }
         hideCompositionUI();auto done=composition;hr=done->EndComposition(ec);
         if(FAILED(hr))noteOften(editFailures,L"無法結束組字 "+hex(hr));
-        if(SUCCEEDED(hr)){detachLayout();composition.Reset();composingIn.Reset();++compositionGeneration;losingFocus=false;if(allowed && !commit.empty()){
+        if(SUCCEEDED(hr)){detachLayout();composition.Reset();composingIn.Reset();++compositionGeneration;losingFocus=false;if(usedWidth)clearWidth();if(allowed && !commit.empty()){
                 if(!edits.empty() || !fresh.empty() || said || symbol){Learning store;store.save(edits);store.saveWords(fresh);if(said)store.saveSentence(*said);if(symbol)store.saveSymbol(*symbol);}
                 if(typed)noteFix(ec,range.Get(),commit,*typed);
             }}
