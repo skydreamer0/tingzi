@@ -30,6 +30,7 @@ const ROW: f64 = 72.0;
 /// The pill: one outlined row as tall as its contents (style.css draws it 46 pixels high inside a 1-pixel edge).
 const BAR_HEIGHT: f64 = 48.0;
 /// The slim status pill of a dictation: a small keycap and one short line of words.
+/// style.css caps the plain pill's outline at this size, so it stays inside its window at any scale.
 const COMPACT: (f64, f64) = (120.0, 30.0);
 const STREAMING_HEIGHT: f64 = 192.0;
 /// The slim pill with a problem in it: the same outline, wide and tall enough for two short lines.
@@ -99,10 +100,22 @@ impl Area {
     }
 }
 
+/// A length in logical pixels as whole device pixels, rounded up so the window is never smaller
+/// than what the page draws in it (37.5 at 125% becomes 38). The tolerance keeps an exact product,
+/// such as 30 × 1.1, from gaining a pixel through floating-point error.
+fn device_pixels(logical: f64, scale: f64) -> i32 {
+    (logical * scale - 1e-6).ceil() as i32
+}
+
+/// A window size in logical pixels as whole device pixels.
+fn device_size((width, height): (f64, f64), scale: f64) -> (i32, i32) {
+    (device_pixels(width, scale), device_pixels(height, scale))
+}
+
 /// Where a window of `size` goes, and whether the editor opens above the keycap's row.
 /// The keycap's row stays where the user left it; the window is kept fully inside `area`.
 fn corner(layout: Layout, size: (i32, i32), area: Area, scale: f64, saved: &Saved) -> ((i32, i32), bool) {
-    let row = ((if layout == Layout::Compact { COMPACT.1 } else { ROW }) * scale).round() as i32;
+    let row = device_pixels(if layout == Layout::Compact { COMPACT.1 } else { ROW }, scale);
     let x = if layout == Layout::Compact && saved.dock_y.is_none() {
         area.left + (area.right - area.left - size.0) / 2
     } else if saved.dock_left { area.left } else { area.right - size.0 };
@@ -439,7 +452,7 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
     let monitor = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten());
     let Some(monitor) = monitor else { return };
     let scale = monitor.scale_factor();
-    let ((width, height), (x, y), above, left) = {
+    let (size, (x, y), above, left) = {
         let state = app.state::<Mutex<Place>>();
         let mut place = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         place.layout = layout;
@@ -450,13 +463,12 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
         } else {
             layout.size(place.short)
         };
-        let size = ((width * scale).round() as i32, (height * scale).round() as i32);
+        let size = device_size((width, height), scale);
         let (at, above) = corner(layout, size, Area::of(&monitor), scale, &place.saved);
         place.above = above;
         place.positioned = Some(at);
-        ((width, height), at, above, place.saved.dock_left)
+        (size, at, above, place.saved.dock_left)
     };
-    let size = ((width * scale).round() as i32, (height * scale).round() as i32);
     // Restore via the passive system path before measuring. On Windows a generic
     // unminimize uses SW_RESTORE and can activate the capsule before reveal.
     let minimized = reveal && window.is_minimized().unwrap_or(false);
@@ -466,7 +478,8 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
     let (move_window, resize_window) = frame_changes(now, (x, y), size);
     let first = move_first(now, (x, y), size);
     if move_window && first { let _ = window.set_position(PhysicalPosition::new(x, y)); }
-    if resize_window { let _ = window.set_size(LogicalSize::new(width, height)); }
+    // The rounded-up device size, given back in logical pixels so it lands on the same whole pixels.
+    if resize_window { let _ = window.set_size(LogicalSize::new(size.0 as f64 / scale, size.1 as f64 / scale)); }
     if move_window && !first { let _ = window.set_position(PhysicalPosition::new(x, y)); }
     if reveal {
         SHOWN.fetch_add(1, Ordering::SeqCst);
@@ -658,6 +671,30 @@ mod tests {
         assert_eq!(corner(Layout::Docked, (72, 72), SCREEN, 1.0, &Saved::default()), ((1848, 848), false));
         let dragged = Saved { dock_y: Some(5000), ..Saved::default() };
         assert_eq!(corner(Layout::Docked, (72, 72), SCREEN, 1.0, &dragged), ((1848, 968), false));
+    }
+
+    #[test]
+    fn the_slim_pills_outline_stays_inside_its_window_at_common_display_scales() {
+        // The page caps the plain pill at the size its window is given here.
+        let cap = format!("max-width: {}px; max-height: {}px;", COMPACT.0, COMPACT.1);
+        assert!(include_str!("../../ui/style.css").contains(&cap), "style.css no longer caps the pill at {COMPACT:?}");
+        // WebView2 lays the page out in whole CSS pixels, rounded up from the window's device pixels.
+        let page = |window: i32, scale: f64| (window as f64 / scale).ceil();
+        for (scale, expected) in [(1.0, (120, 30)), (1.25, (150, 38)), (1.5, (180, 45)), (1.75, (210, 53)), (106.0 / 96.0, (133, 34))] {
+            let window = device_size(COMPACT, scale);
+            assert_eq!(window, expected, "at {scale}");
+            for (window, logical) in [(window.0, COMPACT.0), (window.1, COMPACT.1)] {
+                let outline = page(window, scale).min(logical) * scale;
+                assert!(outline <= window as f64, "at {scale} the outline needs {outline} of {window} device pixels");
+            }
+        }
+        // Without the cap, 125% lays out a page one device pixel taller than the window: the clipped lower edge.
+        assert!(page(38, 1.25) * 1.25 > 38.0);
+        // The pill's own row moves with the same rounding, so it never opens above itself.
+        for scale in [1.0, 1.25, 1.5, 1.75, 106.0 / 96.0] {
+            let size = device_size(COMPACT, scale);
+            assert_eq!(corner(Layout::Compact, size, SCREEN, scale, &Saved { dock_y: Some(400), dock_left: true }), ((0, 400), false));
+        }
     }
 
     #[test]
