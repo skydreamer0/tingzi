@@ -11,8 +11,8 @@
       {
         "label": "capsule",
         "title": "聽字",
-        "width": 72,
-        "height": 72,
+        "width": 56,
+        "height": 56,
         "visible": false,
         "transparent": true,
         "decorations": false,

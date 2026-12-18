@@ -3,7 +3,9 @@
 //! The keycap is the anchor. Docked, the window is only the keycap, against the left or right edge.
 //! Opened, a pill grows from the keycap towards the middle of the screen, and the editor hangs
 //! below the pill, or above it when there is no room below, so the keycap never moves.
-//! While a dictation is recorded or recognised the pill is short, since it only shows a clock.
+//! While a dictation is recorded or recognised the window is always the slim pill, since it only shows the
+//! mark and a clock. Every size is a multiple of 4 logical pixels, so at 100, 125, 150 and 175% each one is
+//! a whole number of device pixels and the page is never larger than its window.
 
 use crate::settings::FloatVisibility;
 use serde::{Deserialize, Serialize};
@@ -25,27 +27,37 @@ pub enum Layout {
     Editor,
 }
 
-/// The height of the keycap's row, where every shape keeps its top, in logical pixels.
-const ROW: f64 = 72.0;
+/// The docked button, a circle that fills its window, and the height of the row every shape keeps its top on.
+const ROW: f64 = 56.0;
 /// The pill: one outlined row as tall as its contents (style.css draws it 46 pixels high inside a 1-pixel edge).
 const BAR_HEIGHT: f64 = 48.0;
-/// The slim status pill of a dictation: a small keycap and one short line of words.
-/// style.css caps the plain pill's outline at this size, so it stays inside its window at any scale.
-const COMPACT: (f64, f64) = (120.0, 30.0);
-const STREAMING_HEIGHT: f64 = 192.0;
+/// The width of the opened pill, shared by the editor card and the captions so the row does not move.
+const BAR_WIDTH: f64 = 360.0;
+/// The editor card: the pill's row plus a card the recognised text is edited in.
+const EDITOR_HEIGHT: f64 = 240.0;
+/// The slim status pill of a dictation: the mark and the time, nothing else.
+const COMPACT: (f64, f64) = (96.0, 24.0);
+/// The slim pill opened for captions.
+const STREAMING_HEIGHT: f64 = 152.0;
 /// The slim pill with a problem in it: the same outline, wide and tall enough for two short lines.
+/// The longest messages do not fit two lines even at this width; they end with an ellipsis, and the whole
+/// sentence is in the tooltip and is what a screen reader hears.
 const ALERT: (f64, f64) = (320.0, 48.0);
 
 impl Layout {
-    /// Width and height in logical pixels; `short` is the pill during a dictation.
-    fn size(self, short: bool) -> (f64, f64) {
+    /// Width and height in logical pixels.
+    fn size(self) -> (f64, f64) {
         match self {
             Layout::Docked => (ROW, ROW),
             Layout::Compact => COMPACT,
-            Layout::Bar if short => (240.0, BAR_HEIGHT),
-            Layout::Bar => (460.0, BAR_HEIGHT),
-            Layout::Editor => (460.0, 280.0),
+            Layout::Bar => (BAR_WIDTH, BAR_HEIGHT),
+            Layout::Editor => (BAR_WIDTH, EDITOR_HEIGHT),
         }
+    }
+
+    /// The shape actually shown: while a dictation runs, the pill is always the slim one.
+    fn while_dictating(self, short: bool) -> Layout {
+        if short && self == Layout::Bar { Layout::Compact } else { self }
     }
 }
 
@@ -70,7 +82,7 @@ pub struct Place {
     // Programmatic placement also raises Moved. It must not become a user drag.
     positioned: Option<(i32, i32)>,
     unsaved: bool,
-    /// Whether a dictation is being recorded or recognised, which shortens the pill.
+    /// Whether a dictation is being recorded or recognised, which keeps the pill slim.
     short: bool,
     streaming_preview: bool,
     /// Whether the slim pill is showing a problem, which needs two lines and its own buttons.
@@ -228,13 +240,11 @@ pub fn reshape(app: &AppHandle, layout: Layout) {
         } else {
             mode != FloatVisibility::Hidden
         };
-        // The keycap going out of sight fades first, as the slim pill does.
-        let fade = !show && place.layout == Layout::Docked && layout == Layout::Docked;
         if !show { place.layout = layout; }
-        (show, fade)
+        show
     };
-    let (show, fade) = show;
-    if show { place(app, layout); } else if fade { fade_away(app); } else { hide(app); }
+    // Nothing fades: a shape that goes, goes at once.
+    if show { place(app, layout); } else { hide(app); }
 }
 
 /// Shows a problem in the slim pill's outline, grown to two lines, until the next dictation or result.
@@ -252,7 +262,7 @@ pub fn alert(app: &AppHandle) {
     if show { place(app, Layout::Compact); } else { hide(app); }
 }
 
-/// Shortens the pill while a dictation is recorded or recognised, and lengthens it again for the result.
+/// Keeps the pill slim while a dictation is recorded or recognised, and lets it open again for the result.
 /// A dictation that starts while the pill or the editor is open shrinks them first; see `shrink_for_work`.
 pub fn shorten(app: &AppHandle, short: bool) {
     let mut closed_captions = false;
@@ -287,69 +297,44 @@ pub fn show_streaming_preview(app: &AppHandle, has_text: bool) {
         place.layout
     };
     let _ = app.emit("captions", true);
-    // An editor still fading before it shrinks takes the open size when it lands; see shrink_for_work.
+    // An editor still waiting to shrink takes the open size when it lands; see shrink_for_work.
     if layout == Layout::Compact {
         place_window(app, Layout::Compact, false);
     }
 }
 
-/// How long the page takes to roll the editor card back into the pill: `motion.fast` in
-/// assets/design/tokens.json, which app.js and style.css read too.
-const CARD_MS: u64 = 140;
-
 /// Counts the shrinks for a dictation; a newer one, or the dictation ending, makes an older one stand down.
 static SHRINK: AtomicU64 = AtomicU64::new(0);
-/// The shrink still waiting for the page's fade, or 0.
+/// The shrink still waiting for the window's own thread, or 0.
 static PENDING: AtomicU64 = AtomicU64::new(0);
 
-/// Whether the window is waiting for the page to fade before it shrinks for a dictation.
+/// Whether the window is about to shrink for a dictation.
 pub fn shrinking() -> bool {
     let pending = PENDING.load(Ordering::SeqCst);
     pending != 0 && pending == SHRINK.load(Ordering::SeqCst)
 }
 
-/// Shrinks the open pill, or the editor, to the slim pill of a dictation. The page fades the editor's card
-/// out first, then the window shrinks behind it.
+/// Shrinks the open pill, or the editor, to the slim pill of a dictation, on the window's own thread and
+/// without waiting for any animation.
 fn shrink_for_work(app: &AppHandle, from: Layout) {
     let round = SHRINK.fetch_add(1, Ordering::SeqCst) + 1;
     PENDING.store(round, Ordering::SeqCst);
-    // Only the editor's card has something to fade before the window shrinks.
-    let wait = if from == Layout::Editor { CARD_MS } else { 0 };
     let wanted = work_layout(crate::Settings::load().float_captions);
-    let _ = app.emit("shorten", ());
-    let app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(wait));
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let _ = PENDING.compare_exchange(round, 0, Ordering::SeqCst, Ordering::SeqCst);
-            let still = handle.state::<Mutex<Place>>().lock().map(|place| place.short && place.layout == from).unwrap_or(false);
-            if still && SHRINK.load(Ordering::SeqCst) == round {
-                reshape(&handle, wanted);
-            }
-        });
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let _ = PENDING.compare_exchange(round, 0, Ordering::SeqCst, Ordering::SeqCst);
+        let still = handle.state::<Mutex<Place>>().lock().map(|place| place.short && place.layout == from).unwrap_or(false);
+        if still && SHRINK.load(Ordering::SeqCst) == round {
+            reshape(&handle, wanted);
+        }
     });
 }
 
 /// Counts the put-aways asked for; a newer dictation or put-away makes an older one stand down.
 static ROUND: AtomicU64 = AtomicU64::new(0);
 
-/// Counts the times the window was put in sight; a fade that sees a newer one leaves the window up.
+/// Counts the times the window was put in sight; a queued hide that sees a newer one leaves the window up.
 static SHOWN: AtomicU64 = AtomicU64::new(0);
-
-/// Lets the page fade the keycap out, then hides the window, unless it was shown again meanwhile.
-fn fade_away(app: &AppHandle) {
-    let shown = SHOWN.load(Ordering::SeqCst);
-    let _ = app.emit("compact-out", ());
-    let app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(COMPACT_OUT_MS));
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if SHOWN.load(Ordering::SeqCst) == shown { hide(&handle); }
-        });
-    });
-}
 
 /// Whether the floating window is on screen now.
 pub fn in_sight(app: &AppHandle) -> bool {
@@ -379,7 +364,7 @@ pub fn hide(app: &AppHandle) {
         if let Some(window) = handle.get_webview_window("capsule") {
             crate::sys::conceal(&window);
         }
-        // Clear the last page frame so the next small pill can fade in afresh.
+        // Clear the last page frame so the next appearance never shows the old one first.
         let _ = handle.emit("hidden", ());
     });
 }
@@ -415,9 +400,7 @@ pub fn hide_after_insert(app: &AppHandle) {
         if ROUND.load(Ordering::SeqCst) != round || current(&app) != Layout::Compact {
             return;
         }
-        // The page fades the small pill out, then the window goes.
-        let _ = app.emit("compact-out", ());
-        std::thread::sleep(Duration::from_millis(COMPACT_OUT_MS));
+        // The window goes at once; nothing fades first.
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             if ROUND.load(Ordering::SeqCst) == round && current(&handle) == Layout::Compact {
@@ -427,11 +410,8 @@ pub fn hide_after_insert(app: &AppHandle) {
     });
 }
 
-/// How long a result that was dealt with stays in the slim pill before it fades.
+/// How long a result that was dealt with stays in the slim pill before it goes.
 const RESULT_NOTICE: Duration = Duration::from_millis(1500);
-
-/// How long the page takes to fade the small pill away: `motion.fast`, as style.css plays `compact-out`.
-const COMPACT_OUT_MS: u64 = CARD_MS;
 
 /// Every dictation starts in the slim pill; captions open it only once there are words to show.
 fn work_layout(_captions: bool) -> Layout {
@@ -447,27 +427,33 @@ fn place(app: &AppHandle, layout: Layout) {
     place_window(app, layout, true);
 }
 
+/// The window's size in logical pixels for a shape, with captions or a problem in the slim pill.
+fn frame(layout: Layout, streaming_preview: bool, alert: bool) -> (f64, f64) {
+    if matches!(layout, Layout::Bar | Layout::Compact) && streaming_preview {
+        (BAR_WIDTH, STREAMING_HEIGHT)
+    } else if layout == Layout::Compact && alert {
+        ALERT
+    } else {
+        layout.size()
+    }
+}
+
 fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
     let Some(window) = app.get_webview_window("capsule") else { return };
     let monitor = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten());
     let Some(monitor) = monitor else { return };
     let scale = monitor.scale_factor();
-    let (size, (x, y), above, left) = {
+    let (layout, logical, size, (x, y), above, left) = {
         let state = app.state::<Mutex<Place>>();
         let mut place = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let layout = layout.while_dictating(place.short);
         place.layout = layout;
-        let (width, height) = if matches!(layout, Layout::Bar | Layout::Compact) && place.streaming_preview {
-            (Layout::Bar.size(false).0, STREAMING_HEIGHT)
-        } else if layout == Layout::Compact && place.alert {
-            ALERT
-        } else {
-            layout.size(place.short)
-        };
-        let size = device_size((width, height), scale);
+        let logical = frame(layout, place.streaming_preview, place.alert);
+        let size = device_size(logical, scale);
         let (at, above) = corner(layout, size, Area::of(&monitor), scale, &place.saved);
         place.above = above;
         place.positioned = Some(at);
-        (size, at, above, place.saved.dock_left)
+        (layout, logical, size, at, above, place.saved.dock_left)
     };
     // Restore via the passive system path before measuring. On Windows a generic
     // unminimize uses SW_RESTORE and can activate the capsule before reveal.
@@ -487,6 +473,9 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
         crate::sys::keep_on_top(&window);
     }
     let _ = app.emit("side", Side { left, above });
+    // The page keeps its outline to this size. At a scale such as 110% it lays out a page a part of a pixel
+    // larger than the window, and an outline drawn to the whole page would lose its far edges.
+    let _ = app.emit("frame", logical);
     let alert = app.state::<Mutex<Place>>().lock().map(|place| place.alert && layout == Layout::Compact).unwrap_or(false);
     let _ = app.emit("alert", alert);
     let _ = app.emit("layout", layout);
@@ -587,9 +576,10 @@ fn frame_changes(now: Option<((i32, i32), (i32, i32))>, to: (i32, i32), size: (i
 
 /// Whether to move the window before resizing it. Resizing keeps the top-left corner, so a window
 /// against the right edge that shrinks would first show its far end, where the keycap is not.
-/// Moving it first slides that end off screen for the moment instead.
+/// Moving it first slides that end off screen for the moment instead. Only the width decides: the docked
+/// circle (56 high) opening into the pill (48 high) grows sideways and must not jump to the pill's corner first.
 fn move_first(now: Option<((i32, i32), (i32, i32))>, to: (i32, i32), size: (i32, i32)) -> bool {
-    now.is_some_and(|(at, was)| at.0 != to.0 && (size.0 < was.0 || size.1 < was.1))
+    now.is_some_and(|(at, was)| at.0 != to.0 && size.0 < was.0)
 }
 
 /// Whether a window centred at `x` is closer to the left edge of `area` than the right.
@@ -660,27 +650,55 @@ mod tests {
         assert_eq!(effective_visibility(FloatVisibility::Follow, "windows"), FloatVisibility::Follow);
     }
 
+    /// Every window the voice window can take: each shape, the slim pill with a problem, and with captions.
+    const EVERY_FRAME: [(f64, f64); 6] = [(ROW, ROW), COMPACT, ALERT, (BAR_WIDTH, STREAMING_HEIGHT), (BAR_WIDTH, BAR_HEIGHT), (BAR_WIDTH, EDITOR_HEIGHT)];
+    const COMMON_SCALES: [f64; 4] = [1.0, 1.25, 1.5, 1.75];
+
+    /// WebView2 lays the page out in whole CSS pixels, rounded up from the window's device pixels.
+    fn page(window: i32, scale: f64) -> f64 {
+        (window as f64 / scale).ceil()
+    }
+
     #[test]
-    fn the_card_rolls_up_as_fast_as_the_page_plays_it() {
-        let tokens: serde_json::Value = serde_json::from_str(include_str!("../../../assets/design/tokens.json")).unwrap();
-        assert_eq!(tokens["motion"]["fast"].as_u64(), Some(CARD_MS));
+    fn every_frame_is_whole_device_pixels_and_holds_its_page_at_common_display_scales() {
+        assert_eq!(EVERY_FRAME.to_vec(), [Layout::Docked, Layout::Compact].map(Layout::size).into_iter()
+            .chain([frame(Layout::Compact, false, true), frame(Layout::Compact, true, false)])
+            .chain([Layout::Bar, Layout::Editor].map(Layout::size)).collect::<Vec<_>>());
+        for logical in EVERY_FRAME {
+            assert!(logical.0 % 4.0 == 0.0 && logical.1 % 4.0 == 0.0, "{logical:?} is not a multiple of 4");
+            for scale in COMMON_SCALES {
+                let window = device_size(logical, scale);
+                assert_eq!((window.0 as f64, window.1 as f64), (logical.0 * scale, logical.1 * scale), "{logical:?} at {scale}");
+                // The page is exactly the logical size, so nothing drawn to its edge falls outside the window.
+                for (window, logical) in [(window.0, logical.0), (window.1, logical.1)] {
+                    assert_eq!(page(window, scale), logical, "at {scale}");
+                    assert!(page(window, scale) * scale <= window as f64);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_window_starts_at_the_docked_size() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let capsule = &conf["app"]["windows"][0];
+        assert_eq!(capsule["label"], "capsule");
+        assert_eq!((capsule["width"].as_f64(), capsule["height"].as_f64()), (Some(ROW), Some(ROW)));
     }
 
     #[test]
     fn docked_keycap_hugs_the_right_edge() {
-        assert_eq!(corner(Layout::Docked, (72, 72), SCREEN, 1.0, &Saved::default()), ((1848, 848), false));
+        assert_eq!(Layout::Docked.size(), (56.0, 56.0));
+        assert_eq!(corner(Layout::Docked, (56, 56), SCREEN, 1.0, &Saved::default()), ((1864, 864), false));
         let dragged = Saved { dock_y: Some(5000), ..Saved::default() };
-        assert_eq!(corner(Layout::Docked, (72, 72), SCREEN, 1.0, &dragged), ((1848, 968), false));
+        assert_eq!(corner(Layout::Docked, (56, 56), SCREEN, 1.0, &dragged), ((1864, 984), false));
     }
 
     #[test]
     fn the_slim_pills_outline_stays_inside_its_window_at_common_display_scales() {
-        // The page caps the plain pill at the size its window is given here.
-        let cap = format!("max-width: {}px; max-height: {}px;", COMPACT.0, COMPACT.1);
-        assert!(include_str!("../../ui/style.css").contains(&cap), "style.css no longer caps the pill at {COMPACT:?}");
-        // WebView2 lays the page out in whole CSS pixels, rounded up from the window's device pixels.
-        let page = |window: i32, scale: f64| (window as f64 / scale).ceil();
-        for (scale, expected) in [(1.0, (120, 30)), (1.25, (150, 38)), (1.5, (180, 45)), (1.75, (210, 53)), (106.0 / 96.0, (133, 34))] {
+        // The page keeps its outline to the frame layout.rs sends, which covers odd scales such as 110%.
+        assert!(include_str!("../../ui/app.js").contains("listen('frame',"), "app.js no longer keeps the outline to the window's frame");
+        for (scale, expected) in [(1.0, (96, 24)), (1.25, (120, 30)), (1.5, (144, 36)), (1.75, (168, 42)), (106.0 / 96.0, (106, 27))] {
             let window = device_size(COMPACT, scale);
             assert_eq!(window, expected, "at {scale}");
             for (window, logical) in [(window.0, COMPACT.0), (window.1, COMPACT.1)] {
@@ -688,8 +706,8 @@ mod tests {
                 assert!(outline <= window as f64, "at {scale} the outline needs {outline} of {window} device pixels");
             }
         }
-        // Without the cap, 125% lays out a page one device pixel taller than the window: the clipped lower edge.
-        assert!(page(38, 1.25) * 1.25 > 38.0);
+        // At 110% the page is a little taller than the window; only the frame keeps the lower edge.
+        assert!(page(27, 106.0 / 96.0) * (106.0 / 96.0) > 27.0);
         // The pill's own row moves with the same rounding, so it never opens above itself.
         for scale in [1.0, 1.25, 1.5, 1.75, 106.0 / 96.0] {
             let size = device_size(COMPACT, scale);
@@ -699,9 +717,9 @@ mod tests {
 
     #[test]
     fn compact_centers_on_first_use_then_keeps_the_dragged_edge() {
-        let size = (120, 30);
-        assert_eq!(Layout::Compact.size(false), (120.0, 30.0));
-        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default()), ((900, 890), false));
+        let size = (96, 24);
+        assert_eq!(Layout::Compact.size(), (96.0, 24.0));
+        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default()), ((912, 896), false));
         let saved = Saved { dock_y: Some(400), dock_left: true };
         assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &saved), ((0, 400), false));
     }
@@ -715,17 +733,17 @@ mod tests {
     #[test]
     fn repeating_a_frame_never_moves_or_resizes_the_capsule() {
         let at = (100, 200);
-        let size = (120, 30);
+        let size = (96, 24);
         let now = Some((at, size));
         assert_eq!(frame_changes(None, at, size), (true, true));
         assert_eq!(frame_changes(now, at, size), (false, false));
         assert_eq!(frame_changes(now, (0, 200), size), (true, false));
-        assert_eq!(frame_changes(now, at, (180, 45)), (false, true));
+        assert_eq!(frame_changes(now, at, (144, 36)), (false, true));
     }
 
     #[test]
     fn programmatic_position_does_not_become_a_drag_even_after_a_stale_move() {
-        for (scale, size) in [(1.0, (120, 30)), (1.5, (180, 45))] {
+        for (scale, size) in [(1.0, (96, 24)), (1.5, (144, 36))] {
             let mut place = Place { visibility: FloatVisibility::Brief, profile_here: false, passive: false, layout: Layout::Compact, saved: Saved::default(), positioned: None, unsaved: false, short: true, streaming_preview: false, alert: false, above: false };
             let (center, _) = corner(place.layout, size, SCREEN, scale, &place.saved);
             place.positioned = Some(center);
@@ -751,7 +769,7 @@ mod tests {
     #[test]
     fn docked_keycap_can_live_on_the_left() {
         let left = Saved { dock_y: Some(300), dock_left: true };
-        assert_eq!(corner(Layout::Docked, (72, 72), SCREEN, 1.0, &left), ((0, 300), false));
+        assert_eq!(corner(Layout::Docked, (56, 56), SCREEN, 1.0, &left), ((0, 300), false));
         assert!(nearer_left(900, SCREEN));
         assert!(!nearer_left(1000, SCREEN));
         // Files from before the choice keep the keycap on the right, and an old bar position is ignored.
@@ -760,64 +778,92 @@ mod tests {
     }
 
     #[test]
+    fn docked_keycap_is_a_whole_circle_at_common_display_scales() {
+        // The circle style.css draws fills the window, so no transparent ring around it takes clicks.
+        for scale in COMMON_SCALES {
+            let window = device_size(Layout::Docked.size(), scale);
+            assert_eq!(window.0, window.1);
+            assert_eq!(page(window.0, scale), ROW);
+        }
+    }
+
+    #[test]
     fn the_pill_grows_from_the_keycap_towards_the_middle() {
+        assert_eq!(Layout::Bar.size(), (360.0, 48.0));
         let right = Saved { dock_y: Some(300), dock_left: false };
-        assert_eq!(corner(Layout::Bar, (460, 72), SCREEN, 1.0, &right), ((1460, 300), false));
+        assert_eq!(corner(Layout::Bar, (360, 48), SCREEN, 1.0, &right), ((1560, 300), false));
         let left = Saved { dock_y: Some(300), dock_left: true };
-        assert_eq!(corner(Layout::Bar, (460, 72), SCREEN, 1.0, &left), ((0, 300), false));
+        assert_eq!(corner(Layout::Bar, (360, 48), SCREEN, 1.0, &left), ((0, 300), false));
         // Scaled, the keycap's row keeps its place.
-        assert_eq!(corner(Layout::Bar, (690, 108), SCREEN, 1.5, &right), ((1230, 300), false));
+        assert_eq!(corner(Layout::Bar, (540, 72), SCREEN, 1.5, &right), ((1380, 300), false));
     }
 
     #[test]
     fn the_pill_is_short_while_dictating() {
-        assert_eq!(Layout::Bar.size(true), (240.0, BAR_HEIGHT));
-        assert_eq!(Layout::Bar.size(false), (460.0, BAR_HEIGHT));
-        // The other shapes keep their size.
-        assert_eq!(Layout::Editor.size(true), Layout::Editor.size(false));
-        let right = Saved { dock_y: Some(300), dock_left: false };
-        assert_eq!(corner(Layout::Bar, (240, 72), SCREEN, 1.0, &right), ((1680, 300), false));
+        // A dictation never shows the full pill: asked for it, the window takes the slim pill instead.
+        assert_eq!(Layout::Bar.while_dictating(true), Layout::Compact);
+        assert_eq!(Layout::Bar.while_dictating(false), Layout::Bar);
+        // The other shapes are what they are, dictating or not.
+        for layout in [Layout::Docked, Layout::Compact, Layout::Editor] {
+            assert_eq!(layout.while_dictating(true), layout);
+            assert_eq!(layout.while_dictating(false), layout);
+        }
+        assert_eq!(frame(Layout::Bar.while_dictating(true), false, false), COMPACT);
+    }
+
+    #[test]
+    fn the_slim_pill_frame_follows_captions_and_problems() {
+        assert_eq!(frame(Layout::Compact, false, false), (96.0, 24.0));
+        assert_eq!(frame(Layout::Compact, false, true), (320.0, 48.0));
+        // Captions take the open pill's width, even when a problem was there before.
+        assert_eq!(frame(Layout::Compact, true, true), (360.0, 152.0));
+        assert_eq!(frame(Layout::Bar, true, false), (360.0, 152.0));
+        // The editor and the docked button keep their own size.
+        assert_eq!(frame(Layout::Editor, true, true), (360.0, 240.0));
+        assert_eq!(frame(Layout::Docked, true, true), (56.0, 56.0));
     }
 
     #[test]
     fn a_shrinking_window_on_the_right_moves_before_it_resizes() {
         // Folding into the keycap on the right: the window moves to the edge first.
-        assert!(move_first(Some(((1460, 300), (460, 72))), (1848, 300), (72, 72)));
+        assert!(move_first(Some(((1560, 300), (360, 48))), (1864, 300), (56, 56)));
         // On the left the corner stays put, and growing always resizes first.
-        assert!(!move_first(Some(((0, 300), (460, 72))), (0, 300), (72, 72)));
-        assert!(!move_first(Some(((1848, 300), (72, 72))), (1460, 300), (460, 72)));
+        assert!(!move_first(Some(((0, 300), (360, 48))), (0, 300), (56, 56)));
+        assert!(!move_first(Some(((1864, 300), (56, 56))), (1560, 300), (360, 48)));
         // The editor above the row shrinking back to the pill keeps its left edge, so it resizes first.
-        assert!(!move_first(Some(((1460, 92), (460, 280))), (1460, 300), (460, 72)));
-        assert!(!move_first(None, (0, 0), (72, 72)));
+        assert!(!move_first(Some(((1560, 116), (360, 240))), (1560, 300), (360, 48)));
+        assert!(!move_first(None, (0, 0), (56, 56)));
     }
 
     #[test]
     fn the_editor_opens_above_when_there_is_no_room_below() {
+        assert_eq!(Layout::Editor.size(), (360.0, 240.0));
         let high = Saved { dock_y: Some(100), dock_left: false };
-        assert_eq!(corner(Layout::Editor, (460, 280), SCREEN, 1.0, &high), ((1460, 100), false));
+        assert_eq!(corner(Layout::Editor, (360, 240), SCREEN, 1.0, &high), ((1560, 100), false));
         // Near the bottom the card goes above, and the keycap's row stays at 900.
         let low = Saved { dock_y: Some(900), dock_left: false };
-        assert_eq!(corner(Layout::Editor, (460, 280), SCREEN, 1.0, &low), ((1460, 692), true));
+        assert_eq!(corner(Layout::Editor, (360, 240), SCREEN, 1.0, &low), ((1560, 716), true));
     }
 
     #[test]
     fn streaming_preview_keeps_the_recording_bar_at_its_anchor() {
-        let size = (460, STREAMING_HEIGHT as i32);
+        let size = (BAR_WIDTH as i32, STREAMING_HEIGHT as i32);
+        assert_eq!(size, (360, 152));
         let high = Saved { dock_y: Some(100), dock_left: false };
         let low = Saved { dock_y: Some(900), dock_left: false };
-        assert_eq!(corner(Layout::Bar, size, SCREEN, 1.0, &high), ((1460, 100), false));
-        assert_eq!(corner(Layout::Bar, size, SCREEN, 1.0, &low), ((1460, 780), true));
+        assert_eq!(corner(Layout::Bar, size, SCREEN, 1.0, &high), ((1560, 100), false));
+        assert_eq!(corner(Layout::Bar, size, SCREEN, 1.0, &low), ((1560, 804), true));
     }
 
     #[test]
     fn a_problem_grows_the_slim_pill_from_its_own_row() {
         let size = (ALERT.0 as i32, ALERT.1 as i32);
         let (at, above) = corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default());
-        // Centred like the slim pill, keeping the slim row's top (890) when there is room below it.
-        assert_eq!(at, ((1920 - size.0) / 2, 890));
+        // Centred like the slim pill, keeping the slim row's top (896) when there is room below it.
+        assert_eq!(at, ((1920 - size.0) / 2, 896));
         assert!(!above);
         // At the bottom edge it grows upwards instead, so its lower edge stays on the slim row's (1040).
-        let low = Saved { dock_y: Some(1010), dock_left: false };
+        let low = Saved { dock_y: Some(1016), dock_left: false };
         let (at, above) = corner(Layout::Compact, size, SCREEN, 1.0, &low);
         assert!(above);
         assert_eq!(at.1 + size.1, 1040);
@@ -825,19 +871,19 @@ mod tests {
 
     #[test]
     fn captions_open_the_slim_pill_from_its_own_row() {
-        let size = (460, STREAMING_HEIGHT as i32);
-        // Near the bottom the words open above, and the slim row stays where it was (890..920).
+        let size = (BAR_WIDTH as i32, STREAMING_HEIGHT as i32);
+        // Near the bottom the words open above, and the slim row stays where it was (896..920).
         let (at, above) = corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default());
         assert!(above);
         assert_eq!(at.1 + size.1, 920);
         let high = Saved { dock_y: Some(100), dock_left: false };
-        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &high), ((1460, 100), false));
+        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &high), ((1560, 100), false));
     }
 
     #[test]
     fn a_position_from_a_missing_monitor_is_pulled_back_on_screen() {
         let second = Area { left: 1920, top: 0, right: 3840, bottom: 1040 };
         let lost = Saved { dock_y: Some(2000), dock_left: true };
-        assert_eq!(corner(Layout::Docked, (72, 72), second, 1.0, &lost), ((1920, 968), false));
+        assert_eq!(corner(Layout::Docked, (56, 56), second, 1.0, &lost), ((1920, 984), false));
     }
 }

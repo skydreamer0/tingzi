@@ -487,7 +487,7 @@ fn show(app: &AppHandle, state: Phase, message: impl Into<String>, text: impl In
         Phase::Done => layout::reshape(app, Layout::Editor),
         // A dictation started from the keycap opens the pill for as long as it runs.
         Phase::Recording | Phase::Working if now != Layout::Editor => layout::open_for_work(app),
-        // The editor rolls up into the short pill first; the window shrinks once that has played.
+        // The editor is about to shrink into the slim pill on the window's own thread.
         Phase::Recording | Phase::Working if layout::shrinking() => {}
         // A problem stays in the slim outline, grown to two lines, until the user deals with it.
         Phase::Error | Phase::Retry => {
