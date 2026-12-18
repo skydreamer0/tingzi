@@ -353,6 +353,28 @@ html, body { background: transparent; }
 [data-layout="docked"] .key { width: 52px; height: 52px; margin-left: 4px; }
 [data-layout="docked"] .done-badge { right: 10px; bottom: 10px; box-shadow: 0 0 0 2px var(--pill); }
 
+/* Keep the same button and drag target. Fade only the docked idle artwork, not its focus ring. */
+@media (hover: hover) {
+  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) .bar::before,
+  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) .key {
+    opacity: 0.3;
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) .bar::before,
+  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) .key {
+    transition: opacity var(--motion-fast) ease-out;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) .bar::before,
+  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) .key {
+    opacity: 1;
+    transition: none;
+  }
+}
+
+
 /* The only motion of the window's shapes: each fades in when it appears and fades out before it goes
    (layout.rs waits the same time). The mark's strokes still follow the voice while recording. */
 .capsule.fade-in { animation: fade-in var(--motion-fast) ease-out; }
