@@ -1,48 +1,45 @@
 /* The voice window. Colours and shared pieces come from theme.css. */
 html, body { background: transparent; }
 
-/* The window is transparent. The keycap is the anchor: a pill grows from it towards the middle
-   of the screen, and the editor is a card beside the pill. data-side and data-above say which way. */
+/* Every shape is one rounded outline that fills the window layout.rs gives it. The window is the size of
+   the outline, a multiple of 4 logical pixels; app.js also keeps the outline to that size (the frame event),
+   so at a scale such as 110%, where the page is a part of a pixel larger, no edge is cut off.
+   Nothing here moves except the mark's four upright strokes, which follow the microphone while recording.
+   Shapes appear and go at once, and states change colour at once. */
 .capsule {
   --pill: var(--tint);
   --pill-edge: color-mix(in srgb, var(--accent) 30%, var(--surface));
   height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  border: 1px solid var(--pill-edge);
+  background: var(--pill);
+  overflow: hidden;
 }
 .capsule[data-above="true"] { flex-direction: column-reverse; }
+/* Hidden, the page holds an empty frame, so the next appearance never shows the last one first. */
+.capsule.gone { opacity: 0; }
+
+/* The outline takes the round's real state: soft red while the microphone takes sound, indigo while
+   recognising, amber for a problem or for text that was not typed in. app.js sets data-edge from what Rust
+   reports; idle, preparing and finished rounds keep the theme's edge. Forced colours replace it with the system's. */
+.capsule[data-edge="recording"] { --pill-edge: var(--edge-recording); }
+.capsule[data-edge="working"] { --pill-edge: var(--edge-working); }
+.capsule[data-edge="attention"] { --pill-edge: var(--edge-attention); }
+
 .bar {
   position: relative;
-  isolation: isolate;
   flex: none;
-  height: 72px;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 18px 0 2px;
-}
-[data-side="right"] .bar { flex-direction: row-reverse; padding: 0 2px 0 18px; }
-/* The pill sits a little inside the keycap's row, so the keycap stands proud of it. */
-.bar::before {
-  content: "";
-  position: absolute;
-  inset: 6px 0;
-  z-index: -1;
-  border: 1px solid var(--pill-edge);
-  border-radius: var(--radius-pill);
-  background: var(--pill);
 }
 
-/* The button is the product mark, a keycap; the mark itself shows the state. */
+/* The button: the mark. */
 .mic {
-  position: relative;
   flex: none;
-  width: 68px;
-  height: 68px;
   padding: 0;
-  border-radius: var(--radius-lg);
   border: 0;
+  border-radius: var(--radius-md);
   background: transparent;
   display: grid;
   place-items: center;
@@ -50,73 +47,26 @@ html, body { background: transparent; }
 }
 .mic:focus-visible, .tool:focus-visible, .actions button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
-/* Fixed brand colours work on both themes; kept as variables so states can recolour the base. */
-.key {
-  --key-ink: var(--keycap-ink);
-  --key-top: var(--keycap-face);
-  --key-base: var(--key-ink);
-  grid-area: 1 / 1;
-  width: 64px;
-  height: 64px;
-  display: block;
-  pointer-events: none;
-}
-.key-base { fill: var(--key-base); transition: fill var(--motion-fast) ease; }
-.key-top { fill: var(--key-top); }
+/* The strokes take the state's colour. Red only once the microphone is really taking sound (data-capturing),
+   not while it is being opened. */
+.key { --key-ink: var(--accent-text); display: block; pointer-events: none; }
 .key-ink { fill: none; stroke: var(--key-ink); stroke-linecap: round; stroke-linejoin: round; }
-/* The base is ~5 units taller than the face: that is the key's travel. */
-.key-face { transition: transform var(--motion-fast) ease-out; }
-.mic:hover .key-face { transform: translateY(1px); }
-.mic:active .key-face, .mic.tap .key-face { transform: translateY(3px); }
+[data-state="recording"][data-capturing] .key { --key-ink: var(--recording); }
+[data-state="error"] .key, [data-state="retry"] .key { --key-ink: var(--danger); }
 
-/* The four upright strokes double as level bars, growing from the lower horizontal (y=38).
-   Origins are in SVG user units; --k gives each bar its own response, --max keeps it inside the face. */
-.key-bar { transform-box: view-box; transition: transform var(--motion-base) ease-out; }
-.key-bar.b1 { transform-origin: 16.3px 38px; --k: 0.9; --max: 1.28; }
-.key-bar.b2 { transform-origin: 27px 38px; --k: 1.5; --max: 1.55; }
-.key-bar.b3 { transform-origin: 36px 38px; --k: 1.2; --max: 1.55; }
-.key-bar.b4 { transform-origin: 46px 38px; --k: 0.7; --max: 1.18; }
-[data-state="recording"] .key { --key-base: var(--recording); }
-/* app.js sets --level (0..1, already smoothed) every frame while recording. */
-[data-state="recording"] .key-bar {
-  transform: scaleY(min(var(--max), calc(0.35 + var(--level, 0) * var(--k))));
-  transition: transform var(--motion-meter) linear;
-}
-/* The later bars hold the wave's first value while they wait their turn, rather than rising and then dropping. */
-[data-state="working"] .key-bar { animation: wave var(--motion-wave) ease-in-out infinite backwards; }
-[data-state="working"] .key-bar.b2 { animation-delay: calc(var(--motion-wave) * 2 / 15); }
-[data-state="working"] .key-bar.b3 { animation-delay: calc(var(--motion-wave) * 4 / 15); }
-[data-state="working"] .key-bar.b4 { animation-delay: calc(var(--motion-wave) * 6 / 15); }
-@keyframes wave {
-  0%, 100% { transform: scaleY(0.5); }
-  50% { transform: scaleY(1.15); }
-}
-/* Something went wrong: tint the base, no motion. */
-[data-state="error"] .key, [data-state="retry"] .key { --key-base: color-mix(in srgb, var(--recording) 60%, var(--key-ink)); }
-
-/* Docked has no text line, so a finished result shows as a brief check on the button's corner. */
-.done-badge {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--on-accent);
-  box-shadow: 0 0 0 2px var(--surface);
-  display: none;
-  place-items: center;
-  pointer-events: none;
-  opacity: 0;
-}
-.done-badge .glyph { width: 14px; height: 14px; stroke-width: 2.6; }
-[data-layout="docked"][data-state="done"] .done-badge { display: grid; animation: badge var(--motion-linger) ease forwards; }
-@keyframes badge {
-  0% { opacity: 0; transform: scale(0.6); }
-  10% { opacity: 1; transform: scale(1); }
-  83% { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1); }
+/* While recording, the four upright strokes stretch up from the lower horizontal (y=38) with the voice:
+   app.js sets --level (0..1, on a 72 dB scale) for each sample and puts it back to 0 when the samples stop.
+   At 0 the mark has its usual shape; --k gives each stroke its own reach, all inside the 64-unit box.
+   Origins are in SVG user units. This is information, not decoration, so it also follows the voice when the
+   system asks for less motion; only the short easing between samples is left out then. */
+.key-bar { transform-box: view-box; }
+.key-bar.b1 { transform-origin: 16.3px 38px; --k: 0.75; }
+.key-bar.b2 { transform-origin: 27px 38px; --k: 1.1; }
+.key-bar.b3 { transform-origin: 36px 38px; --k: 1; }
+.key-bar.b4 { transform-origin: 46px 38px; --k: 0.5; }
+[data-state="recording"] .key-bar { transform: scaleY(calc(1 + var(--level, 0) * var(--k))); }
+@media (prefers-reduced-motion: no-preference) {
+  [data-state="recording"] .key[data-signal] .key-bar { transition: transform var(--motion-meter) linear; }
 }
 
 .body { flex: 1; min-width: 0; }
@@ -130,11 +80,13 @@ html, body { background: transparent; }
 }
 .detail:empty { display: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* The time ticks in place without the words beside it shifting. */
 .status {
   margin: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }
 [data-state="idle"] .status, [data-state="working"] .status { color: var(--muted); }
 [data-state="error"] .status, [data-state="retry"] .status {
@@ -145,35 +97,13 @@ html, body { background: transparent; }
   -webkit-box-orient: vertical;
   font-size: var(--font-sm);
 }
-.meter {
-  height: 4px;
-  margin-top: 8px;
-  border-radius: var(--radius-pill);
-  background: var(--border);
-  overflow: hidden;
-  display: none;
-}
-@media (prefers-reduced-motion: no-preference) {
-  [data-capturing] .meter { display: block; }
-  #level[data-signal] { transition: transform var(--motion-meter) linear; }
-}
-/* Scaled rather than resized, so following the microphone does not lay the pill out again many times a second. */
-#level {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-  transform: scaleX(0);
-  transform-origin: left;
-}
-/* It fills from the keycap's side, the way the pill grows. */
-[data-side="right"] #level { transform-origin: right; }
 
 /* Tools wait until the pointer is on the pill; a result's own tools show straight away. */
 .tools { flex: none; display: flex; gap: 2px; }
 .tools .tool { display: none; }
 .bar:hover .tool:not(.for-text, .for-retry), .bar:focus-within .tool:not(.for-text, .for-retry) { display: grid; }
 .tool {
-  width: 36px;
+  width: 32px;
   height: var(--size-control);
   border: 0;
   border-radius: var(--radius-md);
@@ -184,12 +114,6 @@ html, body { background: transparent; }
   cursor: pointer;
 }
 .tool:hover { background: var(--input); color: var(--text); }
-/* Tools fade in and slide a little away from the keycap, the way the pill grows, rather than pop up.
-   They go at once, so they never linger after the pointer. --out is the pill's direction: 1 rightwards, -1 leftwards. */
-.capsule { --out: 1; }
-.capsule[data-side="right"] { --out: -1; }
-.tools .tool { transition: opacity var(--motion-fast) ease-out, transform var(--motion-fast) ease-out; }
-@starting-style { .tools .tool { opacity: 0; transform: translateX(calc(var(--out) * -6px)); } }
 .tool .glyph { width: 20px; height: 20px; }
 [data-side="left"] #dock .glyph { transform: scaleX(-1); }
 .tools .for-text, .tools .for-retry { display: none; }
@@ -206,15 +130,13 @@ html, body { background: transparent; }
   min-height: 0;
   overflow: auto;
   overflow-wrap: anywhere;
-  margin: 0 2px;
-  padding: 12px;
-  border: 1px solid var(--pill-edge);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  margin: 0;
+  padding: 2px 12px 10px;
   color: var(--text);
   font-size: var(--preview-size);
 }
-[data-layout="bar"] .streaming-preview:not([hidden]) { display: block; }
+.capsule[data-above="true"] .streaming-preview { padding: 10px 12px 2px; }
+:is([data-layout="bar"], [data-layout="compact"][data-captions]) .streaming-preview:not([hidden]) { display: block; }
 .streaming-preview p { margin: 0; }
 .streaming-preview p + p { margin-top: 4px; }
 .streaming-preview .pending { color: var(--muted); }
@@ -224,35 +146,32 @@ html, body { background: transparent; }
   min-height: 0;
   display: none;
   flex-direction: column;
-  gap: 10px;
-  margin: 0 2px;
-  padding: 12px;
-  border: 1px solid var(--pill-edge);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  gap: 8px;
+  padding: 2px 10px 10px;
 }
+.capsule[data-above="true"] .editor { padding: 10px 10px 2px; }
 [data-layout="editor"] .editor { display: flex; }
 [data-layout="editor"] #edit { display: none; }
 #text {
   flex: 1;
   min-height: 0;
   resize: none;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--input);
+  background: var(--surface);
   color: var(--text);
   font: var(--preview-size)/1.45 "Microsoft JhengHei UI", "Segoe UI", sans-serif;
   user-select: text;
 }
 #text:focus { outline: 2px solid var(--accent-text); outline-offset: -1px; }
-.actions { flex: none; display: flex; align-items: center; gap: 8px; }
+.actions { flex: none; display: flex; align-items: center; gap: 6px; }
 .hint { flex: 1; min-width: 0; font-size: var(--font-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #history {
   flex: none;
-  width: 150px;
+  width: 120px;
   height: var(--size-control);
-  padding: 0 8px;
+  padding: 0 6px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--input);
@@ -260,7 +179,7 @@ html, body { background: transparent; }
 }
 .actions button {
   height: var(--size-control);
-  padding: 0 16px;
+  padding: 0 14px;
   border-radius: var(--radius-md);
   cursor: pointer;
 }
@@ -268,187 +187,66 @@ html, body { background: transparent; }
 .plain { border: 1px solid var(--border); background: transparent; }
 .plain:hover { background: var(--input); }
 
-/* Docked: the keycap alone, with no pill and no disc, at the edge of the screen. */
-[data-layout="docked"] .bar { padding: 0 2px; gap: 0; }
-[data-layout="docked"] .bar::before { display: none; }
-/* Without a pill, the badge needs its own edge against whatever is behind the window. */
-[data-layout="docked"] .done-badge { right: 2px; bottom: 4px; box-shadow: 0 0 0 2px var(--keycap-face); }
-[data-layout="docked"] .body, [data-layout="docked"] .tools { display: none; }
-[data-side="right"] .body { text-align: right; }
+/* The pill and the editor (360 wide): the mark, the words and the tools in a 46-pixel row, with the editor
+   or the captions below or above it. */
+.capsule:is([data-layout="bar"], [data-layout="editor"]) { border-radius: 18px; }
+.capsule:is([data-layout="bar"], [data-layout="editor"]) .bar { height: 46px; padding: 0 6px; gap: 4px; }
+[data-side="right"]:is([data-layout="bar"], [data-layout="editor"]) .bar { flex-direction: row-reverse; }
+[data-side="right"]:is([data-layout="bar"], [data-layout="editor"]) .body { text-align: right; }
+.capsule:is([data-layout="bar"], [data-layout="editor"]) .mic { width: 34px; height: 34px; }
+.capsule:is([data-layout="bar"], [data-layout="editor"]) .key { width: 34px; height: 34px; }
 
-/* Reduced motion: no travel, no wave, static bars; colour still tells the state. */
-@media (prefers-reduced-motion: reduce) {
-  #level, .key-face, .key-bar, .tools .tool { transition: none; }
-  .tools .tool { transform: none; }
-  .mic:hover .key-face, .mic:active .key-face, .mic.tap .key-face { transform: none; }
-  [data-state] .key-bar { transform: none; animation: none; transition: none; }
-  [data-layout="docked"][data-state="done"] .done-badge { animation-name: badge-fade; }
+/* The slim pill and the docked circle: the whole outline is the button and the drag handle. The button lies
+   over the row, with the mark at its start; the words beside it are only drawn. */
+.capsule:is([data-layout="compact"], [data-layout="docked"]) .mic {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  justify-items: start;
 }
-@keyframes badge-fade {
-  0%, 83% { opacity: 1; }
-  100% { opacity: 0; }
-}
+.capsule:is([data-layout="compact"], [data-layout="docked"]) .mic:focus-visible { outline-offset: -3px; }
+.capsule:is([data-layout="compact"], [data-layout="docked"]) :is(.tools, .detail, .editor) { display: none; }
 
-/* The small window: one rounded outline holds the mark and its words. The mark drops its own keycap
-   (base and face) and keeps its strokes, which still follow the voice. Captions open the same outline. */
-.capsule[data-layout="compact"] {
-  gap: 0;
-  border: 1px solid var(--pill-edge);
-  border-radius: 15px;
-  background: var(--pill);
-  overflow: hidden;
-}
-/* WebView2 rounds the page up to whole CSS pixels: at 125% a window 38 device pixels tall (30.4 CSS
-   pixels) gets a page 39 device pixels tall, and an outline drawn to the full height loses its lower
-   edge. Keep the plain pill at the size
-   layout.rs gives its window (COMPACT); a problem or captions open a larger window of their own. */
-.capsule[data-layout="compact"]:not([data-alert], [data-captions]) { max-width: 120px; max-height: 30px; }
-.capsule[data-layout="compact"] .bar {
-  height: 28px;
-  flex-direction: row;
-  padding: 0 10px 0 6px;
-  gap: 5px;
-}
-.capsule[data-layout="compact"] .bar::before { display: none; }
-.capsule[data-layout="compact"] .mic { width: 24px; height: 24px; border-radius: var(--radius-md); }
-/* Without its keycap the strokes fill less of the box, so the box is drawn larger than the button. */
-.capsule[data-layout="compact"] .key { width: 30px; height: 30px; margin: -2px 0 0 -2px; }
-.capsule:is([data-layout="compact"], [data-layout="docked"]) :is(.key-base, .key-top) { display: none; }
-.capsule[data-layout="compact"] .status { font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
-.capsule[data-layout="compact"] :is(.tools, .detail, .streaming-preview, .editor) { display: none; }
-.capsule[data-layout="compact"] .meter { height: 3px; margin-top: 1px; }
-/* A silent or expired sample must not leave the previous stroke height easing out. */
-.capsule[data-layout="compact"][data-state="recording"] .key:not([data-signal]) .key-bar { transition: none; }
-.capsule[data-layout="compact"] #level { transform-origin: left; background: var(--text); }
-@media (forced-colors: active) {
-  .capsule[data-layout="compact"] #level { background: CanvasText; }
-}
-/* The words sit beside the mark, whichever edge the window was dragged to. */
-.capsule[data-layout="compact"] .body { text-align: left; }
+/* The slim pill, 96 by 24: [mark][00:12]. The words sit beside the mark, whichever edge it was dragged to. */
+.capsule[data-layout="compact"] { border-radius: 12px; }
+.capsule[data-layout="compact"] .bar { height: 22px; padding: 0 6px 0 24px; }
+.capsule[data-layout="compact"] .mic { padding-left: 1px; }
+.capsule[data-layout="compact"] .key { width: 22px; height: 22px; }
+.capsule[data-layout="compact"] .status { font-size: var(--font-xs); line-height: 22px; }
 .capsule[data-layout="compact"]:is([data-state="done"], [data-state="sent"]) .status { color: var(--accent-text); }
-.capsule[data-layout="compact"][data-captions] .streaming-preview:not([hidden]) {
-  display: block;
-  margin: 0;
-  padding: 2px 12px 10px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  animation: fade-in var(--motion-fast) ease-out;
-}
-.capsule[data-layout="compact"][data-above="true"] .streaming-preview { padding: 10px 12px 2px; }
-/* A finished insertion marks the mark with a small check. */
-.capsule[data-layout="compact"] .done-badge {
-  right: -2px;
-  bottom: -1px;
-  width: 11px;
-  height: 11px;
-  box-shadow: 0 0 0 1px var(--pill);
-}
-.capsule[data-layout="compact"] .done-badge .glyph { width: 8px; height: 8px; stroke-width: 3.2; }
-.capsule[data-layout="compact"]:is([data-state="done"], [data-state="sent"]) .done-badge { display: grid; opacity: 1; animation: none; }
+.capsule[data-layout="compact"][data-edge="attention"] .status { color: var(--text); }
 
-/* The mark alone sits in the middle of the same kind of outline. */
-[data-layout="docked"] .bar { justify-content: center; }
-[data-layout="docked"] .bar::before { display: block; inset: 10px; border-radius: 50%; }
-[data-layout="docked"] .key { width: 52px; height: 52px; margin-left: 4px; }
-[data-layout="docked"] .done-badge { right: 10px; bottom: 10px; box-shadow: 0 0 0 2px var(--pill); }
-
-/* Keep the same button and drag target. Fade only the docked idle artwork, not its focus ring. */
-@media (hover: hover) {
-  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) .bar::before,
-  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) .key {
-    opacity: 0.3;
-  }
-}
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) .bar::before,
-  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) .key {
-    transition: opacity var(--motion-fast) ease-out;
-  }
-}
-@media (prefers-reduced-transparency: reduce) {
-  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) .bar::before,
-  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) .key {
-    opacity: 1;
-    transition: none;
-  }
-}
-
-
-/* The only motion of the window's shapes: each fades in when it appears and fades out before it goes
-   (layout.rs waits the same time). The mark's strokes still follow the voice while recording. */
-.capsule.fade-in { animation: fade-in var(--motion-fast) ease-out; }
-.capsule.fade-out { animation: fade-out var(--motion-fast) ease-in forwards; }
-@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes fade-out { from { opacity: 1; } to { opacity: 0; } }
-/* Hidden, the page holds an empty frame, so the next appearance never flashes the last one first. */
-.capsule.gone { opacity: 0; }
-
-/* Every shape uses the bare mark: its strokes without the keycap behind them. The strokes take the
-   state's colour instead of the keycap's base. */
-.key-base, .key-top { display: none; }
-.key { --key-ink: var(--accent-text); }
-/* Red only once the microphone is really taking sound (data-capturing), not while it is being opened. */
-[data-state="recording"][data-capturing] .key { --key-ink: var(--recording); }
-[data-state="error"] .key, [data-state="retry"] .key { --key-ink: var(--danger); }
-.mic:hover .key-face { transform: none; }
-.mic:active .key-face, .mic.tap .key-face { transform: translateY(1px); }
-
-/* A problem in the slim outline: two short lines, with the discard button for a recording that can be retried. */
-.capsule[data-layout="compact"][data-alert] .bar { height: 46px; }
-.capsule[data-layout="compact"][data-alert] .status { white-space: normal; -webkit-line-clamp: 2; line-height: 1.3; font-size: var(--font-xs); }
-.capsule[data-layout="compact"][data-alert][data-state="retry"] .tools { display: flex; }
+/* A problem in the slim outline, 320 by 48: two short lines, with the discard button for a recording that
+   can be retried. The button stays above the row's own button. */
+.capsule[data-layout="compact"][data-alert] { border-radius: 16px; }
+.capsule[data-layout="compact"][data-alert] .bar { height: 46px; padding: 0 4px 0 26px; gap: 4px; }
+.capsule[data-layout="compact"][data-alert] .mic { padding-left: 2px; }
+.capsule[data-layout="compact"][data-alert] .status { line-height: 1.3; }
+.capsule[data-layout="compact"][data-alert][data-state="retry"] .tools { display: flex; position: relative; z-index: 1; }
 .capsule[data-layout="compact"][data-alert][data-state="retry"] .tools .tool:not(#discard) { display: none; }
-.capsule[data-layout="compact"][data-alert][data-state="retry"] .tools #discard { display: grid; width: 26px; height: 26px; }
+.capsule[data-layout="compact"][data-alert][data-state="retry"] .tools #discard { display: grid; width: 28px; height: 28px; }
 .capsule[data-layout="compact"][data-alert] .tools #discard .glyph { width: 16px; height: 16px; }
 
-/* The pill and the editor: the same single rounded outline as the slim pill, holding the mark, the words,
-   the tools and, below or above them, the editor or the captions. */
-.capsule:is([data-layout="bar"], [data-layout="editor"]) {
-  gap: 0;
-  border: 1px solid var(--pill-edge);
-  border-radius: 18px;
-  background: var(--pill);
-  overflow: hidden;
-}
-.capsule:is([data-layout="bar"], [data-layout="editor"]) .bar { height: 46px; padding: 0 8px; gap: 6px; flex: none; }
-.capsule:is([data-layout="bar"], [data-layout="editor"]) .bar::before { display: none; }
-.capsule:is([data-layout="bar"], [data-layout="editor"]) .mic { width: 34px; height: 34px; border-radius: var(--radius-md); }
-.capsule:is([data-layout="bar"], [data-layout="editor"]) .key { width: 40px; height: 40px; }
-.capsule:is([data-layout="bar"], [data-layout="editor"]) :is(.editor, .streaming-preview) {
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  padding: 2px 12px 12px;
-}
-.capsule[data-above="true"]:is([data-layout="bar"], [data-layout="editor"]) :is(.editor, .streaming-preview) { padding: 12px 12px 2px; }
-.capsule[data-layout="editor"] #text { background: var(--surface); }
+/* Captions open the same outline to 360 by 152. */
+.capsule[data-layout="compact"][data-captions] { border-radius: 16px; }
 
-/* The editor's card fades in when it opens from the pill, and out before a dictation shrinks the window. */
-.capsule.card-opening .editor { animation: fade-in var(--motion-fast) ease-out; }
-.capsule.card-closing .editor { animation: fade-out var(--motion-fast) ease-in forwards; }
+/* Docked, 56 by 56: the mark alone in a circle that fills the window, so there is no transparent ring
+   around it to catch a click meant for what is behind. */
+.capsule[data-layout="docked"] { border-radius: 50%; }
+.capsule[data-layout="docked"] .bar { height: 100%; }
+.capsule[data-layout="docked"] .body { display: none; }
+.capsule[data-layout="docked"] .mic { justify-items: center; }
+.capsule[data-layout="docked"] .key { width: 44px; height: 44px; }
 
-/* Reduced motion: shapes appear and go at once, without the fade. */
-@media (prefers-reduced-motion: reduce) {
-  .capsule.fade-in, .capsule.fade-out,
-  .capsule.card-opening .editor, .capsule.card-closing .editor,
-  .capsule[data-layout="compact"][data-captions] .streaming-preview:not([hidden]) { animation: none; }
-  .mic:active .key-face, .mic.tap .key-face { transform: none; }
+/* Idle and docked, the circle is faint until the pointer is on it or it has the keyboard; it stays the same
+   button and drag target. The change is immediate. Not on touch-only devices, nor with reduced transparency. */
+@media (hover: hover) {
+  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) { opacity: 0.3; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within) { opacity: 1; }
 }
 
-/* The same 1px outline takes the round's real state: soft red while the microphone takes sound, indigo
-   while recognising, amber for a problem or for text that was not typed in. app.js sets data-edge from
-   what Rust reports; idle, preparing and finished rounds keep the theme's edge. Only the colour changes,
-   never the outline's size, and it does not follow the voice. Forced colours replace it with the system's. */
-.capsule[data-edge="recording"] { --pill-edge: var(--edge-recording); }
-.capsule[data-edge="working"] { --pill-edge: var(--edge-working); }
-.capsule[data-edge="attention"] { --pill-edge: var(--edge-attention); }
-.capsule, .bar::before { transition: border-color var(--motion-fast) ease; }
-/* The time ticks in place without the words beside it shifting. */
-.status { font-variant-numeric: tabular-nums; }
-@media (prefers-reduced-motion: reduce) {
-  .capsule, .bar::before { transition: none; }
+@media (forced-colors: active) {
+  .capsule { border-color: CanvasText; }
 }
-/* Text that was not typed in is not a success, so it never gets the finished check. */
-.capsule[data-edge="attention"] .done-badge { display: none !important; }
