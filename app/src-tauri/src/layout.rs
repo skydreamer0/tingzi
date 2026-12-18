@@ -35,8 +35,10 @@ const BAR_HEIGHT: f64 = 48.0;
 const BAR_WIDTH: f64 = 360.0;
 /// The editor card: the pill's row plus a card the recognised text is edited in.
 const EDITOR_HEIGHT: f64 = 240.0;
-/// The slim status pill of a dictation: the mark and the time, nothing else.
-const COMPACT: (f64, f64) = (96.0, 24.0);
+/// The slim status pill's height. Its width follows what it says; see `Slim`.
+const SLIM_HEIGHT: f64 = 24.0;
+/// The slim pill's widths, each a multiple of 4. The pill takes the narrowest that holds what it says.
+const SLIM_WIDTHS: [f64; 4] = [64.0, 68.0, 80.0, 92.0];
 /// The slim pill opened for captions.
 const STREAMING_HEIGHT: f64 = 152.0;
 /// The slim pill with a problem in it: the same outline, wide and tall enough for two short lines.
@@ -44,12 +46,100 @@ const STREAMING_HEIGHT: f64 = 152.0;
 /// sentence is in the tooltip and is what a screen reader hears.
 const ALERT: (f64, f64) = (320.0, 48.0);
 
+/// What the slim pill says beside the mark. Each outcome gets its own short words; the whole sentence stays
+/// in the tooltip and is what a screen reader hears.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Slim {
+    /// The time since the microphone opened, which the page counts itself (00:00 to 10:00).
+    #[default]
+    Clock,
+    Preparing,
+    Recognising,
+    Ready,
+    Recognised,
+    Inserted,
+    Unconfirmed,
+    CopyByHand,
+    KeptPreview,
+    Copied,
+    Pasted,
+    /// A problem, which the page shows whole in the two-line outline (`ALERT`).
+    Problem,
+}
+
+impl Slim {
+    #[cfg(test)]
+    const ALL: [Slim; 12] = [Slim::Clock, Slim::Preparing, Slim::Recognising, Slim::Ready, Slim::Recognised, Slim::Inserted,
+        Slim::Unconfirmed, Slim::CopyByHand, Slim::KeptPreview, Slim::Copied, Slim::Pasted, Slim::Problem];
+
+    /// What the slim pill says for a state of the voice session. Only a sentence that starts by saying the text
+    /// went in counts as inserted; an unconfirmed write never does.
+    pub fn of(state: crate::Phase, capturing: bool, message: &str) -> Slim {
+        use crate::Phase;
+        match state {
+            Phase::Recording if capturing => Slim::Clock,
+            Phase::Recording => Slim::Preparing,
+            Phase::Working => Slim::Recognising,
+            Phase::Idle => Slim::Ready,
+            Phase::Retry | Phase::Error => Slim::Problem,
+            Phase::Done | Phase::Sent => {
+                let after = message.strip_prefix('已').map(|rest| rest.strip_prefix("逐句").or_else(|| rest.strip_prefix("即時")).unwrap_or(rest));
+                if message.contains("無法確認") { Slim::Unconfirmed }
+                else if message.starts_with("請點複製") { Slim::CopyByHand }
+                else if after.is_some_and(|rest| rest.starts_with("插入") || rest.starts_with("輸入")) { Slim::Inserted }
+                else if ["預覽", "取回", "可編輯"].iter().any(|word| message.contains(word)) { Slim::KeptPreview }
+                else if message.starts_with("已複製") { Slim::Copied }
+                else if message.starts_with("已送出") { Slim::Pasted }
+                else { Slim::Recognised }
+            }
+        }
+    }
+
+    /// The words, or nothing for the clock and for a problem, which the page writes itself.
+    pub fn words(self) -> &'static str {
+        match self {
+            Slim::Clock | Slim::Problem => "",
+            Slim::Preparing => "準備中",
+            Slim::Recognising => "辨識中",
+            Slim::Ready => "可以錄音",
+            Slim::Recognised => "辨識完成",
+            Slim::Inserted => "✓ 已輸入",
+            Slim::Unconfirmed => "未確認輸入",
+            Slim::CopyByHand => "請手動複製",
+            Slim::KeptPreview => "保留預覽",
+            Slim::Copied => "已複製",
+            Slim::Pasted => "已送出",
+        }
+    }
+
+    /// The width the pill needs for these words in logical pixels, measured in Edge with style.css: the 1-pixel
+    /// edge, the 22-pixel mark, the words in 12-pixel type, 6 pixels and the far edge. Five tabular digits take
+    /// 31 pixels and each Chinese character 12. A problem takes the widest, though it is shown in `ALERT`.
+    fn needs(self) -> f64 {
+        match self {
+            Slim::Clock => 61.0,
+            Slim::Preparing | Slim::Recognising | Slim::Copied | Slim::Pasted => 66.0,
+            Slim::Ready | Slim::Recognised | Slim::Inserted | Slim::KeptPreview => 78.0,
+            Slim::Unconfirmed | Slim::CopyByHand | Slim::Problem => 90.0,
+        }
+    }
+
+    /// The narrowest of `SLIM_WIDTHS` that holds the words.
+    fn width(self) -> f64 {
+        SLIM_WIDTHS.into_iter().find(|width| *width >= self.needs()).unwrap_or(SLIM_WIDTHS[SLIM_WIDTHS.len() - 1])
+    }
+
+    fn size(self) -> (f64, f64) {
+        (self.width(), SLIM_HEIGHT)
+    }
+}
+
 impl Layout {
-    /// Width and height in logical pixels.
+    /// Width and height in logical pixels; the slim pill's width also depends on what it says (`frame`).
     fn size(self) -> (f64, f64) {
         match self {
             Layout::Docked => (ROW, ROW),
-            Layout::Compact => COMPACT,
+            Layout::Compact => Slim::Clock.size(),
             Layout::Bar => (BAR_WIDTH, BAR_HEIGHT),
             Layout::Editor => (BAR_WIDTH, EDITOR_HEIGHT),
         }
@@ -89,6 +179,8 @@ pub struct Place {
     alert: bool,
     /// Whether the editor last opened above the keycap's row.
     above: bool,
+    /// What the slim pill says, which sets its width.
+    slim: Slim,
 }
 
 /// The part of a monitor not covered by the taskbar.
@@ -126,10 +218,20 @@ fn device_size((width, height): (f64, f64), scale: f64) -> (i32, i32) {
 
 /// Where a window of `size` goes, and whether the editor opens above the keycap's row.
 /// The keycap's row stays where the user left it; the window is kept fully inside `area`.
+/// The slim pill keeps the edge the user dragged it to, where its mark is, so it grows and shrinks with what it
+/// says without the mark moving. Before any drag it sits in the middle of the screen with the clock's width
+/// centred, and keeps that pill's mark-side edge for the other widths. Taller frames (a problem, captions)
+/// are centred themselves.
 fn corner(layout: Layout, size: (i32, i32), area: Area, scale: f64, saved: &Saved) -> ((i32, i32), bool) {
-    let row = device_pixels(if layout == Layout::Compact { COMPACT.1 } else { ROW }, scale);
+    let row = device_pixels(if layout == Layout::Compact { SLIM_HEIGHT } else { ROW }, scale);
     let x = if layout == Layout::Compact && saved.dock_y.is_none() {
-        area.left + (area.right - area.left - size.0) / 2
+        if size.1 <= row {
+            let clock = device_pixels(Slim::Clock.width(), scale);
+            let left = area.left + (area.right - area.left - clock) / 2;
+            if saved.dock_left { left } else { left + clock - size.0 }
+        } else {
+            area.left + (area.right - area.left - size.0) / 2
+        }
     } else if saved.dock_left { area.left } else { area.right - size.0 };
     let top = saved.dock_y.unwrap_or(area.bottom - row - (120.0 * scale).round() as i32).min(area.bottom - row).max(area.top);
     let above = layout != Layout::Docked && size.1 > row && top + size.1 > area.bottom;
@@ -152,7 +254,22 @@ pub fn start() -> Mutex<Place> {
     let mut saved: Saved = std::fs::read_to_string(file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     // Earlier versions could save the parked position of a minimised window.
     saved.dock_y = saved.dock_y.filter(|y| *y > -30000);
-    Mutex::new(Place { visibility: crate::Settings::load().float_visibility, profile_here: false, passive: false, layout: Layout::Docked, saved, positioned: None, unsaved: false, short: false, streaming_preview: false, alert: false, above: false })
+    Mutex::new(Place { visibility: crate::Settings::load().float_visibility, profile_here: false, passive: false, layout: Layout::Docked, saved, positioned: None, unsaved: false, short: false, streaming_preview: false, alert: false, above: false, slim: Slim::Ready })
+}
+
+/// Notes what the slim pill now says. A slim pill on screen takes the width for it at once, keeping its mark
+/// where it is; any other shape takes it the next time it becomes the slim pill.
+pub fn say(app: &AppHandle, slim: Slim) {
+    let resize = {
+        let state = app.state::<Mutex<Place>>();
+        let mut place = state.lock().unwrap_or_else(|e| e.into_inner());
+        let before = frame(place.layout, place.streaming_preview, place.alert, place.slim);
+        place.slim = slim;
+        place.layout == Layout::Compact && frame(place.layout, place.streaming_preview, place.alert, slim) != before
+    };
+    if resize && in_sight(app) {
+        place_window(app, Layout::Compact, false);
+    }
 }
 
 fn effective_visibility(value: FloatVisibility, platform: &str) -> FloatVisibility {
@@ -427,12 +544,15 @@ fn place(app: &AppHandle, layout: Layout) {
     place_window(app, layout, true);
 }
 
-/// The window's size in logical pixels for a shape, with captions or a problem in the slim pill.
-fn frame(layout: Layout, streaming_preview: bool, alert: bool) -> (f64, f64) {
+/// The window's size in logical pixels for a shape, with captions or a problem in the slim pill, and the slim
+/// pill as wide as what it says.
+fn frame(layout: Layout, streaming_preview: bool, alert: bool, slim: Slim) -> (f64, f64) {
     if matches!(layout, Layout::Bar | Layout::Compact) && streaming_preview {
         (BAR_WIDTH, STREAMING_HEIGHT)
     } else if layout == Layout::Compact && alert {
         ALERT
+    } else if layout == Layout::Compact {
+        slim.size()
     } else {
         layout.size()
     }
@@ -448,7 +568,7 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
         let mut place = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let layout = layout.while_dictating(place.short);
         place.layout = layout;
-        let logical = frame(layout, place.streaming_preview, place.alert);
+        let logical = frame(layout, place.streaming_preview, place.alert, place.slim);
         let size = device_size(logical, scale);
         let (at, above) = corner(layout, size, Area::of(&monitor), scale, &place.saved);
         place.above = above;
@@ -650,8 +770,9 @@ mod tests {
         assert_eq!(effective_visibility(FloatVisibility::Follow, "windows"), FloatVisibility::Follow);
     }
 
-    /// Every window the voice window can take: each shape, the slim pill with a problem, and with captions.
-    const EVERY_FRAME: [(f64, f64); 6] = [(ROW, ROW), COMPACT, ALERT, (BAR_WIDTH, STREAMING_HEIGHT), (BAR_WIDTH, BAR_HEIGHT), (BAR_WIDTH, EDITOR_HEIGHT)];
+    /// Every window the voice window can take apart from the slim pill's widths: each shape, the slim pill with a
+    /// problem, and with captions.
+    const EVERY_FRAME: [(f64, f64); 5] = [(ROW, ROW), ALERT, (BAR_WIDTH, STREAMING_HEIGHT), (BAR_WIDTH, BAR_HEIGHT), (BAR_WIDTH, EDITOR_HEIGHT)];
     const COMMON_SCALES: [f64; 4] = [1.0, 1.25, 1.5, 1.75];
 
     /// WebView2 lays the page out in whole CSS pixels, rounded up from the window's device pixels.
@@ -661,10 +782,10 @@ mod tests {
 
     #[test]
     fn every_frame_is_whole_device_pixels_and_holds_its_page_at_common_display_scales() {
-        assert_eq!(EVERY_FRAME.to_vec(), [Layout::Docked, Layout::Compact].map(Layout::size).into_iter()
-            .chain([frame(Layout::Compact, false, true), frame(Layout::Compact, true, false)])
+        assert_eq!(EVERY_FRAME.to_vec(), [Layout::Docked.size()].into_iter()
+            .chain([frame(Layout::Compact, false, true, Slim::Clock), frame(Layout::Compact, true, false, Slim::Clock)])
             .chain([Layout::Bar, Layout::Editor].map(Layout::size)).collect::<Vec<_>>());
-        for logical in EVERY_FRAME {
+        for logical in EVERY_FRAME.into_iter().chain(SLIM_WIDTHS.map(|width| (width, SLIM_HEIGHT))) {
             assert!(logical.0 % 4.0 == 0.0 && logical.1 % 4.0 == 0.0, "{logical:?} is not a multiple of 4");
             for scale in COMMON_SCALES {
                 let window = device_size(logical, scale);
@@ -698,10 +819,11 @@ mod tests {
     fn the_slim_pills_outline_stays_inside_its_window_at_common_display_scales() {
         // The page keeps its outline to the frame layout.rs sends, which covers odd scales such as 110%.
         assert!(include_str!("../../ui/app.js").contains("listen('frame',"), "app.js no longer keeps the outline to the window's frame");
-        for (scale, expected) in [(1.0, (96, 24)), (1.25, (120, 30)), (1.5, (144, 36)), (1.75, (168, 42)), (106.0 / 96.0, (106, 27))] {
-            let window = device_size(COMPACT, scale);
+        let clock = Slim::Clock.size();
+        for (scale, expected) in [(1.0, (64, 24)), (1.25, (80, 30)), (1.5, (96, 36)), (1.75, (112, 42)), (106.0 / 96.0, (71, 27))] {
+            let window = device_size(clock, scale);
             assert_eq!(window, expected, "at {scale}");
-            for (window, logical) in [(window.0, COMPACT.0), (window.1, COMPACT.1)] {
+            for (window, logical) in [(window.0, clock.0), (window.1, clock.1)] {
                 let outline = page(window, scale).min(logical) * scale;
                 assert!(outline <= window as f64, "at {scale} the outline needs {outline} of {window} device pixels");
             }
@@ -710,16 +832,16 @@ mod tests {
         assert!(page(27, 106.0 / 96.0) * (106.0 / 96.0) > 27.0);
         // The pill's own row moves with the same rounding, so it never opens above itself.
         for scale in [1.0, 1.25, 1.5, 1.75, 106.0 / 96.0] {
-            let size = device_size(COMPACT, scale);
+            let size = device_size(clock, scale);
             assert_eq!(corner(Layout::Compact, size, SCREEN, scale, &Saved { dock_y: Some(400), dock_left: true }), ((0, 400), false));
         }
     }
 
     #[test]
     fn compact_centers_on_first_use_then_keeps_the_dragged_edge() {
-        let size = (96, 24);
-        assert_eq!(Layout::Compact.size(), (96.0, 24.0));
-        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default()), ((912, 896), false));
+        let size = (64, 24);
+        assert_eq!(Layout::Compact.size(), (64.0, 24.0));
+        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default()), ((928, 896), false));
         let saved = Saved { dock_y: Some(400), dock_left: true };
         assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &saved), ((0, 400), false));
     }
@@ -733,7 +855,7 @@ mod tests {
     #[test]
     fn repeating_a_frame_never_moves_or_resizes_the_capsule() {
         let at = (100, 200);
-        let size = (96, 24);
+        let size = (64, 24);
         let now = Some((at, size));
         assert_eq!(frame_changes(None, at, size), (true, true));
         assert_eq!(frame_changes(now, at, size), (false, false));
@@ -743,8 +865,8 @@ mod tests {
 
     #[test]
     fn programmatic_position_does_not_become_a_drag_even_after_a_stale_move() {
-        for (scale, size) in [(1.0, (96, 24)), (1.5, (144, 36))] {
-            let mut place = Place { visibility: FloatVisibility::Brief, profile_here: false, passive: false, layout: Layout::Compact, saved: Saved::default(), positioned: None, unsaved: false, short: true, streaming_preview: false, alert: false, above: false };
+        for (scale, size) in [(1.0, (64, 24)), (1.5, (96, 36))] {
+            let mut place = Place { visibility: FloatVisibility::Brief, profile_here: false, passive: false, layout: Layout::Compact, saved: Saved::default(), positioned: None, unsaved: false, short: true, streaming_preview: false, alert: false, above: false, slim: Slim::Clock };
             let (center, _) = corner(place.layout, size, SCREEN, scale, &place.saved);
             place.positioned = Some(center);
             assert!(!place.may_snap(center)); // native echo of set_position
@@ -808,19 +930,23 @@ mod tests {
             assert_eq!(layout.while_dictating(true), layout);
             assert_eq!(layout.while_dictating(false), layout);
         }
-        assert_eq!(frame(Layout::Bar.while_dictating(true), false, false), COMPACT);
+        assert_eq!(frame(Layout::Bar.while_dictating(true), false, false, Slim::Clock), Slim::Clock.size());
     }
 
     #[test]
     fn the_slim_pill_frame_follows_captions_and_problems() {
-        assert_eq!(frame(Layout::Compact, false, false), (96.0, 24.0));
-        assert_eq!(frame(Layout::Compact, false, true), (320.0, 48.0));
+        assert_eq!(frame(Layout::Compact, false, false, Slim::Clock), (64.0, 24.0));
+        assert_eq!(frame(Layout::Compact, false, false, Slim::Unconfirmed), (92.0, 24.0));
+        assert_eq!(frame(Layout::Compact, false, true, Slim::Clock), (320.0, 48.0));
         // Captions take the open pill's width, even when a problem was there before.
-        assert_eq!(frame(Layout::Compact, true, true), (360.0, 152.0));
-        assert_eq!(frame(Layout::Bar, true, false), (360.0, 152.0));
-        // The editor and the docked button keep their own size.
-        assert_eq!(frame(Layout::Editor, true, true), (360.0, 240.0));
-        assert_eq!(frame(Layout::Docked, true, true), (56.0, 56.0));
+        assert_eq!(frame(Layout::Compact, true, true, Slim::Clock), (360.0, 152.0));
+        assert_eq!(frame(Layout::Bar, true, false, Slim::Clock), (360.0, 152.0));
+        // The editor, the pill and the docked button keep their own size whatever the slim pill would say.
+        for slim in Slim::ALL {
+            assert_eq!(frame(Layout::Editor, true, true, slim), (360.0, 240.0));
+            assert_eq!(frame(Layout::Bar, false, false, slim), (360.0, 48.0));
+            assert_eq!(frame(Layout::Docked, true, true, slim), (56.0, 56.0));
+        }
     }
 
     #[test]
@@ -885,5 +1011,102 @@ mod tests {
         let second = Area { left: 1920, top: 0, right: 3840, bottom: 1040 };
         let lost = Saved { dock_y: Some(2000), dock_left: true };
         assert_eq!(corner(Layout::Docked, (56, 56), second, 1.0, &lost), ((1920, 984), false));
+    }
+
+    #[test]
+    fn the_slim_pill_says_short_words_for_each_state() {
+        use crate::Phase;
+        let says = |state, capturing, message| Slim::of(state, capturing, message).words();
+        assert_eq!(Slim::of(Phase::Recording, true, "錄音中，再按一次停止"), Slim::Clock);
+        assert_eq!(says(Phase::Recording, false, "準備中…"), "準備中");
+        assert_eq!(says(Phase::Working, false, "辨識中・再點一下取消"), "辨識中");
+        assert_eq!(says(Phase::Idle, false, ""), "可以錄音");
+        assert_eq!(says(Phase::Done, false, ""), "辨識完成");
+        assert_eq!(says(Phase::Sent, false, ""), "辨識完成");
+        // What a delivery says when it ends, with the suffixes main.rs adds.
+        for message in ["已輸入", "已輸入文字", "已逐句插入文字", "已即時輸入文字", "已插入並複製文字", "已插入・剪貼簿忙碌，結果可取回",
+            "已插入・剪貼簿已變更，結果保留預覽", "已輸入文字・已潤稿 1.2 秒", "已輸入文字・已學會「聽字」"] {
+            assert_eq!(says(Phase::Sent, false, message), "✓ 已輸入", "{message}");
+        }
+        assert_eq!(says(Phase::Done, false, "無法確認已完整輸入，請先檢查欄位；不會自動重送"), "未確認輸入");
+        assert_eq!(says(Phase::Done, false, "無法確認欄位是否已輸入，完整結果保留預覽；不會自動重送"), "未確認輸入");
+        assert_eq!(says(Phase::Done, false, "請點複製，再到草稿貼上"), "請手動複製");
+        assert_eq!(says(Phase::Done, false, "輸入位置已變更，結果保留在預覽"), "保留預覽");
+        assert_eq!(says(Phase::Done, false, "從紀錄取回・可編輯後複製"), "保留預覽");
+        assert_eq!(says(Phase::Sent, false, "已複製文字・可手動貼上"), "已複製");
+        assert_eq!(says(Phase::Sent, false, "已送出貼上鍵"), "已送出");
+        // Anything else still fits: it names the round's end, and the sentence is in the tooltip.
+        assert_eq!(says(Phase::Sent, false, "一段沒有想到的說明"), "辨識完成");
+        // A problem is written whole by the page in its own outline.
+        assert_eq!(Slim::of(Phase::Error, false, "找不到麥克風"), Slim::Problem);
+        assert_eq!(Slim::of(Phase::Retry, false, "線上辨識失敗・點圖示改用本機辨識"), Slim::Problem);
+        for slim in Slim::ALL {
+            assert!(slim.words().chars().count() <= 5, "{slim:?}");
+        }
+    }
+
+    #[test]
+    fn the_slim_pill_takes_the_narrowest_width_that_holds_its_words() {
+        assert_eq!(SLIM_WIDTHS, [64.0, 68.0, 80.0, 92.0]);
+        let widths: Vec<_> = Slim::ALL.iter().map(|slim| (*slim, slim.width())).collect();
+        assert_eq!(widths, [
+            (Slim::Clock, 64.0), (Slim::Preparing, 68.0), (Slim::Recognising, 68.0), (Slim::Ready, 80.0),
+            (Slim::Recognised, 80.0), (Slim::Inserted, 80.0), (Slim::Unconfirmed, 92.0), (Slim::CopyByHand, 92.0),
+            (Slim::KeptPreview, 80.0), (Slim::Copied, 68.0), (Slim::Pasted, 68.0), (Slim::Problem, 92.0),
+        ]);
+        // The page draws each width's outline in whole device pixels, with room for what it measured.
+        for slim in Slim::ALL {
+            let (width, height) = slim.size();
+            assert_eq!((width % 4.0, height), (0.0, 24.0));
+            assert!(width >= slim.needs(), "{slim:?}");
+            // Narrower widths in the list would not hold it.
+            assert!(SLIM_WIDTHS.iter().filter(|w| **w < width).all(|w| *w < slim.needs()), "{slim:?}");
+            for scale in COMMON_SCALES {
+                let window = device_size((width, height), scale);
+                assert_eq!(window.0 as f64, width * scale, "{slim:?} at {scale}");
+                assert!(page(window.0, scale) >= slim.needs(), "{slim:?} at {scale}");
+                assert!(window.0 as f64 >= slim.needs() * scale, "{slim:?} at {scale}");
+            }
+        }
+        // Each width the list holds is used by something the pill says.
+        for width in SLIM_WIDTHS {
+            assert!(Slim::ALL.iter().any(|slim| slim.width() == width), "{width} is never used");
+        }
+    }
+
+    #[test]
+    fn a_change_of_width_keeps_the_slim_pills_mark_edge() {
+        for scale in [1.0, 1.25, 1.5, 1.75] {
+            let at = |slim: Slim, saved: &Saved| {
+                let size = device_size(slim.size(), scale);
+                let (at, above) = corner(Layout::Compact, size, SCREEN, scale, saved);
+                assert!(!above);
+                (at.0, at.0 + size.0, at.1)
+            };
+            for dock_y in [None, Some(400)] {
+                let left = Saved { dock_y, dock_left: true };
+                let right = Saved { dock_y, dock_left: false };
+                let (left_edge, _, left_top) = at(Slim::Clock, &left);
+                let (_, right_edge, right_top) = at(Slim::Clock, &right);
+                for slim in Slim::ALL {
+                    // Against the left, the left edge (and the mark beside it) stays; against the right, the right one.
+                    let (l, _, top) = at(slim, &left);
+                    assert_eq!((l, top), (left_edge, left_top), "{slim:?} at {scale}");
+                    let (_, r, top) = at(slim, &right);
+                    assert_eq!((r, top), (right_edge, right_top), "{slim:?} at {scale}");
+                }
+            }
+            // Dragged to an edge, the pill hugs it.
+            assert_eq!(at(Slim::Unconfirmed, &Saved { dock_y: Some(400), dock_left: true }).0, 0);
+            assert_eq!(at(Slim::Unconfirmed, &Saved { dock_y: Some(400), dock_left: false }).1, SCREEN.right);
+        }
+        // Before any drag the clock's pill is in the middle of the screen.
+        let (at, _) = corner(Layout::Compact, (64, 24), SCREEN, 1.0, &Saved::default());
+        assert_eq!(at.0 + 32, 960);
+        // A right-anchored pill that narrows moves before it resizes, one that widens resizes first;
+        // a left-anchored one only resizes.
+        assert!(move_first(Some(((1828, 400), (92, 24))), (1856, 400), (64, 24)));
+        assert!(!move_first(Some(((1856, 400), (64, 24))), (1828, 400), (92, 24)));
+        assert_eq!(frame_changes(Some(((0, 400), (64, 24))), (0, 400), (92, 24)), (false, true));
     }
 }

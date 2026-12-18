@@ -138,6 +138,8 @@ struct Voice {
     message: String,
     /// The recognised text, kept so the user can edit, copy or paste it.
     text: String,
+    /// What the slim pill says, which also sets its width; empty while the page counts the time.
+    slim: &'static str,
 }
 
 #[derive(Default)]
@@ -321,7 +323,10 @@ fn announce(app: &AppHandle, state: Phase, message: impl Into<String>, text: imp
             session.draft_shortcut.store(wanted, Ordering::SeqCst);
         }
     }
-    let _ = app.emit("voice", Voice { recording_id: session.run.load(Ordering::SeqCst), capturing: session.capturing.load(Ordering::SeqCst), state, waiting: state == Phase::Done, message, text });
+    let capturing = session.capturing.load(Ordering::SeqCst);
+    let slim = layout::Slim::of(state, capturing, &message);
+    let _ = app.emit("voice", Voice { recording_id: session.run.load(Ordering::SeqCst), capturing, state, waiting: state == Phase::Done, message, text, slim: slim.words() });
+    layout::say(app, slim);
     if state_changed {
         refresh_tray_tooltip(app);
     }
@@ -1710,6 +1715,7 @@ struct Facts {
     waiting: bool,
     message: String,
     text: String,
+    slim: &'static str,
     streaming_preview: streaming_preview::Preview,
     mode: String,
     /// "windows" or "macos", so the page can name this system's keys.
@@ -1719,17 +1725,20 @@ struct Facts {
 #[tauri::command]
 fn facts(app: AppHandle, keys: State<'_, Keys>, session: State<'_, Session>) -> Facts {
     let state = *session.state.lock().unwrap();
+    let message = session.message.lock().unwrap().clone();
+    let capturing = session.capturing.load(Ordering::SeqCst);
     Facts {
         look: panel::look(&Settings::load(), keys.label()),
         layout: layout::current(&app),
         side: layout::side(&app),
         state,
         recording_id: session.run.load(Ordering::SeqCst),
-        capturing: session.capturing.load(Ordering::SeqCst),
+        capturing,
         waiting: state == Phase::Done,
         mode: session.mode_label(),
         platform: sys::PLATFORM,
-        message: session.message.lock().unwrap().clone(),
+        slim: layout::Slim::of(state, capturing, &message).words(),
+        message,
         text: session.preview.lock().unwrap().clone(),
         streaming_preview: session.streaming_preview.lock().unwrap().clone(),
     }

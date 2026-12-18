@@ -238,26 +238,23 @@ test('stopped or superseded rounds cannot move the mark', () => {
   assert.equal(p.timers(), 0);
 });
 
-test('the slim pill says at most five characters and keeps the whole sentence in the tooltip', () => {
+test('the slim pill shows the time or the words Rust chose, and keeps the whole sentence in the tooltip', () => {
   const p = page();
   p.layout('compact');
-  const lines = [];
-  const line = value => { p.send(value); lines.push(p.status()); return p.status(); };
-  assert.equal(line({ state: 'recording', recording_id: 1, capturing: false, message: '準備中…' }), '準備中');
-  assert.equal(line({ state: 'recording', recording_id: 1, capturing: true, message: '錄音中，再按一次停止' }), '00:00');
+  assert.equal((p.send({ state: 'recording', recording_id: 1, capturing: false, message: '準備中…', slim: '準備中' }), p.status()), '準備中');
+  // The time is the page's own, whatever else is said.
+  assert.equal((p.send({ state: 'recording', recording_id: 1, capturing: true, message: '錄音中，再按一次停止', slim: '' }), p.status()), '00:00');
   assert.match(p.mic().title, /錄音中，再按一次停止/);
   assert.match(p.mic().title, /停止錄音/);
-  assert.equal(line({ state: 'working', recording_id: 1, message: '辨識中・再點一下取消' }), '辨識中');
-  assert.equal(line({ state: 'done', recording_id: 1, message: '已輸入文字', text: '好' }), '✓ 已輸入');
-  assert.equal(line({ state: 'sent', recording_id: 1, message: '已輸入並複製到剪貼簿', text: '好' }), '✓ 已輸入');
+  assert.equal((p.send({ state: 'working', recording_id: 1, message: '辨識中・再點一下取消', slim: '辨識中' }), p.status()), '辨識中');
+  p.send({ state: 'done', recording_id: 1, message: '已輸入並複製到剪貼簿', text: '好', slim: '✓ 已輸入' });
+  assert.equal(p.status(), '✓ 已輸入');
   assert.equal(p.statusNode().title, '已輸入並複製到剪貼簿');
-  assert.equal(line({ state: 'done', recording_id: 2, waiting: true, message: '無法確認已完整輸入，請先檢查欄位；不會自動重送' }), '未確認輸入');
-  assert.equal(line({ state: 'done', recording_id: 3, waiting: true, message: '請點複製，再貼到要用的地方' }), '請手動複製');
-  assert.equal(line({ state: 'done', recording_id: 4, waiting: true, message: '完整結果保留預覽' }), '保留預覽');
-  assert.equal(line({ state: 'idle', recording_id: 5 }), '可以錄音');
-  for (const shown of lines) assert.ok([...shown].length <= 5, `${shown} does not fit the slim pill`);
+  assert.equal((p.send({ state: 'idle', recording_id: 5, slim: '可以錄音' }), p.status()), '可以錄音');
   // A problem keeps its whole sentence on two lines.
-  assert.equal(line({ state: 'error', recording_id: 6, message: '找不到麥克風' }), '找不到麥克風');
+  assert.equal((p.send({ state: 'error', recording_id: 6, message: '找不到麥克風', slim: '' }), p.status()), '找不到麥克風');
+  // The slim pill no longer chooses its own words, and nothing in it is cut short.
+  assert.doesNotMatch(SOURCE, /shortOutcome|未確認輸入|✓ 已輸入/);
 });
 
 test('the outline turns red only while sound is taken, and follows the real state after', () => {
@@ -397,8 +394,8 @@ test('the level carries over when the shape changes, and its hold still ends it'
 test('the window keeps its outline to the frame Rust gives it', async () => {
   const p = wholePage();
   await p.settle();
-  await p.emit('frame', [96, 24]);
-  assert.equal(p.capsule.style.maxWidth, '96px');
+  await p.emit('frame', [64, 24]);
+  assert.equal(p.capsule.style.maxWidth, '64px');
   assert.equal(p.capsule.style.maxHeight, '24px');
   await p.emit('frame', [320, 48]);
   assert.equal(p.capsule.style.maxWidth, '320px');

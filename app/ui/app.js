@@ -54,7 +54,7 @@ function receiveStreamingPreview(preview) {
   if (followTail && !streamingPreview.hidden) streamingPreview.scrollTop = streamingPreview.scrollHeight;
 }
 
-let voice = { state: 'idle', recording_id: 0, capturing: false, waiting: false, message: '', text: '' };
+let voice = { state: 'idle', recording_id: 0, capturing: false, waiting: false, message: '', text: '', slim: '' };
 let idleText = '點圖示開始錄音';
 // What the Zhuyin input method is typing, once it has said so.
 let mode = '';
@@ -116,26 +116,12 @@ function edgeFor({ state, capturing, waiting }) {
   return '';
 }
 
-// The slim window has room for five characters beside the mark, so each outcome there gets its own short
-// name. The whole sentence stays in the tooltip and is what a screen reader hears. Only a sentence that
-// starts by saying the text went in counts as inserted; an unconfirmed write never does.
-function shortOutcome(message) {
-  if (/無法確認/.test(message)) return '未確認輸入';
-  if (/^請點複製/.test(message)) return '請手動複製';
-  if (/^已(逐句|即時)?(插入|輸入)/.test(message)) return '✓ 已輸入';
-  if (/預覽|取回|可編輯/.test(message)) return '保留預覽';
-  if (/^已複製/.test(message)) return '已複製';
-  return message;
-}
-
-// What the slim pill says, in at most five characters; everything longer goes to the tooltip.
+// What the slim pill says: the time while the microphone takes sound, otherwise the short words Rust chose
+// for the state (layout.rs, Slim), which also set the pill's width so they always fit. The whole sentence
+// stays in the tooltip and is what a screen reader hears.
 function slimLine(state, capturing, said) {
-  if (state === 'recording') return capturing ? elapsed() : '準備中';
-  if (state === 'working') return '辨識中';
-  if ((state === 'done' || state === 'sent') && said) return shortOutcome(said);
-  if (state === 'done') return '辨識完成';
-  if (state === 'idle' || state === 'sent') return '可以錄音';
-  return said;
+  if (state === 'recording' && capturing) return elapsed();
+  return voice.slim || said;
 }
 
 function render() {
@@ -439,6 +425,6 @@ Promise.all([
     }
     setLayout(facts.layout);
   }
-  if (!liveFields.has('voice')) receive({ state: facts.state, recording_id: facts.recording_id, capturing: facts.capturing, waiting: facts.waiting, message: facts.message, text: facts.text });
+  if (!liveFields.has('voice')) receive({ state: facts.state, recording_id: facts.recording_id, capturing: facts.capturing, waiting: facts.waiting, message: facts.message, text: facts.text, slim: facts.slim });
   receiveStreamingPreview(facts.streaming_preview); // It already rejects snapshots older than its event version.
 });

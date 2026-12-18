@@ -210,12 +210,17 @@ html, body { background: transparent; }
 .capsule:is([data-layout="compact"], [data-layout="docked"]) .mic:focus-visible { outline-offset: -3px; }
 .capsule:is([data-layout="compact"], [data-layout="docked"]) :is(.tools, .detail, .editor) { display: none; }
 
-/* The slim pill, 96 by 24: [mark][00:12]. The words sit beside the mark, whichever edge it was dragged to. */
+/* The slim pill, 24 high and as wide as what it says: [mark][00:12]. layout.rs picks its width from the
+   state (SLIM_WIDTHS), measured with these rules, so the words always fit on one line. The mark sits at the
+   edge the pill was dragged to and the words grow towards the middle, so a change of width never moves it. */
 .capsule[data-layout="compact"] { border-radius: 12px; }
-.capsule[data-layout="compact"] .bar { height: 22px; padding: 0 6px 0 24px; }
-.capsule[data-layout="compact"] .mic { padding-left: 1px; }
+.capsule[data-layout="compact"] .bar { height: 22px; padding: 0 6px 0 22px; }
+.capsule[data-layout="compact"] .mic { padding: 0 1px; }
 .capsule[data-layout="compact"] .key { width: 22px; height: 22px; }
 .capsule[data-layout="compact"] .status { font-size: var(--font-xs); line-height: 22px; }
+.capsule[data-layout="compact"][data-side="right"]:not([data-alert]) .bar { padding: 0 22px 0 6px; }
+.capsule[data-layout="compact"][data-side="right"]:not([data-alert]) .mic { justify-items: end; }
+.capsule[data-layout="compact"][data-side="right"]:not([data-alert]) .body { text-align: right; }
 .capsule[data-layout="compact"]:is([data-state="done"], [data-state="sent"]) .status { color: var(--accent-text); }
 .capsule[data-layout="compact"][data-edge="attention"] .status { color: var(--text); }
 
