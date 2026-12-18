@@ -22,15 +22,16 @@
     <div class="bar" data-tauri-drag-region>
       <button id="mic" class="mic" type="button" aria-label="開始錄音" aria-pressed="false">
         <!-- The strokes of the mark (same shapes as mark.svg, without its keycap). While recording, the four
-             upright strokes follow the microphone's level. -->
+             upright strokes follow the microphone's level; each is drawn from its base end so it shortens
+             towards that end and never grows past the mark. -->
         <svg class="key" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
           <g class="key-ink">
-            <path class="key-bar b4" stroke-width="4" d="M46 15v29"/>
+            <path class="key-bar b4" stroke-width="4" pathLength="1" d="M46 44v-29"/>
             <path stroke-width="3" d="M17 21h29"/>
             <path stroke-width="4" d="M12 38h34"/>
-            <path class="key-bar b3" stroke-width="3.5" d="M36 21v17"/>
-            <path class="key-bar b2" stroke-width="3.5" d="M27 21v17"/>
-            <path class="key-bar b1" stroke-width="4" d="M18 17l-2 25"/>
+            <path class="key-bar b3" stroke-width="3.5" pathLength="1" d="M36 38v-17"/>
+            <path class="key-bar b2" stroke-width="3.5" pathLength="1" d="M27 38v-17"/>
+            <path class="key-bar b1" stroke-width="4" pathLength="1" d="M16 42l2-25"/>
           </g>
         </svg>
       </button>

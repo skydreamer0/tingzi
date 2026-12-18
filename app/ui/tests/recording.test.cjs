@@ -140,21 +140,50 @@ test('each level sets the mark at once on a 72 dB scale, quiet input included', 
   assert.ok(show(0.004) > show(0.001));
 });
 
-test('the strokes change clearly with the voice and stay inside the mark', () => {
-  // Level 0 is the mark's usual shape; each stroke then stretches up from y=38 by level × --k of its height.
-  assert.match(STYLE, /\[data-state="recording"\] \.key-bar \{ transform: scaleY\(calc\(1 \+ var\(--level, 0\) \* var\(--k\)\)\); \}/);
-  const svg = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
-  for (const bar of ['b1', 'b2', 'b3', 'b4']) {
-    const k = Number(STYLE.match(new RegExp(`\\.key-bar\\.${bar} \\{[^}]*--k: ([\\d.]+)`))[1]);
-    const top = Number(svg.match(new RegExp(`key-bar ${bar}"[^>]*d="M\\d+ (\\d+)`))[1]);
-    const height = 38 - top;
-    // At full scale every stroke stays inside the 64-unit box.
-    assert.ok(38 - height * (1 + k) >= 0, `${bar} leaves the mark`);
-    // Quiet speech (-40 dBFS, level 0.444) already stretches each stroke by at least a fifth of its height.
-    assert.ok(0.444 * k >= 0.2, `${bar} hardly moves for quiet speech`);
+// The share of each upright stroke style.css draws, as it computes it, at a level (0..1) in a state.
+const MARK = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+const REST = Number(STYLE.match(/\.key \{ --rest: ([\d.]+); \}/)[1]);
+const BARS = ['b1', 'b2', 'b3', 'b4'].map(bar => ({
+  bar,
+  k: Number(STYLE.match(new RegExp(`\\.key-bar\\.${bar} \\{ --k: ([\\d.]+); \\}`))[1]),
+  path: MARK.match(new RegExp(`<path class="key-bar ${bar}"[^>]*>`))[0],
+}));
+const DRAWN = /\[data-state="recording"\] \.key-bar \{ stroke-dasharray: min\(1, calc\(var\(--rest\) \+ \(1 - var\(--rest\)\) \* var\(--level, 0\) \* var\(--k\)\)\) 2; \}/;
+function drawn(state, level, k) {
+  return state === 'recording' ? Math.min(1, REST + (1 - REST) * level * k) : 1;
+}
+
+test('the mark as drawn is the loudest it gets: no stroke ever reaches past its end', () => {
+  assert.match(STYLE, DRAWN);
+  // Only the recording state shortens the strokes, and nothing else changes their shape or size.
+  assert.equal(STYLE.match(/stroke-dasharray:/g).length, 1);
+  assert.doesNotMatch(STYLE, /\.key-bar[^{]*\{[^}]*(transform|scale|stroke-width)/);
+  for (const { bar, k, path: stroke } of BARS) {
+    // Each stroke is measured along its own line from its base end, so a share of 1 is the stroke in the mark.
+    assert.match(stroke, /pathLength="1"/, bar);
+    for (let level = 0; level <= 1; level += 0.01) {
+      assert.ok(drawn('recording', level, k) <= 1, `${bar} at ${level}`);
+    }
+    assert.equal(drawn('recording', 2, k), 1, `${bar} past full scale`);
+    // Loud, every stroke is back to its whole length.
+    assert.equal(drawn('recording', 1, k), 1, bar);
+    for (const state of ['idle', 'working', 'done', 'sent', 'error', 'retry']) {
+      for (const level of [0, 0.444, 1]) assert.equal(drawn(state, level, k), 1, `${bar} ${state}`);
+    }
   }
-  // The tallest stroke at quiet speech grows by more than 7 of the mark's 64 units, at full scale by 17.
-  assert.ok(17 * 0.444 * 1.1 > 7);
+});
+
+test('in silence while recording the strokes shrink towards their base, and quiet speech moves them', () => {
+  assert.ok(REST >= 0.35 && REST <= 0.45, `rest share ${REST}`);
+  // Base ends: b2 and b3 stand on the lower horizontal (y=38), b4 and the slanted b1 start at their lower ends.
+  const starts = Object.fromEntries(BARS.map(({ bar, path: stroke }) => [bar, stroke.match(/d="M([\d.]+) ([\d.]+)/).slice(1).map(Number)]));
+  assert.deepEqual(starts, { b1: [16, 42], b2: [27, 38], b3: [36, 38], b4: [46, 44] });
+  for (const { bar, k, path: stroke } of BARS) {
+    assert.match(stroke, /d="M[\d.]+ [\d.]+(v-|l)/, `${bar} is drawn upwards from its base`);
+    assert.equal(drawn('recording', 0, k), REST, bar);
+    // Quiet speech (-40 dBFS, level 0.444) already adds at least a quarter of the stroke.
+    assert.ok(drawn('recording', 0.444, k) - REST >= 0.25, `${bar} hardly moves for quiet speech`);
+  }
 });
 
 test('with reduced motion the mark still follows the voice, only without easing', () => {
@@ -167,7 +196,7 @@ test('with reduced motion the mark still follows the voice, only without easing'
   assert.equal(p.status(), '00:01');
   // The only transition in the voice window is the strokes' easing, and only without reduced motion.
   const easing = STYLE.match(/@media \(prefers-reduced-motion: no-preference\) \{\s*([^\n]*)\n\}/)[1];
-  assert.match(easing, /\.key\[data-signal\] \.key-bar \{ transition: transform var\(--motion-meter\) linear; \}/);
+  assert.match(easing, /\.key\[data-signal\] \.key-bar \{ transition: stroke-dasharray var\(--motion-meter\) linear; \}/);
   assert.equal(STYLE.match(/transition:/g).length, 1);
   assert.doesNotMatch(STYLE, /animation|@keyframes|@starting-style|prefers-reduced-motion: reduce/);
 });
