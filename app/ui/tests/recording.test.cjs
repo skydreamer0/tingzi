@@ -4,50 +4,75 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
+const SOURCE = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
+const STYLE = fs.readFileSync(path.join(__dirname, '../style.css'), 'utf8');
+
+// The recording part of the page (state, timer, outline and the mark's level) with a fake clock. Timers run
+// in time order, so the clock and the level's hold can be followed to the millisecond.
 function page() {
   const motion = { matches: false };
-  const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
   const nodes = new Map();
   const node = id => {
-    if (!nodes.has(id)) nodes.set(id, {
-      textContent: '', value: '', hidden: true, dataset: {}, attributes: new Set(),
-      toggleAttribute(name, on) { if (on) this.attributes.add(name); else this.attributes.delete(name); },
-      style: { setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } },
-      classList: { add() {}, remove() {} },
-      querySelector: () => node('key'), querySelectorAll: () => [], getBoundingClientRect() { return {}; },
-      setAttribute() {}, getAttribute() { return ''; },
-    });
+    if (!nodes.has(id)) {
+      let text = '';
+      nodes.set(id, {
+        writes: 0, value: '', title: '', hidden: true, dataset: {}, attributes: new Set(), values: new Map(),
+        get textContent() { return text; },
+        set textContent(value) { this.writes++; text = String(value); },
+        toggleAttribute(name, on) { if (on) this.attributes.add(name); else this.attributes.delete(name); },
+        style: { setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } },
+        classList: { add() {}, remove() {}, contains() { return false; } },
+        querySelector: () => node('key'), querySelectorAll: () => [], getBoundingClientRect() { return {}; },
+        setAttribute(name, value) { this.values.set(name, String(value)); }, getAttribute(name) { return this.values.get(name) ?? null; },
+      });
+    }
     return nodes.get(id);
   };
   const listeners = new Map();
-  let now = 1000;
-  const intervals = new Set();
+  let now = 1000, nextTimer = 1;
+  const timers = new Map();
   const context = vm.createContext({
     window: { __TAURI__: { core: { invoke() {} }, event: { listen(name, fn) { listeners.set(name, fn); } } } },
     document: { querySelector: () => node('capsule'), getElementById: node, createElement: () => node('pending') },
-    matchMedia: () => motion, getComputedStyle: () => ({ getPropertyValue: () => '', transform: 'none' }),
+    matchMedia: () => motion, getComputedStyle: () => ({ getPropertyValue: () => '' }),
     performance: { now: () => now },
-    setInterval(fn) { intervals.add(fn); return fn; }, clearInterval(fn) { intervals.delete(fn); },
-    setTimeout() {}, clearTimeout() {}, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
-    stopSettling() {}, focusRequest: null, round: 0,
+    setTimeout(fn, ms = 0) { const id = nextTimer++; timers.set(id, { fn, at: now + ms }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    setInterval() { throw new Error('the page keeps no interval'); },
+    requestAnimationFrame() { throw new Error('the page keeps no animation loop'); },
+    focusRequest: null, round: 0,
   });
-  vm.runInContext(source.slice(0, source.indexOf('// A short confirmation')), context);
-  const meter = source.slice(source.indexOf("listen('level',"), source.indexOf('\nfunction applyLook'));
-  vm.runInContext(meter, context);
+  vm.runInContext(SOURCE.slice(0, SOURCE.indexOf('// A short confirmation')), context);
+  vm.runInContext(SOURCE.slice(SOURCE.indexOf("listen('level',"), SOURCE.indexOf('\nfunction applyLook')), context);
+  const key = node('key');
   return {
     send(value) { context.next = { message: '', text: '', ...value }; vm.runInContext('receive(next)', context); },
+    render() { vm.runInContext('render()', context); },
     level(value) { listeners.get('level')({ payload: value }); },
-    reduce(on) { motion.matches = on; motion.onchange?.(); },
-    animating() { return vm.runInContext('!!frame', context); },
-    advance(ms) { now += ms; intervals.forEach(fn => fn()); },
+    reduce(on) { motion.matches = on; },
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        let due = null;
+        for (const [id, timer] of timers) if (timer.at <= end && (!due || timer.at < due[1].at)) due = [id, timer];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+      }
+      now = end;
+    },
+    timers: () => timers.size,
+    nextAt: () => Math.min(...[...timers.values()].map(timer => timer.at)),
+    get now() { return now; },
     status: () => node('status').textContent,
+    statusNode: () => node('status'),
+    mic: () => node('mic'),
     edge: () => node('capsule').dataset.edge,
     capturing: () => node('capsule').attributes.has('data-capturing'),
-    meter: () => node('level').style.transform,
-    signal: () => node('level').attributes.has('data-signal'),
     layout(value) { node('capsule').dataset.layout = value; },
-    bars() { vm.runInContext('follow()', context); return node('key').style['--level']; },
-    intervals: () => intervals.size,
+    shown: () => key.style['--level'],
+    signal: () => key.attributes.has('data-signal'),
   };
 }
 
@@ -56,119 +81,154 @@ test('capture starts the timer before provider readiness and messages do not res
   p.send({ state: 'recording', recording_id: 1, capturing: false, message: '準備中…' });
   p.advance(5000);
   assert.equal(p.status(), '準備中…');
-  assert.equal(p.intervals(), 0);
+  assert.equal(p.timers(), 0);
   p.send({ state: 'recording', recording_id: 1, capturing: true, message: '等待連線' });
   p.advance(2000);
   assert.equal(p.status(), '00:02');
   p.send({ state: 'recording', recording_id: 1, capturing: true, message: '可以說話' });
   p.advance(1000);
   assert.equal(p.status(), '00:03');
-  assert.equal(p.intervals(), 1);
+  assert.equal(p.timers(), 1);
   p.send({ state: 'working', recording_id: 1, capturing: false });
-  assert.equal(p.intervals(), 0);
+  assert.equal(p.timers(), 0);
 });
 
-test('real levels rise and fall, and stopped or superseded rounds cannot move the meter', () => {
+test('the time turns over on each whole second since the start, whenever the page last drew', () => {
+  const p = page();
+  const start = p.now;
+  p.send({ state: 'recording', recording_id: 1, capturing: true });
+  assert.equal(p.status(), '00:00');
+  p.advance(999);
+  assert.equal(p.status(), '00:00');
+  p.advance(1);
+  assert.equal(p.status(), '00:01');
+  // Something else redraws in between: the next turn is still on the whole second, not a second later.
+  p.advance(300);
+  p.send({ state: 'recording', recording_id: 1, capturing: true, message: '可以說話' });
+  assert.equal(p.nextAt(), start + 2000);
+  p.advance(700);
+  assert.equal(p.status(), '00:02');
+  p.advance(58_000);
+  assert.equal(p.status(), '01:00');
+});
+
+test('drawing again without a change leaves the words as they are', () => {
   const p = page();
   p.send({ state: 'recording', recording_id: 1, capturing: true });
-  p.level({ recording_id: 1, peak: 0 });
-  assert.equal(p.meter(), 'scaleX(0.000)');
-  p.level({ recording_id: 1, peak: 0.25 });
-  assert.equal(p.meter(), 'scaleX(0.500)');
-  assert.equal(p.bars(), '0.500');
-  p.advance(200);
-  assert.equal(p.bars(), '0.425');
-  assert.equal(p.meter(), 'scaleX(0.000)');
-  p.level({ recording_id: 1, peak: 0 });
-  assert.equal(p.meter(), 'scaleX(0.000)');
-  p.send({ state: 'idle', recording_id: 2, capturing: false });
-  assert.equal(p.meter(), '');
-  p.level({ recording_id: 1, peak: 1 });
-  assert.equal(p.meter(), '');
-  p.send({ state: 'recording', recording_id: 3, capturing: true });
-  p.level({ recording_id: 1, peak: 1 });
-  assert.equal(p.bars(), '0.000');
   p.advance(1000);
-  p.send({ state: 'error', recording_id: 1, capturing: false, message: '舊錯誤' });
-  assert.equal(p.status(), '00:01');
+  const writes = p.statusNode().writes;
+  p.render();
+  p.send({ state: 'recording', recording_id: 1, capturing: true, message: '可以說話' });
+  p.render();
+  assert.equal(p.statusNode().writes, writes);
+  p.advance(1000);
+  assert.equal(p.statusNode().writes, writes + 1);
 });
 
-test('the meter distinguishes quiet input, clamps peaks and starts every round empty', () => {
+test('each level sets the mark at once on a 72 dB scale, quiet input included', () => {
   const p = page();
-  p.layout('compact');
   p.send({ state: 'recording', recording_id: 4, capturing: true });
-  const width = peak => {
-    p.level({ recording_id: 4, peak });
-    return Number(p.meter().slice(7, -1));
-  };
-  assert.equal(width(0), 0);
+  const show = peak => { p.level({ recording_id: 4, peak }); return Number(p.shown()); };
+  assert.equal(show(0), 0);
   assert.equal(p.signal(), false);
-  const quiet = width(0.001);
-  assert.ok(quiet > 0.1 && quiet < width(0.004));
+  assert.equal(show(0.0001), 0); // -80 dBFS: below the scale.
+  assert.equal(show(0.001), 0.167); // -60 dBFS
   assert.equal(p.signal(), true);
-  p.advance(200);
-  assert.equal(p.signal(), false);
-  assert.equal(p.meter(), 'scaleX(0.000)');
-  assert.equal(width(2), 1);
-  p.send({ state: 'recording', recording_id: 5, capturing: true });
-  assert.equal(p.signal(), false);
-  assert.equal(p.meter(), '');
-  p.level({ recording_id: 4, peak: 1 });
-  assert.equal(p.meter(), '');
+  assert.equal(show(0.01), 0.444); // -40 dBFS, quiet speech
+  assert.equal(show(0.25), 0.833);
+  assert.equal(show(2), 1);
+  assert.ok(show(0.004) > show(0.001));
 });
 
-test('compact strokes follow the same quiet signal as the meter and forget silence and gaps', () => {
-  const p = page();
-  p.layout('compact');
-  p.send({ state: 'recording', recording_id: 9, capturing: true });
-  const sample = peak => p.level({ recording_id: 9, peak });
-  assert.equal(p.bars(), '0.000');
-  sample(0.0001); // Below the compact display range.
-  assert.equal(p.bars(), '0.000');
-  sample(0.001); // -60 dBFS
-  assert.equal(p.bars(), '0.167');
-  assert.equal(p.meter(), 'scaleX(0.167)');
-  sample(0.1);
-  assert.equal(p.bars(), '0.722');
-  sample(0);
-  assert.equal(p.bars(), '0.000');
-  assert.equal(p.signal(), false);
-  sample(0.1);
-  assert.equal(p.bars(), '0.722');
-  p.advance(150);
-  assert.equal(p.bars(), '0.722');
-  p.advance(1);
-  assert.equal(p.bars(), '0.000');
-  assert.equal(p.meter(), 'scaleX(0.000)');
-  sample(0.1);
-  p.send({ state: 'recording', recording_id: 10, capturing: true });
-  sample(1);
-  assert.equal(p.bars(), '0.000');
-  assert.equal(p.signal(), false);
+test('the strokes change clearly with the voice and stay inside the mark', () => {
+  // Level 0 is the mark's usual shape; each stroke then stretches up from y=38 by level × --k of its height.
+  assert.match(STYLE, /\[data-state="recording"\] \.key-bar \{ transform: scaleY\(calc\(1 \+ var\(--level, 0\) \* var\(--k\)\)\); \}/);
+  const svg = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+  for (const bar of ['b1', 'b2', 'b3', 'b4']) {
+    const k = Number(STYLE.match(new RegExp(`\\.key-bar\\.${bar} \\{[^}]*--k: ([\\d.]+)`))[1]);
+    const top = Number(svg.match(new RegExp(`key-bar ${bar}"[^>]*d="M\\d+ (\\d+)`))[1]);
+    const height = 38 - top;
+    // At full scale every stroke stays inside the 64-unit box.
+    assert.ok(38 - height * (1 + k) >= 0, `${bar} leaves the mark`);
+    // Quiet speech (-40 dBFS, level 0.444) already stretches each stroke by at least a fifth of its height.
+    assert.ok(0.444 * k >= 0.2, `${bar} hardly moves for quiet speech`);
+  }
+  // The tallest stroke at quiet speech grows by more than 7 of the mark's 64 units, at full scale by 17.
+  assert.ok(17 * 0.444 * 1.1 > 7);
 });
 
-test('motion changes during capture stop and resume feedback without restarting the clock', () => {
+test('with reduced motion the mark still follows the voice, only without easing', () => {
   const p = page();
   p.reduce(true);
   p.send({ state: 'recording', recording_id: 6, capturing: true });
-  p.level({ recording_id: 6, peak: 1 });
-  assert.equal(p.animating(), false);
-  assert.equal(p.meter(), '');
-  assert.equal(p.edge(), 'recording');
-  p.advance(2000);
-  p.reduce(false);
-  assert.equal(p.animating(), true);
-  assert.equal(p.meter(), '');
-  p.level({ recording_id: 6, peak: 1 });
-  assert.equal(p.meter(), 'scaleX(1.000)');
-  p.reduce(true);
-  assert.equal(p.animating(), false);
-  assert.equal(p.meter(), '');
+  p.level({ recording_id: 6, peak: 0.25 });
+  assert.equal(p.shown(), '0.833');
   p.advance(1000);
-  assert.equal(p.status(), '00:03');
-  p.send({ state: 'idle', recording_id: 7 });
-  p.reduce(false);
-  assert.equal(p.animating(), false);
+  assert.equal(p.status(), '00:01');
+  // The only transition in the voice window is the strokes' easing, and only without reduced motion.
+  const easing = STYLE.match(/@media \(prefers-reduced-motion: no-preference\) \{\s*([^\n]*)\n\}/)[1];
+  assert.match(easing, /\.key\[data-signal\] \.key-bar \{ transition: transform var\(--motion-meter\) linear; \}/);
+  assert.equal(STYLE.match(/transition:/g).length, 1);
+  assert.doesNotMatch(STYLE, /animation|@keyframes|@starting-style|prefers-reduced-motion: reduce/);
+});
+
+test('150 ms after the last level the mark goes back to rest, and a new level starts the wait again', () => {
+  const p = page();
+  p.send({ state: 'recording', recording_id: 9, capturing: true });
+  p.level({ recording_id: 9, peak: 0.1 });
+  assert.equal(p.shown(), '0.722');
+  p.advance(100);
+  p.level({ recording_id: 9, peak: 0.1 });
+  p.advance(149);
+  assert.equal(p.shown(), '0.722');
+  assert.equal(p.signal(), true);
+  p.advance(1);
+  assert.equal(p.shown(), '0.000');
+  assert.equal(p.signal(), false);
+  // The clock is not disturbed by the levels' own timer.
+  p.advance(750);
+  assert.equal(p.status(), '00:01');
+});
+
+test('stopped or superseded rounds cannot move the mark', () => {
+  const p = page();
+  p.send({ state: 'recording', recording_id: 1, capturing: true });
+  p.level({ recording_id: 1, peak: 1 });
+  p.send({ state: 'working', recording_id: 1, capturing: false });
+  assert.equal(p.shown(), undefined);
+  p.level({ recording_id: 1, peak: 1 });
+  assert.equal(p.shown(), undefined);
+  p.send({ state: 'recording', recording_id: 3, capturing: true });
+  assert.equal(p.shown(), undefined);
+  p.level({ recording_id: 1, peak: 1 });
+  assert.equal(p.shown(), undefined);
+  // A level for this round before the microphone opened is not shown either.
+  p.send({ state: 'recording', recording_id: 4, capturing: false });
+  p.level({ recording_id: 4, peak: 1 });
+  assert.equal(p.shown(), undefined);
+  assert.equal(p.timers(), 0);
+});
+
+test('the slim pill says at most five characters and keeps the whole sentence in the tooltip', () => {
+  const p = page();
+  p.layout('compact');
+  const lines = [];
+  const line = value => { p.send(value); lines.push(p.status()); return p.status(); };
+  assert.equal(line({ state: 'recording', recording_id: 1, capturing: false, message: '準備中…' }), '準備中');
+  assert.equal(line({ state: 'recording', recording_id: 1, capturing: true, message: '錄音中，再按一次停止' }), '00:00');
+  assert.match(p.mic().title, /錄音中，再按一次停止/);
+  assert.match(p.mic().title, /停止錄音/);
+  assert.equal(line({ state: 'working', recording_id: 1, message: '辨識中・再點一下取消' }), '辨識中');
+  assert.equal(line({ state: 'done', recording_id: 1, message: '已輸入文字', text: '好' }), '✓ 已輸入');
+  assert.equal(line({ state: 'sent', recording_id: 1, message: '已輸入並複製到剪貼簿', text: '好' }), '✓ 已輸入');
+  assert.equal(p.statusNode().title, '已輸入並複製到剪貼簿');
+  assert.equal(line({ state: 'done', recording_id: 2, waiting: true, message: '無法確認已完整輸入，請先檢查欄位；不會自動重送' }), '未確認輸入');
+  assert.equal(line({ state: 'done', recording_id: 3, waiting: true, message: '請點複製，再貼到要用的地方' }), '請手動複製');
+  assert.equal(line({ state: 'done', recording_id: 4, waiting: true, message: '完整結果保留預覽' }), '保留預覽');
+  assert.equal(line({ state: 'idle', recording_id: 5 }), '可以錄音');
+  for (const shown of lines) assert.ok([...shown].length <= 5, `${shown} does not fit the slim pill`);
+  // A problem keeps its whole sentence on two lines.
+  assert.equal(line({ state: 'error', recording_id: 6, message: '找不到麥克風' }), '找不到麥克風');
 });
 
 test('the outline turns red only while sound is taken, and follows the real state after', () => {
@@ -209,14 +269,13 @@ test('an older round cannot bring back its colour or restart the timer', () => {
 // The whole page with a fake clock, to follow the alert and put-away timers across rounds. Every call to Rust
 // is recorded; hide_capsule answers as Rust would (true unless a test says otherwise).
 function wholePage() {
-  const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
   const nodes = new Map();
   const node = id => {
     if (!nodes.has(id)) {
       const classes = new Set(), handlers = new Map();
       nodes.set(id, {
         id, textContent: '', value: '', title: '', hidden: true, dataset: {}, attributes: new Set(), children: [],
-        childElementCount: 0, scrollTop: 0, scrollHeight: 0, clientHeight: 0, offsetWidth: 0,
+        childElementCount: 0, scrollTop: 0, scrollHeight: 0, clientHeight: 0,
         hasAttribute(name) { return this.attributes.has(name); },
         removeAttribute(name) { this.attributes.delete(name); },
         toggleAttribute(name, on) { if (on) this.attributes.add(name); else this.attributes.delete(name); },
@@ -236,25 +295,25 @@ function wholePage() {
     facts: () => ({ layout: 'docked', side: { left: false, above: false }, state: 'idle', recording_id: 0, capturing: false, waiting: false,
       message: '', text: '', mode: '', platform: 'windows', streaming_preview: { version: 0, recording_id: null, sentences: [], pending: 0 } }),
     hide_capsule: () => hideAnswer,
+    copy_preview: () => true,
     history_list: () => [],
   };
   const root = node('root');
   const context = vm.createContext({
     window: { __TAURI__: {
-      core: { invoke(name, args) { calls.push({ name, args }); return Promise.resolve(answers[name]?.(args)); } },
+      core: { invoke(name, args) { calls.push({ name, args, at: now }); return Promise.resolve(answers[name]?.(args)); } },
       event: { listen(name, fn) { listeners.set(name, fn); return Promise.resolve(); } },
       window: { getCurrentWindow: () => ({ startDragging() {} }) },
     } },
     document: { querySelector: () => node('capsule'), getElementById: node, createElement: () => node('p'), documentElement: root,
       addEventListener() {}, hasFocus: () => false, activeElement: null, body: null },
-    matchMedia: () => ({ matches: false }), getComputedStyle: () => ({ getPropertyValue: () => '', transform: '' }),
+    matchMedia: () => ({ matches: false }), getComputedStyle: () => ({ getPropertyValue: () => '' }),
     performance: { now: () => now },
-    setInterval: () => 0, clearInterval() {},
     setTimeout(fn, ms = 0) { const id = nextTimer++; timers.push({ id, at: now + ms, fn }); return id; },
     clearTimeout(id) { timers = timers.filter(timer => timer.id !== id); },
-    requestAnimationFrame: () => 1, cancelAnimationFrame() {}, Option: function Option() {},
+    Option: function Option() {},
   });
-  vm.runInContext(source, context);
+  vm.runInContext(SOURCE, context);
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const capsule = node('capsule');
   const emit = async (name, payload) => { listeners.get(name)({ payload }); await settle(); };
@@ -283,50 +342,48 @@ function wholePage() {
     },
     // Plain copies: the page's objects come from another realm.
     hides: () => JSON.parse(JSON.stringify(calls.filter(call => call.name === 'hide_capsule').map(call => call.args))),
-    fading: () => capsule.classList.contains('fade-out'),
+    hideTimes: () => calls.filter(call => call.name === 'hide_capsule').map(call => call.at),
+    gone: () => capsule.classList.contains('gone'),
+    capsule,
     pointer(inside) { root.fire(inside ? 'pointerenter' : 'pointerleave'); },
     click: id => node(id).fire('click', { preventDefault() {} }),
     answerHide(value) { hideAnswer = value; },
-    bars() { vm.runInContext('follow()', context); return node('key').style['--level']; },
-    meter: () => node('level').style.transform,
+    shown: () => node('key').style['--level'],
     settle,
   };
 }
 
-test('the pill redraws fresh editor input on its own scale without reviving silence or expired peaks', async () => {
+test('the level carries over when the shape changes, and its hold still ends it', async () => {
   const p = wholePage();
   await p.settle();
   await p.emit('layout', 'editor');
   await p.voice({ state: 'recording', recording_id: 1, capturing: true });
-  const level = peak => p.emit('level', { recording_id: 1, peak });
-  await level(0.25);
-  assert.equal(p.bars(), '0.500');
-  await level(0);
+  await p.emit('level', { recording_id: 1, peak: 0.25 });
   await p.emit('layout', 'compact');
-  assert.equal(p.bars(), '0.000');
-  assert.equal(p.meter(), 'scaleX(0.000)');
-  await p.emit('layout', 'editor');
-  await level(0.001);
-  await p.advance(140);
-  await p.emit('layout', 'compact');
-  assert.equal(p.bars(), '0.167');
-  assert.equal(p.meter(), 'scaleX(0.167)');
-  await p.emit('layout', 'editor');
-  await level(1);
-  await p.advance(151);
-  await p.emit('layout', 'compact');
-  assert.equal(p.bars(), '0.000');
-  assert.equal(p.meter(), 'scaleX(0.000)');
+  assert.equal(p.shown(), '0.833');
+  await p.advance(150);
+  assert.equal(p.shown(), '0.000');
 });
 
-test('a retry alert goes after four seconds and names its own round and state', async () => {
+test('the window keeps its outline to the frame Rust gives it', async () => {
+  const p = wholePage();
+  await p.settle();
+  await p.emit('frame', [96, 24]);
+  assert.equal(p.capsule.style.maxWidth, '96px');
+  assert.equal(p.capsule.style.maxHeight, '24px');
+  await p.emit('frame', [320, 48]);
+  assert.equal(p.capsule.style.maxWidth, '320px');
+});
+
+test('a retry alert goes after four seconds, at once, and names its own round and state', async () => {
   const p = wholePage();
   await p.settle();
   await p.problem(1);
   await p.advance(3999);
   assert.deepEqual(p.hides(), []);
-  await p.advance(200);
+  await p.advance(1);
   assert.deepEqual(p.hides(), [{ recordingId: 1, state: 'retry' }]);
+  assert.deepEqual(p.hideTimes(), [4000]);
 });
 
 test('an old alert timer cannot put away the next round, even when it also ends in a retry', async () => {
@@ -345,18 +402,16 @@ test('an old alert timer cannot put away the next round, even when it also ends 
   assert.deepEqual(p.hides(), [{ recordingId: 2, state: 'retry' }]);
 });
 
-test('an alert timer already fading stands down when a new alert or state arrives', async () => {
+test('a new alert in the same round starts its own four seconds', async () => {
   const p = wholePage();
   await p.settle();
   await p.problem(1);
-  await p.advance(4000);
-  assert.ok(p.fading());
-  // During the fade the same round moves from retry to an error, with its own alert.
+  await p.advance(3999);
+  // Just before it would go, the same round moves from retry to an error, with its own alert.
   await p.problem(1, 'error');
-  await p.advance(140);
+  await p.advance(1);
   assert.deepEqual(p.hides(), []);
-  assert.ok(!p.fading(), 'the new alert must stay in sight');
-  await p.advance(4200);
+  await p.advance(3999);
   assert.deepEqual(p.hides(), [{ recordingId: 1, state: 'error' }]);
 });
 
@@ -381,24 +436,25 @@ test('an alert Rust refuses to put away stays in sight', async () => {
   await p.problem(4);
   await p.advance(4200);
   assert.equal(p.hides().length, 1);
-  assert.ok(!p.fading());
+  assert.ok(!p.gone());
 });
 
-test('putting the text away after a copy names the round it was for and skips a newer one', async () => {
+test('collapsing asks Rust at once, and a copy that is overtaken by a newer round puts nothing away', async () => {
   const p = wholePage();
   await p.settle();
   await p.voice({ state: 'done', recording_id: 5, waiting: true, text: '甲' });
   await p.emit('layout', 'editor');
   p.click('collapse');
-  await p.advance(300);
+  await p.settle();
+  // No fade to wait for.
   assert.deepEqual(p.hides(), [{ recordingId: 5 }]);
-  // A collapse whose fade is overtaken by a result from a newer round, without a recording in between,
-  // such as a recognised file, does not put that result away.
+  assert.deepEqual(p.hideTimes(), [0]);
+  // A copy puts the text away a moment later; a result from a newer round in between, without a recording,
+  // such as a recognised file, is not put away.
   await p.voice({ state: 'done', recording_id: 6, waiting: true, text: '乙' });
-  p.click('collapse');
+  p.click('copy-all');
   await p.advance(50);
   await p.voice({ state: 'done', recording_id: 7, waiting: true, text: '丙' });
-  await p.advance(300);
+  await p.advance(1000);
   assert.deepEqual(p.hides(), [{ recordingId: 5 }]);
-  assert.ok(!p.fading());
 });

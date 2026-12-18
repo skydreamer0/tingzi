@@ -179,7 +179,7 @@ for (const [name, state, message] of [
   ['T04 recognition failed', 'error', '沒有辨識到文字，點圖示重新錄音'],
   ['T05 retry offer times out', 'retry', '線上未回傳文字・點圖示改用本機辨識'],
 ]) {
-  test(`${name}: the problem goes by itself once, after ${ALERT_MS} ms and the fade`, async () => {
+  test(`${name}: the problem goes by itself once, after ${ALERT_MS} ms, without a fade`, async () => {
     const p = page();
     await p.ready();
     await p.startRecording(1);
@@ -188,10 +188,8 @@ for (const [name, state, message] of [
     await p.advance(ALERT_MS - 1);
     assert.equal(p.count('hide_capsule'), 0);
     await p.advance(1);
-    assert.ok(p.capsule.classes.has('fade-out'), 'fades before Rust hides it');
-    assert.equal(p.count('hide_capsule'), 0, 'waits for the fade');
-    await p.advance(CARD_MS);
-    assert.equal(p.count('hide_capsule'), 1);
+    assert.equal(p.count('hide_capsule'), 1, 'asks Rust at once, with nothing to wait for');
+    assert.equal(p.capsule.classes.size, 0, 'no fade class is set');
     await p.advance(60_000);
     assert.equal(p.count('hide_capsule'), 1, 'never asks twice');
   });
@@ -207,11 +205,11 @@ test('T05 the pointer on the problem holds it, and leaving gives it the full tim
   p.pointer(false);
   await p.advance(ALERT_MS - 1);
   assert.equal(p.count('hide_capsule'), 0);
-  await p.advance(1 + CARD_MS);
+  await p.advance(1);
   assert.equal(p.count('hide_capsule'), 1);
 });
 
-test('T05 reduced motion hides without waiting for a fade', async () => {
+test('T05 reduced motion hides at the same moment', async () => {
   const p = page({ reducedMotion: true });
   await p.ready();
   await p.problem('retry', 1, '線上未回傳文字・點圖示改用本機辨識');
@@ -249,17 +247,28 @@ test('T03 a substitute microphone is shown while recording and cleared after', a
   assert.equal(p.byId('detail').textContent, '', 'the next round does not inherit the old substitute');
 });
 
-test('T08 recording again at once stops a put-away that was under way', async () => {
+test('T08 collapsing the editor puts it away at once, without waiting for a fade', async () => {
   const p = page();
   await p.ready();
   await p.voice({ state: 'done', recording_id: 1, waiting: true, message: '辨識完成・可編輯後複製', text: '語音甲' });
   await p.layout('editor');
+  const at = p.now;
   p.click('collapse');
-  await p.advance(CARD_MS / 2);
+  await p.advance(0);
+  assert.deepEqual(p.calls.filter(call => call.name === 'hide_capsule').map(call => call.at), [at]);
+  assert.equal(p.capsule.classes.size, 0);
+});
+
+test('T08 recording again stops a put-away after a copy that was under way', async () => {
+  const p = page();
+  await p.ready();
+  await p.voice({ state: 'done', recording_id: 1, waiting: true, message: '辨識完成・可編輯後複製', text: '語音甲' });
+  await p.layout('editor');
+  p.click('copy-all');
+  await p.advance(300);
   await p.startRecording(2);
   await p.advance(1000);
   assert.equal(p.count('hide_capsule'), 0);
-  assert.ok(!p.capsule.classes.has('fade-out'));
 });
 
 test('T08 a copy that finishes after a new recording started does not put the window away', async () => {
@@ -279,13 +288,12 @@ test('T09 an old alert timer cannot put away a newer round that failed the same 
     const p = page();
     await p.ready();
     await p.problem(state, 1, '第一輪的問題');
-    await p.advance(ALERT_MS + CARD_MS / 2);
-    assert.ok(p.capsule.classes.has('fade-out'), 'round 1 is fading');
-    // Within the fade: the user starts round 2, which fails at once the same way.
+    await p.advance(ALERT_MS - 1);
+    // Just before round 1's alert goes: the user starts round 2, which fails at once the same way.
     await p.startRecording(2);
     await p.problem(state, 2, '第二輪的問題');
     await p.advance(CARD_MS);
-    const early = p.calls.filter(call => call.name === 'hide_capsule' && call.at < ALERT_MS * 2);
+    const early = p.calls.filter(call => call.name === 'hide_capsule' && call.at < ALERT_MS * 2 - 1);
     assert.equal(early.length, 0, `${state}: round 1's timer put round 2 away at ${early[0]?.at} ms`);
     await p.advance(ALERT_MS * 2);
     assert.equal(p.count('hide_capsule'), 1, `${state}: round 2 still goes by itself once`);
@@ -308,7 +316,7 @@ test('T09 when Rust refuses a stale put-away, the window stays drawn as it is', 
   await p.problem('error', 3, '找不到麥克風');
   await p.advance(ALERT_MS + CARD_MS);
   assert.equal(p.count('hide_capsule'), 1);
-  assert.ok(!p.capsule.classes.has('fade-out'), 'a refused request must not leave the window faded out');
+  assert.ok(!p.capsule.classes.has('gone'), 'a refused request must not leave the window blank');
   // The same holds for the editor's own put-away.
   const q = page({ hide: () => false });
   await q.ready();
@@ -317,7 +325,7 @@ test('T09 when Rust refuses a stale put-away, the window stays drawn as it is', 
   q.click('collapse');
   await q.advance(CARD_MS);
   assert.equal(JSON.stringify(q.calls.find(c => c.name === 'hide_capsule').args), JSON.stringify({ recordingId: 4 }));
-  assert.ok(!q.capsule.classes.has('fade-out'));
+  assert.ok(!q.capsule.classes.has('gone'));
 });
 
 test('T09 a state change inside the same round makes the old alert timer stand down', async () => {
@@ -342,7 +350,7 @@ test('T10 a late result from an older round changes nothing on screen', async ()
   assert.equal(p.edge(), 'recording');
   assert.equal(p.byId('text').value, '');
   await p.emit('level', { recording_id: 1, peak: 1 });
-  assert.notEqual(p.byId('level').style.transform, 'scaleX(1.000)');
+  assert.equal(p.byId('mic').querySelector('.key').style['--level'], undefined);
   await p.emit('voice-preview', { version: 5, recording_id: 2, sentences: ['語音乙'], pending: 0, fallback: false });
   await p.emit('voice-preview', { version: 4, recording_id: 1, sentences: ['語音甲'], pending: 0, fallback: false });
   assert.deepEqual(p.byId('streaming-preview').children.map(line => line.textContent), ['語音乙']);
