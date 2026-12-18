@@ -298,6 +298,11 @@ html, body { background: transparent; }
   background: var(--pill);
   overflow: hidden;
 }
+/* WebView2 rounds the page up to whole CSS pixels: at 125% a window 38 device pixels tall (30.4 CSS
+   pixels) gets a page 39 device pixels tall, and an outline drawn to the full height loses its lower
+   edge. Keep the plain pill at the size
+   layout.rs gives its window (COMPACT); a problem or captions open a larger window of their own. */
+.capsule[data-layout="compact"]:not([data-alert], [data-captions]) { max-width: 120px; max-height: 30px; }
 .capsule[data-layout="compact"] .bar {
   height: 28px;
   flex-direction: row;
