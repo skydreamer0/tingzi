@@ -349,14 +349,26 @@ pub fn alert_in_sight(app: &AppHandle) -> bool {
     alert && in_sight(app)
 }
 
+/// Only a current hide may invalidate the pending timer. A newer notice owns its own timer.
+fn claim_hide(round: &AtomicU64, expected: u64, shown: u64, current_shown: u64) -> bool {
+    shown == current_shown && round.compare_exchange(expected, expected.wrapping_add(1), Ordering::SeqCst, Ordering::SeqCst).is_ok()
+}
+
 /// Hides the floating window without closing the recorder, settings or tray.
 pub fn hide(app: &AppHandle) {
-    ROUND.fetch_add(1, Ordering::SeqCst);
-    if let Some(window) = app.get_webview_window("capsule") {
-        let _ = window.hide();
-    }
-    // The page keeps its last frame while hidden; it clears it so the next small pill fades in afresh.
-    let _ = app.emit("hidden", ());
+    // Key releases may arrive off the window thread. Keep the native hide and
+    // the page reset together, and don't clear a more recent recording or reveal.
+    let round = ROUND.load(Ordering::SeqCst);
+    let shown = SHOWN.load(Ordering::SeqCst);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !claim_hide(&ROUND, round, shown, SHOWN.load(Ordering::SeqCst)) { return; }
+        if let Some(window) = handle.get_webview_window("capsule") {
+            crate::sys::conceal(&window);
+        }
+        // Clear the last page frame so the next small pill can fade in afresh.
+        let _ = handle.emit("hidden", ());
+    });
 }
 
 /// Settle after cancellation, explicit dismissal or successful insertion.
@@ -610,6 +622,18 @@ mod tests {
     use super::*;
 
     const SCREEN: Area = Area { left: 0, top: 0, right: 1920, bottom: 1040 };
+
+    #[test]
+    fn a_queued_hide_cannot_consume_the_next_notices_timer() {
+        let timer = AtomicU64::new(4);
+        assert!(!claim_hide(&timer, 4, 2, 3)); // Shown again without changing the timer.
+        assert_eq!(timer.load(Ordering::SeqCst), 4);
+        timer.store(5, Ordering::SeqCst); // A newer notice scheduled its own put-away.
+        assert!(!claim_hide(&timer, 4, 3, 3));
+        assert!(claim_hide(&timer, 5, 3, 3));
+        assert!(!claim_hide(&timer, 5, 3, 3));
+        assert_eq!(timer.load(Ordering::SeqCst), 6);
+    }
 
     #[test]
     fn distinguish_legacy_brief_quiet_global_and_verified_ime() {

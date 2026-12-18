@@ -66,17 +66,32 @@ const still = matchMedia('(prefers-reduced-motion: reduce)');
 // Animation times from tokens.css; the numbers after them only stand in if the sheet failed to load.
 const motion = (name, fallback) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--motion-${name}`)) || fallback;
 const CARD_MS = motion('fast', 140);
-// Latest microphone level (square-rooted) and what the bars currently show.
-let heard = 0, shown = 0, frame = 0, tapTimer = 0, levelAt = 0;
+// Latest display level and what the strokes currently show.
+let latestPeak = null, heard = 0, shown = 0, frame = 0, tapTimer = 0, levelAt = 0;
 
-// Fast attack, slower release, so the bars fall back instead of flickering.
-function releaseStaleLevel() {
-  if (heard > 0 && performance.now() - levelAt > 150) {
-    heard = 0;
-    level.style.transform = 'scaleX(0.000)';
+// Clearing a sample must also stop the transition from the previous reading.
+function setMeter(width) {
+  level.toggleAttribute('data-signal', width > 0);
+  key.toggleAttribute('data-signal', width > 0);
+  if (capsule.dataset.layout === 'compact' && !(width > 0)) {
+    shown = 0;
+    key.style.removeProperty('--level');
   }
+  level.style.transform = width == null ? '' : `scaleX(${width.toFixed(3)})`;
 }
 
+// Retain only the current sample. The editor can shrink after audio starts.
+function displayPeak(peak) {
+  latestPeak = peak;
+  heard = capsule.dataset.layout === 'compact' ? Math.max(0, 1 + 20 * Math.log10(peak) / 72) : Math.sqrt(peak);
+  setMeter(heard);
+}
+
+function releaseStaleLevel() {
+  if (latestPeak > 0 && performance.now() - levelAt > 150) displayPeak(0);
+}
+
+// Fast attack, slower release, so the bars fall back instead of flickering.
 function follow() {
   releaseStaleLevel();
   shown = Math.max(heard, shown * 0.85);
@@ -85,17 +100,23 @@ function follow() {
 }
 
 function startBars() {
-  heard = shown = 0;
-  if (!still.matches && !frame) frame = requestAnimationFrame(follow);
+  stopBars();
+  if (!still.matches) frame = requestAnimationFrame(follow);
 }
 
 function stopBars() {
   cancelAnimationFrame(frame);
   frame = 0;
+  latestPeak = null;
   heard = shown = 0;
-  level.style.transform = '';
+  setMeter(null);
   key.style.removeProperty('--level');
 }
+
+// A change of system preference must not restart the timer or replay the previous sample.
+still.onchange = () => {
+  if (voice.state === 'recording' && voice.capturing) startBars();
+};
 
 // The keycap dips once, as if the key had been pressed.
 function tap() {
@@ -105,7 +126,7 @@ function tap() {
   tapTimer = setTimeout(() => mic.classList.remove('tap'), CARD_MS);
 }
 
-// Only the time shows; the red outline and the moving strokes already say it is recording.
+// The timer keeps its place even when motion is reduced.
 function elapsed() {
   const seconds = Math.floor((performance.now() - recordingSince) / 1000);
   return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
@@ -164,7 +185,6 @@ function render() {
   mic.setAttribute('aria-pressed', String(state === 'recording'));
   mic.setAttribute('aria-label', micLabels[state] || '開始錄音');
   mic.title = mic.getAttribute('aria-label');
-  if (state !== 'recording') level.style.transform = '';
 }
 
 const dictating = state => state === 'recording' || state === 'working';
@@ -174,7 +194,7 @@ function receive(next) {
   if (next.recording_id < voice.recording_id) return;
   const was = voice.state;
   // Recognition is over: the bars ease back from wherever the wave left them, rather than jump.
-  const held = was === 'working' && next.state !== 'working' && !still.matches ? bars.map(bar => getComputedStyle(bar).transform) : null;
+  const held = was === 'working' && !dictating(next.state) && !still.matches ? bars.map(bar => getComputedStyle(bar).transform) : null;
   const capturing = next.state === 'recording' && next.capturing;
   const wasCapturing = was === 'recording' && voice.capturing;
   if (capturing && (!wasCapturing || next.recording_id !== voice.recording_id)) {
@@ -330,6 +350,12 @@ function setLayout(shape) {
     fadeIn();
   }
   capsule.dataset.layout = shape;
+  if (was !== shape && latestPeak !== null) {
+    releaseStaleLevel();
+    shown = 0;
+    key.style.removeProperty('--level');
+    displayPeak(latestPeak);
+  }
   if (shape === 'bar' && was !== 'bar') streamingPreview.scrollTop = streamingPreview.scrollHeight;
   render();
   if (shape === 'editor') {
@@ -428,12 +454,13 @@ listen('captions', event => {
 listen('hidden', () => { clearTimeout(fadeTimer); capsule.classList.remove('fade-in', 'fade-out'); capsule.removeAttribute('data-captions'); capsule.classList.add('gone'); });
 // A dictation started with the editor open: its card fades first, then Rust shrinks the window to the slim pill.
 listen('shorten', () => { if (!still.matches && capsule.dataset.layout === 'editor') capsule.classList.add('card-closing'); });
-// Square root keeps quiet speech visible on the meter.
+// In the small pill the strokes and meter share the same 72 dB display range.
+// Only the display is scaled. Zero and signals below the range stay at rest.
 listen('level', event => {
-  if (!voice.capturing || voice.state !== 'recording' || event.payload.recording_id !== voice.recording_id) return;
+  if (still.matches || !voice.capturing || voice.state !== 'recording' || event.payload.recording_id !== voice.recording_id) return;
   levelAt = performance.now();
-  heard = Math.sqrt(Math.min(1, Math.max(0, Number(event.payload.peak) || 0)));
-  level.style.transform = `scaleX(${heard.toFixed(3)})`;
+  const peak = Math.min(1, Math.max(0, Number(event.payload.peak) || 0));
+  displayPeak(peak);
 });
 
 function applyLook(look) {

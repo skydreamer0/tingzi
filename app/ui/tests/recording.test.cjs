@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 
 function page() {
+  const motion = { matches: false };
   const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
   const nodes = new Map();
   const node = id => {
@@ -13,7 +14,7 @@ function page() {
       toggleAttribute(name, on) { if (on) this.attributes.add(name); else this.attributes.delete(name); },
       style: { setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } },
       classList: { add() {}, remove() {} },
-      querySelector: () => node('key'), querySelectorAll: () => [],
+      querySelector: () => node('key'), querySelectorAll: () => [], getBoundingClientRect() { return {}; },
       setAttribute() {}, getAttribute() { return ''; },
     });
     return nodes.get(id);
@@ -24,7 +25,7 @@ function page() {
   const context = vm.createContext({
     window: { __TAURI__: { core: { invoke() {} }, event: { listen(name, fn) { listeners.set(name, fn); } } } },
     document: { querySelector: () => node('capsule'), getElementById: node, createElement: () => node('pending') },
-    matchMedia: () => ({ matches: true }), getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    matchMedia: () => motion, getComputedStyle: () => ({ getPropertyValue: () => '', transform: 'none' }),
     performance: { now: () => now },
     setInterval(fn) { intervals.add(fn); return fn; }, clearInterval(fn) { intervals.delete(fn); },
     setTimeout() {}, clearTimeout() {}, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
@@ -36,11 +37,15 @@ function page() {
   return {
     send(value) { context.next = { message: '', text: '', ...value }; vm.runInContext('receive(next)', context); },
     level(value) { listeners.get('level')({ payload: value }); },
+    reduce(on) { motion.matches = on; motion.onchange?.(); },
+    animating() { return vm.runInContext('!!frame', context); },
     advance(ms) { now += ms; intervals.forEach(fn => fn()); },
     status: () => node('status').textContent,
     edge: () => node('capsule').dataset.edge,
     capturing: () => node('capsule').attributes.has('data-capturing'),
     meter: () => node('level').style.transform,
+    signal: () => node('level').attributes.has('data-signal'),
+    layout(value) { node('capsule').dataset.layout = value; },
     bars() { vm.runInContext('follow()', context); return node('key').style['--level']; },
     intervals: () => intervals.size,
   };
@@ -86,6 +91,84 @@ test('real levels rise and fall, and stopped or superseded rounds cannot move th
   p.advance(1000);
   p.send({ state: 'error', recording_id: 1, capturing: false, message: '舊錯誤' });
   assert.equal(p.status(), '00:01');
+});
+
+test('the meter distinguishes quiet input, clamps peaks and starts every round empty', () => {
+  const p = page();
+  p.layout('compact');
+  p.send({ state: 'recording', recording_id: 4, capturing: true });
+  const width = peak => {
+    p.level({ recording_id: 4, peak });
+    return Number(p.meter().slice(7, -1));
+  };
+  assert.equal(width(0), 0);
+  assert.equal(p.signal(), false);
+  const quiet = width(0.001);
+  assert.ok(quiet > 0.1 && quiet < width(0.004));
+  assert.equal(p.signal(), true);
+  p.advance(200);
+  assert.equal(p.signal(), false);
+  assert.equal(p.meter(), 'scaleX(0.000)');
+  assert.equal(width(2), 1);
+  p.send({ state: 'recording', recording_id: 5, capturing: true });
+  assert.equal(p.signal(), false);
+  assert.equal(p.meter(), '');
+  p.level({ recording_id: 4, peak: 1 });
+  assert.equal(p.meter(), '');
+});
+
+test('compact strokes follow the same quiet signal as the meter and forget silence and gaps', () => {
+  const p = page();
+  p.layout('compact');
+  p.send({ state: 'recording', recording_id: 9, capturing: true });
+  const sample = peak => p.level({ recording_id: 9, peak });
+  assert.equal(p.bars(), '0.000');
+  sample(0.0001); // Below the compact display range.
+  assert.equal(p.bars(), '0.000');
+  sample(0.001); // -60 dBFS
+  assert.equal(p.bars(), '0.167');
+  assert.equal(p.meter(), 'scaleX(0.167)');
+  sample(0.1);
+  assert.equal(p.bars(), '0.722');
+  sample(0);
+  assert.equal(p.bars(), '0.000');
+  assert.equal(p.signal(), false);
+  sample(0.1);
+  assert.equal(p.bars(), '0.722');
+  p.advance(150);
+  assert.equal(p.bars(), '0.722');
+  p.advance(1);
+  assert.equal(p.bars(), '0.000');
+  assert.equal(p.meter(), 'scaleX(0.000)');
+  sample(0.1);
+  p.send({ state: 'recording', recording_id: 10, capturing: true });
+  sample(1);
+  assert.equal(p.bars(), '0.000');
+  assert.equal(p.signal(), false);
+});
+
+test('motion changes during capture stop and resume feedback without restarting the clock', () => {
+  const p = page();
+  p.reduce(true);
+  p.send({ state: 'recording', recording_id: 6, capturing: true });
+  p.level({ recording_id: 6, peak: 1 });
+  assert.equal(p.animating(), false);
+  assert.equal(p.meter(), '');
+  assert.equal(p.edge(), 'recording');
+  p.advance(2000);
+  p.reduce(false);
+  assert.equal(p.animating(), true);
+  assert.equal(p.meter(), '');
+  p.level({ recording_id: 6, peak: 1 });
+  assert.equal(p.meter(), 'scaleX(1.000)');
+  p.reduce(true);
+  assert.equal(p.animating(), false);
+  assert.equal(p.meter(), '');
+  p.advance(1000);
+  assert.equal(p.status(), '00:03');
+  p.send({ state: 'idle', recording_id: 7 });
+  p.reduce(false);
+  assert.equal(p.animating(), false);
 });
 
 test('the outline turns red only while sound is taken, and follows the real state after', () => {
@@ -204,9 +287,37 @@ function wholePage() {
     pointer(inside) { root.fire(inside ? 'pointerenter' : 'pointerleave'); },
     click: id => node(id).fire('click', { preventDefault() {} }),
     answerHide(value) { hideAnswer = value; },
+    bars() { vm.runInContext('follow()', context); return node('key').style['--level']; },
+    meter: () => node('level').style.transform,
     settle,
   };
 }
+
+test('the pill redraws fresh editor input on its own scale without reviving silence or expired peaks', async () => {
+  const p = wholePage();
+  await p.settle();
+  await p.emit('layout', 'editor');
+  await p.voice({ state: 'recording', recording_id: 1, capturing: true });
+  const level = peak => p.emit('level', { recording_id: 1, peak });
+  await level(0.25);
+  assert.equal(p.bars(), '0.500');
+  await level(0);
+  await p.emit('layout', 'compact');
+  assert.equal(p.bars(), '0.000');
+  assert.equal(p.meter(), 'scaleX(0.000)');
+  await p.emit('layout', 'editor');
+  await level(0.001);
+  await p.advance(140);
+  await p.emit('layout', 'compact');
+  assert.equal(p.bars(), '0.167');
+  assert.equal(p.meter(), 'scaleX(0.167)');
+  await p.emit('layout', 'editor');
+  await level(1);
+  await p.advance(151);
+  await p.emit('layout', 'compact');
+  assert.equal(p.bars(), '0.000');
+  assert.equal(p.meter(), 'scaleX(0.000)');
+});
 
 test('a retry alert goes after four seconds and names its own round and state', async () => {
   const p = wholePage();
