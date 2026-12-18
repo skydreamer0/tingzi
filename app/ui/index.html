@@ -15,34 +15,29 @@
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7H19M9 7V4H15V7M7 7L8 20H16L17 7M10 11V16M14 11V16"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7H6M12 7H20M4 12H12M18 12H20M4 17H7M13 17H20"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
     <symbol id="i-dock" viewBox="0 0 24 24"><path d="M9 6L15 12L9 18M20 5V19"/></symbol>
-    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12L10 17L19 7"/></symbol>
     <symbol id="i-convert" viewBox="0 0 24 24"><path d="M4 8H17M14 5L17 8L14 11M20 16H7M10 13L7 16L10 19"/></symbol>
   </svg>
 
   <main class="capsule" data-state="idle" data-layout="docked" data-side="right" data-above="false">
     <div class="bar" data-tauri-drag-region>
       <button id="mic" class="mic" type="button" aria-label="開始錄音" aria-pressed="false">
-        <!-- The mark inline (same shapes as mark.svg) so each part can show the state. -->
+        <!-- The strokes of the mark (same shapes as mark.svg, without its keycap). While recording, the four
+             upright strokes follow the microphone's level; each is drawn from its base end so it shortens
+             towards that end and never grows past the mark. -->
         <svg class="key" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
-          <rect class="key-base" x="2" y="6" width="60" height="53" rx="13"/>
-          <g class="key-face">
-            <rect class="key-top" x="3.75" y="7.75" width="56.5" height="46" rx="11"/>
-            <g class="key-ink">
-              <path class="key-bar b4" stroke-width="4" d="M46 15v29"/>
-              <path stroke-width="3" d="M17 21h29"/>
-              <path stroke-width="4" d="M12 38h34"/>
-              <path class="key-bar b3" stroke-width="3.5" d="M36 21v17"/>
-              <path class="key-bar b2" stroke-width="3.5" d="M27 21v17"/>
-              <path class="key-bar b1" stroke-width="4" d="M18 17l-2 25"/>
-            </g>
+          <g class="key-ink">
+            <path class="key-bar b4" stroke-width="4" pathLength="1" d="M46 44v-29"/>
+            <path stroke-width="3" d="M17 21h29"/>
+            <path stroke-width="4" d="M12 38h34"/>
+            <path class="key-bar b3" stroke-width="3.5" pathLength="1" d="M36 38v-17"/>
+            <path class="key-bar b2" stroke-width="3.5" pathLength="1" d="M27 38v-17"/>
+            <path class="key-bar b1" stroke-width="4" pathLength="1" d="M16 42l2-25"/>
           </g>
         </svg>
-        <span class="done-badge"><svg class="glyph"><use href="#i-check"/></svg></span>
       </button>
       <div class="body" data-tauri-drag-region>
         <p id="detail" class="detail" data-tauri-drag-region></p>
         <p id="status" class="status" data-tauri-drag-region>點圖示開始錄音</p>
-        <div class="meter" aria-hidden="true"><span id="level"></span></div>
       </div>
       <div class="tools">
         <button id="copy" class="tool for-text" type="button" title="複製辨識文字" aria-label="複製辨識文字"><svg class="glyph"><use href="#i-copy"/></svg></button>

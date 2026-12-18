@@ -4,7 +4,7 @@ const { listen } = window.__TAURI__.event;
 
 const capsule = document.querySelector('.capsule');
 const byId = id => document.getElementById(id);
-const mic = byId('mic'), status = byId('status'), detail = byId('detail'), level = byId('level'), editor = byId('text');
+const mic = byId('mic'), status = byId('status'), detail = byId('detail'), editor = byId('text');
 const micLabels = { recording: '停止錄音', working: '取消辨識', retry: '改用本機辨識' };
 const streamingPreview = byId('streaming-preview');
 const announcement = byId('announcement');
@@ -54,7 +54,7 @@ function receiveStreamingPreview(preview) {
   if (followTail && !streamingPreview.hidden) streamingPreview.scrollTop = streamingPreview.scrollHeight;
 }
 
-let voice = { state: 'idle', recording_id: 0, capturing: false, waiting: false, message: '', text: '' };
+let voice = { state: 'idle', recording_id: 0, capturing: false, waiting: false, message: '', text: '', slim: '' };
 let idleText = '點圖示開始錄音';
 // What the Zhuyin input method is typing, once it has said so.
 let mode = '';
@@ -62,74 +62,48 @@ let recordingSince = 0, clock = 0, noticeTimer = 0;
 // Set when this recording uses the default microphone because the chosen one could not be used.
 let substitute = '';
 const key = mic.querySelector('.key');
-const still = matchMedia('(prefers-reduced-motion: reduce)');
-// Animation times from tokens.css; the numbers after them only stand in if the sheet failed to load.
-const motion = (name, fallback) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--motion-${name}`)) || fallback;
-const CARD_MS = motion('fast', 140);
-// Latest display level and what the strokes currently show.
-let latestPeak = null, heard = 0, shown = 0, frame = 0, tapTimer = 0, levelAt = 0;
 
-// Clearing a sample must also stop the transition from the previous reading.
-function setMeter(width) {
-  level.toggleAttribute('data-signal', width > 0);
-  key.toggleAttribute('data-signal', width > 0);
-  if (capsule.dataset.layout === 'compact' && !(width > 0)) {
-    shown = 0;
-    key.style.removeProperty('--level');
-  }
-  level.style.transform = width == null ? '' : `scaleX(${width.toFixed(3)})`;
+// The mark's four upright strokes show the microphone's level: each sample sets it straight away, and when
+// the samples stop for LEVEL_HOLD_MS the strokes go back to the mark's usual shape. There is no animation
+// loop, so this does not depend on the screen's refresh rate, and it still works with reduced motion:
+// the level is information, and style.css only leaves out the short easing between samples then.
+const LEVEL_HOLD_MS = 150;
+let levelTimer = 0;
+
+// A peak (0..1 of full scale) on a 72 dB scale: -72 dBFS and below is 0, full scale is 1.
+function levelOf(peak) {
+  return Math.max(0, 1 + 20 * Math.log10(peak) / 72);
 }
 
-// Retain only the current sample. The editor can shrink after audio starts.
-function displayPeak(peak) {
-  latestPeak = peak;
-  heard = capsule.dataset.layout === 'compact' ? Math.max(0, 1 + 20 * Math.log10(peak) / 72) : Math.sqrt(peak);
-  setMeter(heard);
+function showLevel(value) {
+  key.style.setProperty('--level', value.toFixed(3));
+  key.toggleAttribute('data-signal', value > 0);
 }
 
-function releaseStaleLevel() {
-  if (latestPeak > 0 && performance.now() - levelAt > 150) displayPeak(0);
-}
-
-// Fast attack, slower release, so the bars fall back instead of flickering.
-function follow() {
-  releaseStaleLevel();
-  shown = Math.max(heard, shown * 0.85);
-  key.style.setProperty('--level', shown.toFixed(3));
-  frame = requestAnimationFrame(follow);
-}
-
-function startBars() {
-  stopBars();
-  if (!still.matches) frame = requestAnimationFrame(follow);
-}
-
-function stopBars() {
-  cancelAnimationFrame(frame);
-  frame = 0;
-  latestPeak = null;
-  heard = shown = 0;
-  setMeter(null);
+function clearLevel() {
+  clearTimeout(levelTimer);
+  levelTimer = 0;
   key.style.removeProperty('--level');
+  key.toggleAttribute('data-signal', false);
 }
 
-// A change of system preference must not restart the timer or replay the previous sample.
-still.onchange = () => {
-  if (voice.state === 'recording' && voice.capturing) startBars();
-};
-
-// The keycap dips once, as if the key had been pressed.
-function tap() {
-  if (still.matches) return;
-  clearTimeout(tapTimer);
-  mic.classList.add('tap');
-  tapTimer = setTimeout(() => mic.classList.remove('tap'), CARD_MS);
-}
-
-// The timer keeps its place even when motion is reduced.
+// The time since the microphone opened, counted from that moment rather than from timer ticks.
 function elapsed() {
   const seconds = Math.floor((performance.now() - recordingSince) / 1000);
   return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+// The time changes once a second, so it is redrawn just after each whole second since the start, not on a
+// fixed interval that could show it up to half a second late.
+function tick() {
+  render();
+  const into = (performance.now() - recordingSince) % 1000;
+  clock = setTimeout(tick, 1000 - into);
+}
+
+function stopClock() {
+  clearTimeout(clock);
+  clock = 0;
 }
 
 // The outline's colour follows only what Rust reports. Red starts once the microphone is really taking
@@ -142,21 +116,15 @@ function edgeFor({ state, capturing, waiting }) {
   return '';
 }
 
-// The slim window has room for about six characters, so each outcome there gets its own short name.
-// The whole sentence stays in the tooltip and is what a screen reader hears. Only a sentence that
-// starts by saying the text went in counts as inserted; an unconfirmed write never does.
-function shortOutcome(message) {
-  if (/無法確認/.test(message)) return '未確認輸入';
-  if (/^請點複製/.test(message)) return '請手動複製';
-  if (/^已(逐句|即時)?(插入|輸入)/.test(message)) return /並複製/.test(message) ? '已輸入並複製' : '已輸入';
-  if (/預覽|取回|可編輯/.test(message)) return '保留預覽';
-  if (/^已複製/.test(message)) return '已複製';
-  return message;
+// What the slim pill says: the time while the microphone takes sound, otherwise the short words Rust chose
+// for the state (layout.rs, Slim), which also set the pill's width so they always fit. The whole sentence
+// stays in the tooltip and is what a screen reader hears.
+function slimLine(state, capturing, said) {
+  if (state === 'recording' && capturing) return elapsed();
+  return voice.slim || said;
 }
 
 function render() {
-  // The timer also runs when reduced motion disables animation frames.
-  releaseStaleLevel();
   const { state, message, text } = voice;
   capsule.dataset.state = state;
   capsule.toggleAttribute('data-capturing', state === 'recording' && voice.capturing);
@@ -165,64 +133,61 @@ function render() {
   // With a result, the text is the main line and what happened to it sits above in small type.
   // The open editor already shows the text, so the bar then says only what happened.
   const textInBar = state === 'done' && capsule.dataset.layout === 'bar';
-  // The pill is short while dictating, so "click again to cancel" moves to the tooltip.
+  // "Click again to cancel" is for the tooltip.
   const said = state === 'working' ? message.split('・')[0] : message;
   const capturing = voice.capturing;
   // Layout and terminal events travel separately. A compact pill does not prove insertion.
   const result = said || (state === 'done' ? '辨識完成' : idleText);
   const slim = capsule.dataset.layout === 'compact';
+  // A problem keeps its whole sentence, on two lines, even in the slim outline.
+  const problem = state === 'error' || state === 'retry';
   const shown = textInBar ? text
+    : slim && !problem ? slimLine(state, capturing, said)
     : state === 'recording' && capturing ? elapsed()
-    : slim && state === 'working' ? '辨識中…'
-    : slim && (state === 'done' || state === 'sent') && said ? shortOutcome(said)
     : result;
   say(status, shown);
-  // A visible seconds counter is not a new announcement every half-second.
+  // A visible seconds counter is not a new announcement every second.
   say(announcement, state === 'recording' && capturing ? message || '錄音中' : result);
-  status.title = textInBar ? text : state === 'recording' && substitute ? `${substitute}。${message}` : message || (shown !== result ? result : '');
-  detail.textContent = textInBar ? message : state === 'recording' ? substitute : state === 'idle' && mode ? `注音輸入法：${mode}` : '';
+  const tip = textInBar ? text
+    : state === 'recording' && substitute ? `${substitute}。${message}`
+    : message || (shown !== result ? result : '');
+  if (status.title !== tip) status.title = tip;
+  say(detail, textInBar ? message : state === 'recording' ? substitute : state === 'idle' && mode ? `注音輸入法：${mode}` : '');
   detail.title = state === 'recording' ? substitute : '';
+  const label = micLabels[state] || '開始錄音';
   mic.setAttribute('aria-pressed', String(state === 'recording'));
-  mic.setAttribute('aria-label', micLabels[state] || '開始錄音');
-  mic.title = mic.getAttribute('aria-label');
+  mic.setAttribute('aria-label', label);
+  // The slim pill and the docked circle are one button, so the button carries the words' tooltip too.
+  const whole = slim || capsule.dataset.layout === 'docked';
+  const micTip = whole && tip && tip !== label ? `${tip}\n${label}` : label;
+  if (mic.title !== micTip) mic.title = micTip;
 }
 
 const dictating = state => state === 'recording' || state === 'working';
-const bars = [...key.querySelectorAll('.key-bar')];
 
 function receive(next) {
   if (next.recording_id < voice.recording_id) return;
   const was = voice.state;
-  // Recognition is over: the bars ease back from wherever the wave left them, rather than jump.
-  const held = was === 'working' && !dictating(next.state) && !still.matches ? bars.map(bar => getComputedStyle(bar).transform) : null;
   const capturing = next.state === 'recording' && next.capturing;
   const wasCapturing = was === 'recording' && voice.capturing;
   if (capturing && (!wasCapturing || next.recording_id !== voice.recording_id)) {
-    clearInterval(clock);
+    stopClock();
+    clearLevel();
     recordingSince = performance.now();
-    clock = setInterval(render, 500);
-    startBars();
-    tap();
+    clock = setTimeout(tick, 1000);
   } else if (!capturing) {
-    clearInterval(clock);
+    stopClock();
     substitute = '';
-    if (wasCapturing) { stopBars(); tap(); }
-    else if (next.state === 'done' && was !== 'done') tap();
+    clearLevel();
   }
-  // A new dictation stops a put-away that was under way, and one the page was about to start.
+  // A new dictation stops a put-away that was asked for, and one the page was about to start.
   if (dictating(next.state) && (!dictating(was) || (was === 'working' && next.state === 'recording'))) {
     focusRequest = null;
     round++;
-    capsule.classList.remove('card-closing');
   }
   voice = next;
   if (editor.value !== next.text) editor.value = next.text;
   render();
-  if (held) {
-    bars.forEach((bar, index) => { bar.style.transform = held[index]; });
-    void key.getBoundingClientRect();
-    requestAnimationFrame(() => bars.forEach(bar => bar.style.removeProperty('transform')));
-  }
 }
 
 // A short confirmation, such as "copied", that gives the line back afterwards.
@@ -274,44 +239,15 @@ const wait = ms => new Promise(done => setTimeout(done, ms));
 // Counts the put-aways asked for; a newer one, a new dictation or typing makes an older one stand down.
 let round = 0;
 
-// Every shape appears and goes with the same short fade (motion.fast in tokens.css). Rust hides the
-// window or changes its shape once a fade-out has played (COMPACT_OUT_MS in layout.rs).
-let fadeTimer = 0;
-function fadeIn() {
-  clearTimeout(fadeTimer);
-  capsule.classList.remove('fade-in', 'fade-out');
-  if (still.matches) return;
-  void capsule.offsetWidth;
-  capsule.classList.add('fade-in');
-  fadeTimer = setTimeout(() => capsule.classList.remove('fade-in'), CARD_MS + 60);
-}
-function fadeOut() {
-  clearTimeout(fadeTimer);
-  capsule.classList.remove('fade-in');
-  capsule.classList.add('fade-out');
-}
-
-// Back to the keycap or out of sight, whichever the user chose. The window fades first, as the slim pill
-// does; a dictation that has started meanwhile keeps it. Rust also checks that the round it is asked to put
-// away is still the current one, so a request that arrives late cannot clear a newer round.
+// Back to the keycap or out of sight, whichever the user chose, at once: nothing fades first. A dictation
+// that has started meanwhile keeps the window. Rust also checks that the round it is asked to put away is
+// still the current one, so a request that arrives late cannot clear a newer round.
 async function goHome(delay = 0) {
   const mine = ++round;
   const recordingId = voice.recording_id;
   if (delay) await wait(delay);
   if (mine !== round || voice.recording_id !== recordingId) return;
-  const fading = !still.matches && !dictating(voice.state);
-  const from = capsule.dataset.layout;
-  if (fading) {
-    fadeOut();
-    await wait(CARD_MS);
-    if (mine !== round || voice.recording_id !== recordingId) { capsule.classList.remove('fade-out'); return; }
-  }
-  const done = await invoke('hide_capsule', { recordingId });
-  if (done === false) { capsule.classList.remove('fade-out'); return; }
-  // Rust answers with a new shape or by hiding the window; if it did neither, the window stays in sight.
-  if (fading) setTimeout(() => {
-    if (capsule.dataset.layout === from && !capsule.classList.contains('gone')) capsule.classList.remove('fade-out');
-  }, 120);
+  await invoke('hide_capsule', { recordingId });
 }
 
 // Only explicit interaction may move the keyboard. Automatic previews (even repeated
@@ -331,37 +267,24 @@ function requestEditor(target) {
   focusRequestedEditor();
 }
 
-// Rust fades the slim pill or the keycap away before it hides the window.
-function compactOut() {
-  if (capsule.dataset.layout === 'compact' || capsule.dataset.layout === 'docked') fadeOut();
-}
-
+// Every shape appears at once, without a fade, and the level the strokes show carries over.
 function setLayout(shape) {
   const was = capsule.dataset.layout;
-  const appearing = capsule.classList.contains('gone') || capsule.classList.contains('fade-out');
-  capsule.classList.remove('gone', 'card-closing');
-  // The editor opening from the pill fades in only its card; anything else new fades in whole.
-  if (shape === 'editor' && was === 'bar' && !appearing) {
-    if (!still.matches) {
-      capsule.classList.add('card-opening');
-      setTimeout(() => capsule.classList.remove('card-opening'), CARD_MS + 60);
-    }
-  } else if (appearing || was !== shape) {
-    fadeIn();
-  }
+  capsule.classList.remove('gone');
   capsule.dataset.layout = shape;
-  if (was !== shape && latestPeak !== null) {
-    releaseStaleLevel();
-    shown = 0;
-    key.style.removeProperty('--level');
-    displayPeak(latestPeak);
-  }
   if (shape === 'bar' && was !== 'bar') streamingPreview.scrollTop = streamingPreview.scrollHeight;
   render();
   if (shape === 'editor') {
     if (was !== 'editor') loadRecent();
     focusRequestedEditor();
   }
+}
+
+// The outline is kept to the window's size in logical pixels, which layout.rs sends with every shape: at a
+// scale such as 110% the page is a part of a pixel larger than the window, and would lose its far edges.
+function setFrame([width, height]) {
+  capsule.style.maxWidth = `${width}px`;
+  capsule.style.maxHeight = `${height}px`;
 }
 
 let pointerInside = false;
@@ -413,15 +336,14 @@ document.addEventListener('keydown', event => { if (event.key === 'Escape' && ca
 
 listen('notice', event => notice(event.payload));
 listen('microphone', event => { substitute = event.payload; render(); });
-listen('compact-out', compactOut);
 // A problem grows the slim outline to two lines; layout.rs sends this with every shape.
-// It holds no text that could be lost, so it fades and goes by itself after a few seconds, unless the
-// pointer is on it; the tray brings it back. ALERT_MS gives time to click the mark to retry locally.
+// It holds no text that could be lost, so it goes by itself after a few seconds, unless the pointer is on
+// it; the tray brings it back. ALERT_MS gives time to click the mark to retry locally.
 const ALERT_MS = 4000;
 let alertTimer = 0;
 // The round and state the alert on screen belongs to, and a count of alerts shown. A timer only puts away
-// the alert it was started for: a new alert, a new round or a new state makes it stand down, before and
-// after the fade, and Rust checks the round and state again before it clears anything.
+// the alert it was started for: a new alert, a new round or a new state makes it stand down, and Rust
+// checks the round and state again before it clears anything.
 let alertFor = null, alertShown = 0;
 function alertLater() {
   clearTimeout(alertTimer);
@@ -429,13 +351,10 @@ function alertLater() {
   const mine = alertShown, { recording_id: recordingId, state } = alertFor;
   const current = () => mine === alertShown && capsule.hasAttribute('data-alert')
     && voice.recording_id === recordingId && voice.state === state;
-  alertTimer = setTimeout(async () => {
+  alertTimer = setTimeout(() => {
     if (!current()) return;
     if (pointerInside) return alertLater();
-    compactOut();
-    await wait(still.matches ? 0 : CARD_MS);
-    if (!current()) { capsule.classList.remove('fade-out'); return; }
-    if (await invoke('hide_capsule', { recordingId, state }) === false) capsule.classList.remove('fade-out');
+    invoke('hide_capsule', { recordingId, state });
   }, ALERT_MS);
 }
 listen('alert', event => {
@@ -451,16 +370,16 @@ listen('captions', event => {
   capsule.toggleAttribute('data-captions', Boolean(event.payload));
   if (event.payload) streamingPreview.scrollTop = streamingPreview.scrollHeight;
 });
-listen('hidden', () => { clearTimeout(fadeTimer); capsule.classList.remove('fade-in', 'fade-out'); capsule.removeAttribute('data-captions'); capsule.classList.add('gone'); });
-// A dictation started with the editor open: its card fades first, then Rust shrinks the window to the slim pill.
-listen('shorten', () => { if (!still.matches && capsule.dataset.layout === 'editor') capsule.classList.add('card-closing'); });
-// In the small pill the strokes and meter share the same 72 dB display range.
-// Only the display is scaled. Zero and signals below the range stay at rest.
+listen('hidden', () => { capsule.removeAttribute('data-captions'); capsule.classList.add('gone'); });
+listen('frame', ({ payload }) => setFrame(payload));
+// Each sample of this round's microphone sets the strokes at once; LEVEL_HOLD_MS after the last one they
+// go back to rest. Samples from another round, or after the microphone closed, change nothing.
 listen('level', event => {
-  if (still.matches || !voice.capturing || voice.state !== 'recording' || event.payload.recording_id !== voice.recording_id) return;
-  levelAt = performance.now();
+  if (!voice.capturing || voice.state !== 'recording' || event.payload.recording_id !== voice.recording_id) return;
   const peak = Math.min(1, Math.max(0, Number(event.payload.peak) || 0));
-  displayPeak(peak);
+  showLevel(levelOf(peak));
+  clearTimeout(levelTimer);
+  levelTimer = setTimeout(() => showLevel(0), LEVEL_HOLD_MS);
 });
 
 function applyLook(look) {
@@ -506,6 +425,6 @@ Promise.all([
     }
     setLayout(facts.layout);
   }
-  if (!liveFields.has('voice')) receive({ state: facts.state, recording_id: facts.recording_id, capturing: facts.capturing, waiting: facts.waiting, message: facts.message, text: facts.text });
+  if (!liveFields.has('voice')) receive({ state: facts.state, recording_id: facts.recording_id, capturing: facts.capturing, waiting: facts.waiting, message: facts.message, text: facts.text, slim: facts.slim });
   receiveStreamingPreview(facts.streaming_preview); // It already rejects snapshots older than its event version.
 });

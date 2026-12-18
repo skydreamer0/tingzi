@@ -1,17 +1,25 @@
-const fs=require('fs'),test=require('node:test'),assert=require('node:assert/strict');
-const c=fs.readFileSync('app/ui/style.css','utf8');
-const b=c.split('/* Keep the same button and drag target.')[1].split('/* The only motion')[0];
-const selectors=b.match(/\.capsule\[data-layout="docked"\]\[data-state="idle"\]:not\(:hover, :focus-within\) (\.bar::before|\.key)/g);
-test('only docked idle artwork dims; the mic input target, visibility, and size are not altered',()=>{
-assert.equal(selectors.length,6);
-assert.match(b,/opacity: 0\.3/);
-assert.doesNotMatch(b,/pointer-events|visibility|display:|\.mic|width:|height:|transform:/);
+const fs = require('node:fs'), path = require('node:path'), test = require('node:test'), assert = require('node:assert/strict');
+
+const css = fs.readFileSync(path.join(__dirname, '../style.css'), 'utf8');
+const block = css.split('/* Idle and docked, the circle is faint')[1].split('@media (forced-colors')[0];
+const idle = '.capsule[data-layout="docked"][data-state="idle"]:not(:hover, :focus-within)';
+
+test('only the docked idle circle dims; its button, drag target and size are not altered', () => {
+  assert.equal(block.split(idle).length - 1, 2);
+  assert.match(block, /opacity: 0\.3/);
+  assert.doesNotMatch(block, /pointer-events|visibility|display:|\.mic|width:|height:|transform:/);
 });
-test('hover and keyboard or mouse focus remove both idle declarations; touch-only does not dim',()=>{
-assert.match(b,/@media \(hover: hover\) \{/); assert(selectors.every(x=>x.includes(':not(:hover, :focus-within)')));
+
+test('hover and keyboard or mouse focus bring it back; touch-only does not dim', () => {
+  assert.match(block, /@media \(hover: hover\) \{\s*\.capsule\[data-layout="docked"\]\[data-state="idle"\]:not\(:hover, :focus-within\) \{ opacity: 0\.3; \}/);
 });
-test('ordinary fade uses the existing token, with no motion under reduced motion and no dim under reduced transparency',()=>{
-assert.match(b,/@media \(hover: hover\) and \(prefers-reduced-motion: no-preference\)/);
-assert.match(b,/transition: opacity var\(--motion-fast\) ease-out/);
-assert.match(b,/@media \(prefers-reduced-transparency: reduce\)[\s\S]+opacity: 1;\s+transition: none/);
+
+test('the change is immediate, and reduced transparency keeps the circle solid', () => {
+  assert.doesNotMatch(block, /transition|animation/);
+  assert.match(block, /@media \(prefers-reduced-transparency: reduce\) \{\s*[^{]+\{ opacity: 1; \}/);
+});
+
+test('the docked circle fills its window, so its corners are the only space around it', () => {
+  assert.match(css, /\.capsule\[data-layout="docked"\] \{ border-radius: 50%; \}/);
+  assert.match(css, /\.capsule:is\(\[data-layout="compact"\], \[data-layout="docked"\]\) \.mic \{\s*position: absolute;\s*inset: 0;/);
 });
