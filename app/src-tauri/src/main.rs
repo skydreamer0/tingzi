@@ -487,11 +487,11 @@ fn show(app: &AppHandle, state: Phase, message: impl Into<String>, text: impl In
     match state {
         Phase::Idle | Phase::Sent => { layout::fold(app); return; }
         Phase::Done => layout::reshape(app, Layout::Editor),
-        // A dictation lengthens the line for as long as it runs.
+        // A dictation keeps the mark lit for as long as it runs.
         Phase::Recording | Phase::Working if now != Layout::Editor => layout::open_for_work(app),
         // The editor rolls up into the short pill first; the window shrinks once that has played.
         Phase::Recording | Phase::Working if layout::shrinking() => {}
-        // A problem opens a panel under the line, until the user deals with it.
+        // A problem opens a panel under the mark, until the user deals with it.
         Phase::Error | Phase::Retry => {
             layout::alert(app);
             expire_unseen_alert(app);
@@ -1683,7 +1683,7 @@ fn discard_result(app: AppHandle) {
     discard(&app);
 }
 
-/// The pointer came to or left the line of a dictation: opens or closes the panel with the time and cancel.
+/// The pointer came to or left the mark of a dictation: opens or closes the panel with the time and cancel.
 /// Returns false when the page has to ask again, since the window is being dragged.
 #[tauri::command]
 fn peek(app: AppHandle, on: bool) -> bool {
@@ -1900,7 +1900,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             &item("learn-off", "關閉本機學習")?,
         ])?;
     }
-    menu.append_items(&[&line()?, &item("dock", "收合成短線")?, &item("quit", "結束聽字")?])?;
+    menu.append_items(&[&line()?, &item("dock", "收合成圖示")?, &item("quit", "結束聽字")?])?;
     // A click on a menu bar icon opens its menu on macOS; on Windows it opens the settings.
     let menu_on_click = cfg!(target_os = "macos");
     let current = *app.state::<Session>().state.lock().unwrap();
@@ -2159,7 +2159,7 @@ fn main() {
             // Another program may already hold the shortcut; the mic button still works.
             if !app.state::<Keys>().rebind(app.handle(), &Settings::load()) {
                 report::note("錄音快捷鍵被其他程式占用");
-                show(app.handle(), Phase::Error, "錄音快捷鍵被其他程式占用，請點短線錄音或到設定更換", "", false);
+                show(app.handle(), Phase::Error, "錄音快捷鍵被其他程式占用，請點圖示錄音或到設定更換", "", false);
             }
             // Another program may hold this one; pasting the last dictation is then only in the window.
             let _ = app.global_shortcut().register(last_keys());

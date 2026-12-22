@@ -1,7 +1,7 @@
 /* The voice window. Colours and shared pieces come from theme.css. */
 html, body { background: transparent; }
 
-/* The window is transparent. A short line is the anchor and the button; its panel, the bar and the editor
+/* The window is transparent. A small mark is the anchor and the button; its panel, the bar and the editor
    open from there. data-side, data-centre and data-above say which way. */
 .capsule {
   --pill: var(--tint);
@@ -250,33 +250,62 @@ html, body { background: transparent; }
   [data-state] .key-bar { transform: none; animation: none; }
 }
 
-/* The line, at rest (docked) and during a dictation (compact). There is no outline or button around it: the
-   whole row of the window takes the click, so the row is taller than the line. layout.rs has the same sizes. */
-.line { display: none; }
+/* The small mark, at rest (docked) and during a dictation (compact). There is no outline or button around it:
+   the whole row of the window takes the click, so the row is larger than the mark. layout.rs has the same sizes.
+   At rest it is grey and half clear, like the icons of a system tray; colour comes only when it is used. */
+.key-halo { display: none; fill: none; stroke: var(--surface); stroke-linecap: round; stroke-linejoin: round; }
 .capsule:is([data-layout="docked"], [data-layout="compact"]) { gap: 0; }
 .capsule:is([data-layout="docked"], [data-layout="compact"]) .bar { height: 24px; padding: 0; gap: 0; }
 .capsule:is([data-layout="docked"], [data-layout="compact"]) .bar::before,
-.capsule:is([data-layout="docked"], [data-layout="compact"]) :is(.key, .body, .tools) { display: none; }
-.capsule:is([data-layout="docked"], [data-layout="compact"]) .mic { width: 100%; height: 24px; border-radius: var(--radius-sm); overflow: hidden; }
+.capsule:is([data-layout="docked"], [data-layout="compact"]) :is(.body, .tools) { display: none; }
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .mic { width: 48px; height: 24px; border-radius: var(--radius-sm); overflow: hidden; }
 .capsule:is([data-layout="docked"], [data-layout="compact"]) .mic:focus-visible { outline-offset: -2px; }
-.capsule:is([data-layout="docked"], [data-layout="compact"]) .line { display: block; position: absolute; top: 0; left: 0; pointer-events: none; }
-.capsule[data-side="right"] .line { left: auto; right: 0; }
-.capsule[data-centre="true"] .line { left: 50%; right: auto; transform: translateX(-50%); }
-.line path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
-/* A thin edge in the other tone keeps the line visible on any desktop. */
-#line-halo { stroke: var(--surface); }
-#line-ink, #line-glint { stroke: var(--accent-text); transition: stroke var(--motion-fast) ease; }
-[data-edge="recording"] #line-ink { stroke: var(--recording); }
-[data-edge="attention"] #line-ink { stroke: var(--edge-attention); }
-[data-state="working"] #line-ink { stroke: color-mix(in srgb, var(--accent-text) 35%, var(--surface)); }
-
-/* A wider window than the line needs (a panel or captions) takes clicks on the line only near it. */
-.capsule[data-layout="compact"]:is([data-peek], [data-alert], [data-captions]) .mic { width: 112px; max-width: 100%; }
 .capsule[data-centre="true"][data-layout="compact"] .bar { justify-content: center; }
+/* The strokes are 16 by 14 pixels and end 6 pixels from the screen edge; the offsets are for the drawing's empty margins. */
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .key {
+  position: absolute;
+  top: -0.4px;
+  left: 1.8px;
+  width: 26.88px;
+  height: 26.88px;
+}
+.capsule[data-side="right"]:is([data-layout="docked"], [data-layout="compact"]) .key { left: auto; right: -0.7px; }
+.capsule[data-centre="true"][data-layout="compact"] .key { left: 11.8px; right: auto; }
 
-/* The panel under the line: the time and cancel while the pointer is on it, a few words about a result, or a
+.capsule:is([data-layout="docked"], [data-layout="compact"]) :is(.key-ink, .key-halo) {
+  transition: opacity var(--motion-fast) ease, stroke var(--motion-fast) ease;
+}
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .key-halo { display: block; opacity: 0.35; }
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .key-ink { stroke: var(--mark-rest); opacity: 0.5; }
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .mic:is(:hover, :focus-visible) .key-ink,
+.capsule[data-layout="compact"]:is([data-state="recording"], [data-state="working"], [data-state="error"], [data-state="retry"]):not(.fade-out) .key-ink { stroke: var(--accent-text); opacity: 1; }
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .mic:is(:hover, :focus-visible) .key-halo,
+.capsule[data-layout="compact"]:is([data-state="recording"], [data-state="working"], [data-state="error"], [data-state="retry"]):not(.fade-out) .key-halo { opacity: 0.85; }
+.capsule[data-layout="compact"][data-edge="recording"]:not(.fade-out) .mic .key-ink { stroke: var(--recording); }
+.capsule[data-layout="compact"]:is([data-state="error"], [data-state="retry"]):not(.fade-out) .mic .key-ink { stroke: var(--edge-attention); }
+/* Going out of sight, or coming back from there. */
+.capsule:is([data-layout="docked"], [data-centre="true"]).fade-out .mic :is(.key-ink, .key-halo),
+.capsule.gone .mic :is(.key-ink, .key-halo) { opacity: 0; }
+
+/* The uprights stand as high as the voice; --voice is app.js's scale for quiet speech. They never pass the mark's own height. */
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .key-bar { --tall: 0.6; }
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .key-bar.b2 { --tall: 0.75; }
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .key-bar.b4 { --tall: 0.5; }
+.capsule[data-layout="compact"][data-state="recording"] .key-bar { transform: scaleY(min(1, calc(0.35 + var(--voice, 0) * var(--tall)))); }
+/* While recognising the mark keeps its shape and a glow passes along its strokes. */
+.capsule[data-layout="compact"][data-state="working"] .key-bar { animation: none; }
+.capsule[data-layout="compact"][data-state="working"] .key-ink path { animation: glow var(--motion-wave) ease-in-out infinite backwards; }
+.capsule[data-layout="compact"][data-state="working"] .key-ink .b2 { animation-delay: calc(var(--motion-wave) * 2 / 15); }
+.capsule[data-layout="compact"][data-state="working"] .key-ink .b3 { animation-delay: calc(var(--motion-wave) * 4 / 15); }
+.capsule[data-layout="compact"][data-state="working"] .key-ink .b4 { animation-delay: calc(var(--motion-wave) * 6 / 15); }
+@keyframes glow {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+/* The panel under the mark: the time and cancel while the pointer is on it, a few words about a result, or a
    problem with its retry button. It is in a row of its own, and cancel is at its end away from the screen edge,
-   so clicking the line twice can never cancel. */
+   so clicking the mark twice can never cancel. */
 .panel {
   flex: none;
   height: 28px;
@@ -317,16 +346,16 @@ html, body { background: transparent; }
 .capsule[data-alert]:is([data-state="error"], [data-state="retry"]) #again { display: block; }
 .capsule[data-alert] .note { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.35; }
 
-/* With captions the words get the room below the line, and the panel sits beside it. */
+/* With captions the words get the room below the mark, and the panel sits beside it. */
 .capsule[data-layout="compact"][data-captions] .streaming-preview:not([hidden]) { display: block; margin: 0; }
-.capsule[data-layout="compact"][data-captions][data-peek] .panel { position: absolute; top: 0; right: 112px; width: 104px; height: 24px; }
+.capsule[data-layout="compact"][data-captions][data-peek] .panel { position: absolute; top: 0; right: 48px; width: 104px; height: 24px; }
 .capsule[data-layout="compact"][data-captions][data-peek][data-above="true"] .panel { top: auto; bottom: 0; }
-.capsule[data-layout="compact"][data-captions][data-peek][data-side="left"] .panel { right: auto; left: 112px; }
-.capsule[data-layout="compact"][data-captions][data-peek][data-centre="true"] .panel { right: auto; left: calc(50% + 56px); }
+.capsule[data-layout="compact"][data-captions][data-peek][data-side="left"] .panel { right: auto; left: 48px; }
+.capsule[data-layout="compact"][data-captions][data-peek][data-centre="true"] .panel { right: auto; left: calc(50% + 24px); }
 .capsule[data-layout="compact"][data-captions] .word { height: 22px; }
 
 /* The bar and the editor fade in when they appear and out before they go (layout.rs waits the same time).
-   The line never fades; app.js lengthens and shortens it. */
+   The small mark has its own fades above. */
 .capsule:is([data-layout="bar"], [data-layout="editor"]).fade-in { animation: fade-in var(--motion-fast) ease-out; }
 .capsule:is([data-layout="bar"], [data-layout="editor"]).fade-out { animation: fade-out var(--motion-fast) ease-in forwards; }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
@@ -374,7 +403,9 @@ html, body { background: transparent; }
 @media (prefers-reduced-motion: reduce) {
   .capsule:is([data-layout="bar"], [data-layout="editor"]):is(.fade-in, .fade-out),
   .capsule.card-opening .editor, .capsule.card-closing .editor { animation: none; }
-  #line-ink, #line-glint { transition: none; }
+  .capsule[data-layout] :is(.key-ink, .key-halo) { transition: none; }
+  .capsule[data-layout="compact"][data-state] .key-bar { transform: none; }
+  .capsule[data-layout="compact"][data-state] .key-ink path { animation: none; }
   .mic:active .key-face, .mic.tap .key-face { transform: none; }
 }
 

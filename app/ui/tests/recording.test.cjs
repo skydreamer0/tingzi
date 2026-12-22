@@ -42,6 +42,7 @@ function page() {
     capturing: () => node('capsule').attributes.has('data-capturing'),
     meter: () => node('level').style.transform,
     bars() { vm.runInContext('follow()', context); return node('key').style['--level']; },
+    voice: () => node('key').style['--voice'],
     ripple: level => vm.runInContext(`ripple(${level})`, context),
     intervals: () => intervals.size,
   };
@@ -89,7 +90,7 @@ test('real levels rise and fall, and stopped or superseded rounds cannot move th
   assert.equal(p.status(), '00:01');
 });
 
-test('quiet speech visibly moves the line, and silence leaves it flat', () => {
+test('quiet speech visibly moves the mark, and silence leaves it low', () => {
   const p = page();
   const at = decibels => p.ripple(Math.sqrt(10 ** (decibels / 20)));
   assert.equal(p.ripple(0), 0);
@@ -97,6 +98,12 @@ test('quiet speech visibly moves the line, and silence leaves it flat', () => {
   assert.ok(Math.abs(at(-40) - 0.444) < 0.001);
   assert.ok(at(-60) < at(-40) && at(-40) < at(-20));
   assert.equal(at(0), 1);
+  p.send({ state: 'recording', recording_id: 1, capturing: true });
+  p.level({ recording_id: 1, peak: 0.01 });
+  p.bars();
+  assert.equal(p.voice(), '0.444');
+  p.send({ state: 'working', recording_id: 1, capturing: false });
+  assert.equal(p.voice(), undefined);
 });
 
 test('the outline turns red only while sound is taken, and follows the real state after', () => {

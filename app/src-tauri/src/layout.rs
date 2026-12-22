@@ -1,10 +1,9 @@
 //! The voice window's shapes and where each one sits on screen.
 //!
-//! A short line is the anchor and the button. Docked, the window is only that line, against the left or
-//! right edge. While a dictation is recorded or recognised the line lengthens towards the middle of the
-//! screen, and its end at the edge stays put, so clicking the same spot twice starts and stops. A small
-//! panel (cancel, or a problem) opens below the line, or above it when there is no room below. The bar and
-//! the editor keep their middle on the line's.
+//! The small product mark is the anchor and the button. Docked, the window is only that mark, against the
+//! left or right edge. A dictation changes its colour and strokes but not its size or place, so clicking the
+//! same spot twice starts and stops. A small panel (cancel, or a problem) opens below the mark, or above it
+//! when there is no room below. The bar and the editor keep their middle on the mark's.
 
 use crate::settings::FloatVisibility;
 use serde::{Deserialize, Serialize};
@@ -16,9 +15,9 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition}
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Layout {
-    /// The short line alone, at the left or right edge of the screen.
+    /// The small mark alone, at the left or right edge of the screen.
     Docked,
-    /// The longer line of a dictation, with a panel under it when there is something to say.
+    /// The mark during a dictation, with a panel under it when there is something to say.
     Compact,
     /// The mark in a bar holding the status and the recognised text.
     Bar,
@@ -27,28 +26,26 @@ pub enum Layout {
 }
 
 /// The height of the row `Saved::dock_y` is the top of. Every shape keeps its middle on this row's, so the
-/// place saved by versions whose button was this tall still puts the line where that button's middle was.
+/// place saved by versions whose button was this tall still puts the mark where that button's middle was.
 const ROW: f64 = 72.0;
 /// The bar: one outlined row as tall as its contents (style.css draws it 46 pixels high inside a 1-pixel edge).
 const BAR_HEIGHT: f64 = 48.0;
-/// The line's row: a 4-pixel line in a window tall enough to click, since the window is what takes the click.
-const LINE_HEIGHT: f64 = 24.0;
-/// The resting line: 28 pixels, 36 under the pointer, 6 from each end of the window (`INSET` in app.js).
-const DOCKED: (f64, f64) = (48.0, LINE_HEIGHT);
-/// The line of a dictation, 64 pixels long.
-const COMPACT: (f64, f64) = (76.0, LINE_HEIGHT);
-/// The line with a small panel: the time and the cancel button, or a short word about the result.
-const PEEK: (f64, f64) = (104.0, LINE_HEIGHT + 28.0);
-/// The line with a problem under it, in two short lines beside a retry button.
-const ALERT: (f64, f64) = (320.0, LINE_HEIGHT + 48.0);
+/// The mark's row: 14 pixels of mark in a window tall enough to click, since the window is what takes the click.
+const MARK_HEIGHT: f64 = 24.0;
+/// The bare mark, 16 pixels wide and 6 from the screen edge (style.css). Resting and dictating share it, so
+/// starting a dictation neither moves nor resizes the window.
+const MARK: (f64, f64) = (48.0, MARK_HEIGHT);
+/// The mark with a small panel: the time and the cancel button, or a short word about the result.
+const PEEK: (f64, f64) = (104.0, MARK_HEIGHT + 28.0);
+/// The mark with a problem under it, in two short lines beside a retry button.
+const ALERT: (f64, f64) = (320.0, MARK_HEIGHT + 48.0);
 const STREAMING_HEIGHT: f64 = 192.0;
 
 impl Layout {
     /// Width and height in logical pixels; `short` is the bar during a dictation.
     fn size(self, short: bool) -> (f64, f64) {
         match self {
-            Layout::Docked => DOCKED,
-            Layout::Compact => COMPACT,
+            Layout::Docked | Layout::Compact => MARK,
             Layout::Bar if short => (240.0, BAR_HEIGHT),
             Layout::Bar => (460.0, BAR_HEIGHT),
             Layout::Editor => (460.0, 280.0),
@@ -58,7 +55,7 @@ impl Layout {
     /// The height of the part that stays put while the rest opens below or above it.
     fn row(self) -> f64 {
         match self {
-            Layout::Docked | Layout::Compact => LINE_HEIGHT,
+            Layout::Docked | Layout::Compact => MARK_HEIGHT,
             Layout::Bar | Layout::Editor => BAR_HEIGHT,
         }
     }
@@ -72,9 +69,9 @@ impl Layout {
 /// Where the user last left the window, in physical pixels.
 #[derive(Default, Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 struct Saved {
-    /// The top of a row `ROW` high whose middle is the line's.
+    /// The top of a row `ROW` high whose middle is the mark's.
     dock_y: Option<i32>,
-    /// Whether the line sits at the left edge; files from before keep it on the right.
+    /// Whether the mark sits at the left edge; files from before keep it on the right.
     #[serde(default)]
     dock_left: bool,
 }
@@ -93,13 +90,13 @@ pub struct Place {
     /// Whether a dictation is being recorded or recognised, which shortens the bar.
     short: bool,
     streaming_preview: bool,
-    /// Whether the line has a problem under it, which needs two lines of words and its own button.
+    /// Whether the mark has a problem under it, which needs two lines of words and its own button.
     alert: bool,
-    /// Whether the small panel is open under the line.
+    /// Whether the small panel is open under the mark.
     peek: bool,
     /// Whether the rest of the window last opened above the row rather than below it.
     above: bool,
-    /// Whether the line is in the middle of the screen, which it is until the user drags it somewhere.
+    /// Whether the mark is in the middle of the screen, which it is until the user drags it somewhere.
     centred: bool,
 }
 
@@ -136,13 +133,13 @@ fn corner(layout: Layout, size: (i32, i32), area: Area, scale: f64, saved: &Save
     ((x.min(area.right - size.0).max(area.left), y.min(area.bottom - size.1).max(area.top)), above)
 }
 
-/// The line appears in the middle only while it comes and goes with each dictation and has never been dragged.
+/// The mark appears in the middle only while it comes and goes with each dictation and has never been dragged.
 /// Where it rests on screen, a dictation must start at the very spot that was clicked.
 fn starts_centred(layout: Layout, mode: FloatVisibility, saved: &Saved) -> bool {
     layout == Layout::Compact && saved.dock_y.is_none() && !matches!(mode, FloatVisibility::Always | FloatVisibility::Follow)
 }
 
-/// Which way the window grows, for the page to lay out the line, its panel, the bar and the card.
+/// Which way the window grows, for the page to lay out the mark, its panel, the bar and the card.
 #[derive(Clone, Copy, Default, Serialize)]
 pub struct Side {
     pub left: bool,
@@ -215,7 +212,7 @@ pub fn current(app: &AppHandle) -> Layout {
     app.state::<Mutex<Place>>().lock().map(|place| place.layout).unwrap_or(Layout::Bar)
 }
 
-/// The side the line is on, as the page last heard it.
+/// The side the mark is on, as the page last heard it.
 pub fn side(app: &AppHandle) -> Side {
     app.state::<Mutex<Place>>().lock().map(|place| Side { left: place.saved.dock_left, above: place.above, centre: place.centred }).unwrap_or_default()
 }
@@ -246,7 +243,7 @@ pub fn reshape(app: &AppHandle, layout: Layout) {
         } else {
             mode != FloatVisibility::Hidden
         };
-        // The resting line shrinks away before the window goes.
+        // The resting mark fades away before the window goes.
         let fade = !show && place.layout == Layout::Docked && layout == Layout::Docked;
         if !show { place.layout = layout; }
         (show, fade)
@@ -255,7 +252,7 @@ pub fn reshape(app: &AppHandle, layout: Layout) {
     if show { place(app, layout); } else if fade { fade_away(app); } else { hide(app); }
 }
 
-/// Shows a problem in the panel under the line until the next dictation or result.
+/// Shows a problem in the panel under the mark until the next dictation or result.
 pub fn alert(app: &AppHandle) {
     // An insertion's pending fold-away must not take the problem with it.
     ROUND.fetch_add(1, Ordering::SeqCst);
@@ -276,7 +273,7 @@ pub fn shorten(app: &AppHandle, short: bool) {
     let mut closed_captions = false;
     let changed = app.state::<Mutex<Place>>().lock().ok().and_then(|mut place| {
         let changed = std::mem::replace(&mut place.short, short) != short;
-        // Captions and the small panel are open for one dictation only; the next one starts as a bare line.
+        // Captions and the small panel are open for one dictation only; the next one starts as the bare mark.
         if changed {
             closed_captions = std::mem::replace(&mut place.streaming_preview, false);
             place.peek = false;
@@ -294,7 +291,7 @@ pub fn shorten(app: &AppHandle, short: bool) {
     }
 }
 
-/// Opens or closes the small panel under the line of a dictation, as the pointer comes and goes. The window
+/// Opens or closes the small panel under the mark of a dictation, as the pointer comes and goes. The window
 /// is only as large as what it shows, because its clear parts would still take clicks meant for what is behind.
 /// Returns false while the window is being dragged: placing it then would pull it back to where it was saved.
 pub fn peek(app: &AppHandle, on: bool) -> bool {
@@ -309,14 +306,14 @@ pub fn peek(app: &AppHandle, on: bool) -> bool {
     true
 }
 
-/// Shows a finished round's few words, such as "copied", under the line, then folds it away.
+/// Shows a finished round's few words, such as "copied", under the mark, then folds it away.
 pub fn notice(app: &AppHandle) {
     app.state::<Mutex<Place>>().lock().unwrap_or_else(|e| e.into_inner()).peek = true;
     reshape(app, Layout::Compact);
     hide_after_insert(app);
 }
 
-/// With captions on, the line's window opens only once the first words can be read, and stays open for the
+/// With captions on, the mark's window opens only once the first words can be read, and stays open for the
 /// rest of that dictation even if the captions empty for a moment, so it never grows and shrinks again.
 pub fn show_streaming_preview(app: &AppHandle, has_text: bool) {
     if !has_text || !crate::Settings::load().float_captions {
@@ -351,7 +348,7 @@ pub fn shrinking() -> bool {
     pending != 0 && pending == SHRINK.load(Ordering::SeqCst)
 }
 
-/// Shrinks the open bar, or the editor, to the line of a dictation. The page fades the editor's card
+/// Shrinks the open bar, or the editor, to the mark of a dictation. The page fades the editor's card
 /// out first, then the window shrinks behind it.
 fn shrink_for_work(app: &AppHandle, from: Layout) {
     let round = SHRINK.fetch_add(1, Ordering::SeqCst) + 1;
@@ -380,7 +377,7 @@ static ROUND: AtomicU64 = AtomicU64::new(0);
 /// Counts the times the window was put in sight; a fade that sees a newer one leaves the window up.
 static SHOWN: AtomicU64 = AtomicU64::new(0);
 
-/// Lets the page shrink the line away, then hides the window, unless it was shown again meanwhile.
+/// Lets the page shrink the mark away, then hides the window, unless it was shown again meanwhile.
 fn fade_away(app: &AppHandle) {
     let shown = SHOWN.load(Ordering::SeqCst);
     let _ = app.emit("compact-out", ());
@@ -443,7 +440,7 @@ pub fn hide_after_insert(app: &AppHandle) {
     fold_after(app, RESULT_NOTICE);
 }
 
-/// Settles a round that has nothing to say: the line shortens where it is, then rests or goes.
+/// Settles a round that has nothing to say: the mark goes back to grey where it is, then rests or goes.
 pub fn fold(app: &AppHandle) {
     if automatic_voice(app) && current(app) == Layout::Compact && in_sight(app) { fold_after(app, Duration::ZERO); } else { rest(app); }
 }
@@ -457,7 +454,7 @@ fn fold_after(app: &AppHandle, stay: Duration) {
         if ROUND.load(Ordering::SeqCst) != round || current(&app) != Layout::Compact {
             return;
         }
-        // The page closes the panel and shortens the line, then the window follows.
+        // The page closes the panel and quietens the mark, then the window follows.
         let _ = app.emit("compact-out", ());
         std::thread::sleep(Duration::from_millis(COMPACT_OUT_MS));
         let handle = app.clone();
@@ -469,13 +466,13 @@ fn fold_after(app: &AppHandle, stay: Duration) {
     });
 }
 
-/// How long the words about a result that was dealt with stay under the line.
+/// How long the words about a result that was dealt with stay under the mark.
 const RESULT_NOTICE: Duration = Duration::from_millis(1500);
 
-/// How long the page gets to shorten the line: `motion.fast`, as app.js waits before it asks for the same.
+/// How long the page gets to quieten the mark: `motion.fast`, as app.js waits before it asks for the same.
 const COMPACT_OUT_MS: u64 = CARD_MS;
 
-/// Every dictation starts as the bare line; captions open it only once there are words to show.
+/// Every dictation starts as the bare mark; captions open it only once there are words to show.
 fn work_layout(_captions: bool) -> Layout {
     Layout::Compact
 }
@@ -523,7 +520,7 @@ fn place_window(app: &AppHandle, layout: Layout, reveal: bool) {
     let now = window.outer_position().ok().zip(window.outer_size().ok()).map(|(at, size)| ((at.x, at.y), (size.width as i32, size.height as i32)));
     // Ready, progress, or a repeated shape must not move/resize an unchanged native window.
     let (move_window, resize_window) = frame_changes(now, (x, y), size);
-    // In one step where the system can, so the line's end at the screen edge does not jump out and back.
+    // In one step where the system can, so the mark at the screen edge does not jump out and back.
     if !(move_window && resize_window && crate::sys::set_frame(&window, (x, y), size)) {
         let first = move_first(now, (x, y), size);
         if move_window && first { let _ = window.set_position(PhysicalPosition::new(x, y)); }
@@ -569,7 +566,7 @@ pub fn moved(app: &AppHandle, to: PhysicalPosition<i32>) {
 }
 
 impl Place {
-    /// Only a dictation's line has the panel, and asking again for what it already is does nothing.
+    /// Only a dictation's mark has the panel, and asking again for what it already is does nothing.
     fn may_peek(&self, on: bool) -> bool {
         self.layout == Layout::Compact && self.short && !self.alert && self.peek != on
     }
@@ -645,7 +642,7 @@ fn frame_changes(now: Option<((i32, i32), (i32, i32))>, to: (i32, i32), size: (i
 }
 
 /// Whether to move the window before resizing it. Resizing keeps the top-left corner, so a window
-/// against the right edge that shrinks would first show its far end, where the line is not.
+/// against the right edge that shrinks would first show its far end, where the mark is not.
 /// Moving it first slides that end off screen for the moment instead.
 fn move_first(now: Option<((i32, i32), (i32, i32))>, to: (i32, i32), size: (i32, i32)) -> bool {
     now.is_some_and(|(at, was)| at.0 != to.0 && (size.0 < was.0 || size.1 < was.1))
@@ -713,7 +710,7 @@ mod tests {
         assert_eq!(tokens["motion"]["fast"].as_u64(), Some(CARD_MS));
     }
 
-    /// The middle of the row of a window at `at`, which is where the line is drawn.
+    /// The middle of the row of a window at `at`, which is where the mark is drawn.
     fn middle(layout: Layout, at: (i32, i32), size: (i32, i32), above: bool, scale: f64) -> i32 {
         let row = (layout.row() * scale).round() as i32;
         (if above { at.1 + size.1 - row } else { at.1 }) + row / 2
@@ -728,7 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn the_resting_line_hugs_the_right_edge() {
+    fn the_resting_mark_hugs_the_right_edge() {
         assert_eq!(corner(Layout::Docked, (48, 24), SCREEN, 1.0, &Saved::default(), false), ((1872, 872), false));
         let dragged = Saved { dock_y: Some(5000), ..Saved::default() };
         assert_eq!(corner(Layout::Docked, (48, 24), SCREEN, 1.0, &dragged, false), ((1872, 1016), false));
@@ -748,19 +745,19 @@ mod tests {
     }
 
     #[test]
-    fn a_second_click_on_the_same_spot_still_lands_on_the_line() {
+    fn a_second_click_on_the_same_spot_still_lands_on_the_mark() {
         for scale in [1.0, 1.25, 1.5] {
             for dock_left in [false, true] {
                 for dock_y in [None, Some(0), Some(300), Some(1000)] {
                     let saved = Saved { dock_y, dock_left };
                     assert!(!starts_centred(Layout::Compact, FloatVisibility::Always, &saved));
                     assert!(!starts_centred(Layout::Compact, FloatVisibility::Follow, &saved));
-                    let rest = px(DOCKED, scale);
+                    let rest = px(MARK, scale);
                     let (from, _) = corner(Layout::Docked, rest, SCREEN, scale, &saved, false);
-                    for open in [COMPACT, PEEK, ALERT] {
+                    for open in [MARK, PEEK, ALERT] {
                         let size = px(open, scale);
                         let (to, above) = corner(Layout::Compact, size, SCREEN, scale, &saved, false);
-                        // Everything the resting line took a click on is inside the open line's row.
+                        // Everything the resting mark took a click on is inside the open mark's row.
                         assert!(to.0 <= from.0 && to.0 + size.0 >= from.0 + rest.0, "{saved:?} {open:?} at {scale}");
                         assert_eq!(middle(Layout::Compact, to, size, above, scale), from.1 + rest.1 / 2, "{saved:?} {open:?} at {scale}");
                         assert!(to.1 >= SCREEN.top && to.1 + size.1 <= SCREEN.bottom);
@@ -771,11 +768,11 @@ mod tests {
     }
 
     #[test]
-    fn the_line_is_centred_only_when_it_comes_and_goes_and_was_never_dragged() {
-        let size = px(COMPACT, 1.0);
+    fn the_mark_is_centred_only_when_it_comes_and_goes_and_was_never_dragged() {
+        let size = px(MARK, 1.0);
         assert!(starts_centred(Layout::Compact, FloatVisibility::Brief, &Saved::default()));
         assert!(!starts_centred(Layout::Docked, FloatVisibility::Brief, &Saved::default()));
-        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default(), true), ((922, 872), false));
+        assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default(), true), ((936, 872), false));
         let saved = Saved { dock_y: Some(400), dock_left: true };
         assert!(!starts_centred(Layout::Compact, FloatVisibility::Brief, &saved));
         assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &saved, false), ((0, 424), false));
@@ -784,7 +781,7 @@ mod tests {
     #[test]
     fn repeated_drags_never_drift() {
         for scale in [1.0, 1.25, 1.5] {
-            for (layout, shape, above) in [(Layout::Docked, DOCKED, false), (Layout::Compact, COMPACT, false), (Layout::Compact, PEEK, true), (Layout::Bar, (460.0, BAR_HEIGHT), false)] {
+            for (layout, shape, above) in [(Layout::Docked, MARK, false), (Layout::Compact, MARK, false), (Layout::Compact, PEEK, true), (Layout::Bar, (460.0, BAR_HEIGHT), false)] {
                 let size = px(shape, scale);
                 let mut place = resting(layout, Saved::default());
                 place.above = above;
@@ -801,7 +798,7 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_opens_only_for_a_dictations_line_and_only_on_a_change() {
+    fn the_panel_opens_only_for_a_dictations_mark_and_only_on_a_change() {
         let mut place = resting(Layout::Compact, Saved::default());
         assert!(place.may_peek(true));
         assert!(!place.may_peek(false));
@@ -836,7 +833,7 @@ mod tests {
 
     #[test]
     fn programmatic_position_does_not_become_a_drag_even_after_a_stale_move() {
-        for (scale, size) in [(1.0, (76, 24)), (1.5, (114, 36))] {
+        for (scale, size) in [(1.0, (48, 24)), (1.5, (72, 36))] {
             let mut place = resting(Layout::Compact, Saved::default());
             place.centred = true;
             let (center, _) = corner(place.layout, size, SCREEN, scale, &place.saved, true);
@@ -861,12 +858,12 @@ mod tests {
     }
 
     #[test]
-    fn the_resting_line_can_live_on_the_left() {
+    fn the_resting_mark_can_live_on_the_left() {
         let left = Saved { dock_y: Some(300), dock_left: true };
         assert_eq!(corner(Layout::Docked, (48, 24), SCREEN, 1.0, &left, false), ((0, 324), false));
         assert!(nearer_left(900, SCREEN));
         assert!(!nearer_left(1000, SCREEN));
-        // Files from before the choice keep the line on the right, and an old bar position is ignored.
+        // Files from before the choice keep the mark on the right, and an old bar position is ignored.
         let old: Saved = serde_json::from_str(r#"{"bar":[10,10],"dock_y":40}"#).unwrap();
         assert_eq!(old, Saved { dock_y: Some(40), dock_left: false });
     }
@@ -893,7 +890,7 @@ mod tests {
 
     #[test]
     fn a_shrinking_window_on_the_right_moves_before_it_resizes() {
-        // Folding into the line on the right: the window moves to the edge first.
+        // Folding into the mark on the right: the window moves to the edge first.
         assert!(move_first(Some(((1460, 300), (460, 72))), (1848, 300), (72, 72)));
         // On the left the corner stays put, and growing always resizes first.
         assert!(!move_first(Some(((0, 300), (460, 72))), (0, 300), (72, 72)));
@@ -922,11 +919,11 @@ mod tests {
     }
 
     #[test]
-    fn a_problem_opens_under_the_line_and_above_it_at_the_bottom() {
+    fn a_problem_opens_under_the_mark_and_above_it_at_the_bottom() {
         let size = px(ALERT, 1.0);
-        // Centred like the line, keeping its row's top (872) when there is room below it.
+        // Centred like the mark, keeping its row's top (872) when there is room below it.
         assert_eq!(corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default(), true), (((1920 - size.0) / 2, 872), false));
-        // At the bottom edge it grows upwards instead, so its lower edge stays on the line's row (1040).
+        // At the bottom edge it grows upwards instead, so its lower edge stays on the mark's row (1040).
         let low = Saved { dock_y: Some(1010), dock_left: false };
         let (at, above) = corner(Layout::Compact, size, SCREEN, 1.0, &low, false);
         assert!(above);
@@ -934,9 +931,9 @@ mod tests {
     }
 
     #[test]
-    fn captions_open_from_the_lines_own_row() {
+    fn captions_open_from_the_marks_own_row() {
         let size = (460, STREAMING_HEIGHT as i32);
-        // Near the bottom the words open above, and the line's row stays where it was (872..896).
+        // Near the bottom the words open above, and the mark's row stays where it was (872..896).
         let (at, above) = corner(Layout::Compact, size, SCREEN, 1.0, &Saved::default(), true);
         assert!(above);
         assert_eq!(at.1 + size.1, 896);

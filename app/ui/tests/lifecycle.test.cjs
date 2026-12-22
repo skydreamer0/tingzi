@@ -440,7 +440,7 @@ test('cancel in the panel only discards the round, and the line itself only stop
     assert.equal(p.count('toggle_recording'), 0);
     p.click('mic');
     assert.equal(p.count('discard_result'), 1);
-    // A second click on the line, after the one that stopped it, must not throw the words away.
+    // A second click on the mark, after the one that stopped it, must not throw the words away.
     assert.equal(p.count('toggle_recording'), state === 'recording' ? 1 : 0);
   }
 });
@@ -450,7 +450,7 @@ test('the panel is asked for once while the pointer is on a dictation, and close
   await p.ready();
   p.pointer(true);
   await p.advance(1000);
-  assert.deepEqual(peeks(p), [], 'the resting line has no panel');
+  assert.deepEqual(peeks(p), [], 'the resting mark has no panel');
   // The recording starts under the pointer that clicked it.
   await p.startRecording(1);
   await p.advance(1000);
@@ -483,7 +483,7 @@ test('while the window is dragged the panel waits, then follows where the pointe
   assert.deepEqual(peeks(p).slice(refused), [true]);
 });
 
-test('a substituted microphone is named in the tooltip of the line and the panel', async () => {
+test('a substituted microphone is named in the tooltip of the mark and the panel', async () => {
   const p = page();
   await p.ready();
   await p.startRecording(1);
@@ -524,35 +524,4 @@ test('a problem names itself beside a retry button that starts again', async () 
   assert.equal(p.byId('note').textContent, '沒有辨識到文字');
   p.click('again');
   assert.equal(p.count('toggle_recording'), 1);
-});
-
-// The two ends of what is drawn, from the path and the stroke's round ends.
-function span(p) {
-  const path = p.byId('line-ink').getAttribute('d');
-  const thick = parseFloat(p.byId('line-ink').style.strokeWidth);
-  const [, from, run] = path.match(/^M([\d.]+) 12h([\d.]+)$/).map(Number);
-  return [from - thick / 2, from + run + thick / 2].map(Math.round);
-}
-
-test('the line lengthens inwards from an end that stays at the screen edge', async () => {
-  const sides = {
-    right: [{ left: false, above: false, centre: false }, [78, 106], [42, 106], [10, 106]],
-    left: [{ left: true, above: false, centre: false }, [6, 34], [6, 70], [6, 102]],
-    centre: [{ left: false, above: false, centre: true }, [42, 70], [24, 88], [8, 104]],
-  };
-  for (const [name, [side, rest, dictating, problem]] of Object.entries(sides)) {
-    // Reduced motion draws each length at once.
-    const p = page({ reducedMotion: true });
-    await p.ready();
-    await p.emit('side', side);
-    await p.layout('docked');
-    assert.deepEqual(span(p), rest, name);
-    await p.startRecording(1);
-    await p.emit('level', { recording_id: 1, peak: 1 });
-    assert.deepEqual(span(p), dictating, `${name}, and still with reduced motion`);
-    await p.problem('error', 1, '找不到麥克風');
-    assert.deepEqual(span(p), problem, name);
-    await p.emit('hidden');
-    assert.equal(p.byId('line-ink').getAttribute('d'), '');
-  }
 });

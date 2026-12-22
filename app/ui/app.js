@@ -83,14 +83,14 @@ function follow() {
   releaseStaleLevel();
   shown = Math.max(heard, shown * 0.85);
   key.style.setProperty('--level', shown.toFixed(3));
+  key.style.setProperty('--voice', ripple(shown).toFixed(3));
   frame = 0;
-  if (drawLine() || voice.capturing) wake();
+  if (voice.capturing) wake();
 }
 
-// Runs only while something moves: the line settling, following the voice, or waiting for recognition.
+// Runs only while the strokes follow the voice; style.css does everything else.
 function wake() {
-  if (still.matches) { drawLine(); return; }
-  if (frame) return;
+  if (still.matches || frame) return;
   frame = requestAnimationFrame(follow);
 }
 
@@ -103,71 +103,16 @@ function stopBars() {
   heard = shown = 0;
   level.style.transform = '';
   key.style.removeProperty('--level');
+  key.style.removeProperty('--voice');
 }
 
-// The line: `len` and `thick` in pixels, `swell` how much of the voice's ripple shows (0..1).
-// Its end at the screen edge stays INSET pixels from it, so it only ever grows inwards.
-const LINE_BOX = 112, LINE_MIDDLE = 12, INSET = 6, SWELL = 8, SETTLE_MS = 75;
-const halo = byId('line-halo'), ink = byId('line-ink'), glint = byId('line-glint');
-const line = { len: 0, thick: 4, swell: 0 };
-let lineAt = 0;
-
-// The line's own scale: `level` is square-rooted, and 72 dB of range lets quiet speech move the line too
-// (-40 dBFS gives 0.44 of the full swell). Anything below that range leaves the line flat.
+// The small mark's own scale: `level` is square-rooted, and 72 dB of range lets quiet speech move it too
+// (-40 dBFS gives 0.44 of the full height). Anything below that range leaves its strokes low.
 function ripple(level) {
   return Math.max(0, 1 + 40 * Math.log10(level) / 72);
 }
 
-function lineGoal() {
-  const { layout } = capsule.dataset;
-  const { state, capturing } = voice;
-  const leaving = capsule.classList.contains('fade-out');
-  if (capsule.classList.contains('gone') || (layout !== 'docked' && layout !== 'compact') || (leaving && layout === 'docked')) return { len: 0, thick: 4, swell: 0 };
-  if (!leaving && layout === 'compact') {
-    if (state === 'recording' || state === 'working') return { len: 64, thick: pointerInside ? 4 : 3, swell: capturing && !still.matches ? ripple(shown) : 0 };
-    if (state === 'error' || state === 'retry') return { len: 96, thick: 3, swell: 0 };
-  }
-  return pointerInside && !leaving ? { len: 36, thick: 7, swell: 0 } : { len: 28, thick: 4, swell: 0 };
-}
-
-// Moves the line towards what it should be and draws it. Returns whether it still has somewhere to go.
-function drawLine() {
-  const now = performance.now();
-  const step = still.matches ? 1 : 1 - Math.exp(-Math.min(50, now - lineAt || 0) / SETTLE_MS);
-  lineAt = now;
-  const goal = lineGoal();
-  let moving = false;
-  for (const name in line) {
-    line[name] += (goal[name] - line[name]) * step;
-    if (Math.abs(goal[name] - line[name]) < 0.02) line[name] = goal[name]; else moving = true;
-  }
-  const { len, thick, swell } = line;
-  const { side, centre } = capsule.dataset;
-  const start = centre === 'true' ? (LINE_BOX - len) / 2 : side === 'left' ? INSET : LINE_BOX - INSET - len;
-  // The round ends reach half the thickness beyond the path.
-  const from = start + thick / 2, run = Math.max(0.01, len - thick);
-  let path = '';
-  if (len > 0.5) {
-    path = `M${from.toFixed(2)} ${LINE_MIDDLE}`;
-    if (swell < 0.01) path += `h${run.toFixed(2)}`;
-    else for (let i = 1; i <= 32; i++) {
-      const u = i / 32;
-      const y = LINE_MIDDLE + SWELL * swell * Math.sin(Math.PI * u) ** 1.5 * Math.sin(u * 14 - now / 90);
-      path += `L${(from + run * u).toFixed(2)} ${y.toFixed(2)}`;
-    }
-  }
-  halo.setAttribute('d', path);
-  ink.setAttribute('d', path);
-  halo.style.strokeWidth = `${(thick + 2.4).toFixed(2)}px`;
-  ink.style.strokeWidth = glint.style.strokeWidth = `${thick.toFixed(2)}px`;
-  // While recognising, a bright part slides along the dimmed line.
-  const working = voice.state === 'working' && path !== '';
-  const slide = still.matches ? 0.5 : 0.5 - 0.5 * Math.cos(now / 230);
-  glint.setAttribute('d', working ? `M${(from + slide * run * 0.7).toFixed(2)} ${LINE_MIDDLE}h${(run * 0.3).toFixed(2)}` : '');
-  return moving || working;
-}
-
-// Rust makes room under the line for the time and the cancel button while the pointer is on it.
+// Rust makes room under the mark for the time and the cancel button while the pointer is on it.
 // The window stays small otherwise, since even its clear parts take the clicks of what is behind them.
 let peeking = false, peekTimer = 0;
 function syncPeek() {
@@ -186,7 +131,7 @@ function syncPeek() {
   }, on ? 0 : 250);
 }
 
-// The mark in the bar dips once, as if a key had been pressed.
+// The mark dips once, as if a key had been pressed.
 function tap() {
   if (still.matches) return;
   clearTimeout(tapTimer);
@@ -194,7 +139,7 @@ function tap() {
   tapTimer = setTimeout(() => mic.classList.remove('tap'), CARD_MS);
 }
 
-// Only the time shows; the red line or outline and its movement already say it is recording.
+// Only the time shows; the red mark or outline and its movement already say it is recording.
 function elapsed() {
   const seconds = Math.floor((performance.now() - recordingSince) / 1000);
   return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
@@ -253,7 +198,7 @@ function render() {
   mic.setAttribute('aria-pressed', String(state === 'recording'));
   mic.setAttribute('aria-label', micLabels[state] || '開始錄音');
   mic.setAttribute('aria-disabled', String(state === 'working'));
-  // The line has no room for a warning, so a substituted microphone is named in its tooltip.
+  // The small mark has no room for a warning, so a substituted microphone is named in its tooltip.
   mic.title = state === 'recording' && substitute ? `${substitute}・${micLabels.recording}` : mic.getAttribute('aria-label');
   const discard = state === 'recording' ? '取消錄音' : state === 'working' ? '取消辨識' : '捨棄這段錄音';
   byId('discard').title = discard;
@@ -308,7 +253,7 @@ function receive(next) {
   }
 }
 
-// A short confirmation, such as "copied", that gives the line back afterwards.
+// A short confirmation, such as "copied", that gives the mark back afterwards.
 function notice(text) {
   clearTimeout(noticeTimer);
   say(detail.textContent ? detail : status, text);
@@ -347,20 +292,19 @@ recent.addEventListener('change', () => {
   recent.value = '';
 });
 
-// Which edge the line is on, or whether it is in the middle, and whether the rest opens above it.
+// Which edge the mark is on, or whether it is in the middle, and whether the rest opens above it.
 function setSide(side) {
   capsule.dataset.side = side.left ? 'left' : 'right';
   capsule.dataset.above = String(side.above);
   capsule.dataset.centre = String(Boolean(side.centre));
-  wake();
 }
 
 const wait = ms => new Promise(done => setTimeout(done, ms));
 // Counts the put-aways asked for; a newer one, a new dictation or typing makes an older one stand down.
 let round = 0;
 
-// The bar and the editor appear and go with a short fade (motion.fast in tokens.css); the line shortens
-// instead, in the same time. Rust hides the window or changes its shape after that (COMPACT_OUT_MS in layout.rs).
+// The bar and the editor appear and go with a short fade (motion.fast in tokens.css); the small mark
+// goes back to grey, or fades where it does not stay, in the same time. Rust hides the window or changes its shape after that (COMPACT_OUT_MS in layout.rs).
 let fadeTimer = 0;
 function fadeIn() {
   clearTimeout(fadeTimer);
@@ -374,10 +318,9 @@ function fadeOut() {
   clearTimeout(fadeTimer);
   capsule.classList.remove('fade-in');
   capsule.classList.add('fade-out');
-  wake();
 }
 
-// Back to the resting line or out of sight, whichever the user chose. The window fades first; a dictation that has started meanwhile keeps it. Rust also checks that the round it is asked to put
+// Back to the resting mark or out of sight, whichever the user chose. The window fades first; a dictation that has started meanwhile keeps it. Rust also checks that the round it is asked to put
 // away is still the current one, so a request that arrives late cannot clear a newer round.
 async function goHome(delay = 0) {
   const mine = ++round;
@@ -416,7 +359,7 @@ function requestEditor(target) {
   focusRequestedEditor();
 }
 
-// Rust lets the line shorten before it shrinks or hides the window.
+// Rust lets the mark settle before it shrinks or hides the window.
 function compactOut() {
   if (capsule.dataset.layout === 'compact' || capsule.dataset.layout === 'docked') fadeOut();
 }
@@ -447,7 +390,6 @@ function setLayout(shape) {
 function setPointer(inside) {
   pointerInside = inside;
   syncPeek();
-  wake();
 }
 document.documentElement.addEventListener('pointerenter', () => setPointer(true));
 document.documentElement.addEventListener('pointerleave', () => setPointer(false));
@@ -479,7 +421,7 @@ mic.addEventListener('click', event => {
   // Stopping is done; only the cancel button throws the words away. Rust checks this again.
   if (voice.state !== 'working') invoke('toggle_recording');
 });
-// The line has no buttons beside it, so a right-click opens the full bar.
+// The small mark has no buttons beside it, so a right-click opens the full bar.
 mic.addEventListener('contextmenu', event => { event.preventDefault(); invoke('arrange', { shape: 'bar' }); });
 byId('copy').addEventListener('click', copyAndPutAway);
 byId('copy-all').addEventListener('click', copyAndPutAway);
@@ -502,7 +444,7 @@ listen('notice', event => notice(event.payload));
 listen('microphone', event => { substitute = event.payload; render(); });
 listen('compact-out', compactOut);
 listen('peek', event => { peeking = Boolean(event.payload); capsule.toggleAttribute('data-peek', peeking); });
-// A problem opens a panel under the line; layout.rs sends this with every shape.
+// A problem opens a panel under the mark; layout.rs sends this with every shape.
 // It holds no text that could be lost, so it fades and goes by itself after a few seconds, unless the
 // pointer is on it; the tray brings it back. ALERT_MS gives time to click the retry button.
 const ALERT_MS = 4000;
@@ -534,13 +476,13 @@ listen('alert', event => {
   alertLater();
 });
 document.documentElement.addEventListener('pointerleave', () => alertLater());
-// Captions open the line's window once there are words to read; layout.rs resizes the window around them.
+// Captions open the mark's window once there are words to read; layout.rs resizes the window around them.
 listen('captions', event => {
   capsule.toggleAttribute('data-captions', Boolean(event.payload));
   if (event.payload) streamingPreview.scrollTop = streamingPreview.scrollHeight;
 });
-listen('hidden', () => { clearTimeout(fadeTimer); capsule.classList.remove('fade-in', 'fade-out'); capsule.removeAttribute('data-captions'); capsule.removeAttribute('data-peek'); capsule.classList.add('gone'); pointerInside = peeking = false; wake(); });
-// A dictation started with the editor open: its card fades first, then Rust shrinks the window to the line.
+listen('hidden', () => { clearTimeout(fadeTimer); capsule.classList.remove('fade-in', 'fade-out'); capsule.removeAttribute('data-captions'); capsule.removeAttribute('data-peek'); capsule.classList.add('gone'); pointerInside = peeking = false; });
+// A dictation started with the editor open: its card fades first, then Rust shrinks the window to the mark.
 listen('shorten', () => { if (!still.matches && capsule.dataset.layout === 'editor') capsule.classList.add('card-closing'); });
 // Square root keeps quiet speech visible on the meter.
 listen('level', event => {
