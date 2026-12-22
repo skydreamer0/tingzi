@@ -1,6 +1,7 @@
 #pragma once
 #include "profile.h"
 #include <algorithm>
+#include <inputscope.h>
 #include <vector>
 // Part of a TestContext's text, for edits that must not touch the rest of it.
 class TestRange final:public ITfRange {
@@ -51,6 +52,36 @@ public:
     STDMETHODIMP Clone(ITfRange** out) override {*out=new TestRange(text,rejectText,from,to);return S_OK;}
     STDMETHODIMP GetContext(ITfContext**) override {return E_NOTIMPL;}
 };
+// Says a field takes ordinary text, so the input method may use what it has learned there.
+class TestPlainScope final:public ITfReadOnlyProperty,public ITfInputScope {
+    long refs=1;
+public:
+    STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
+        if(!out)return E_POINTER;
+        *out=nullptr;
+        if(iid==IID_IUnknown || iid==IID_ITfReadOnlyProperty)*out=static_cast<ITfReadOnlyProperty*>(this);
+        else if(iid==__uuidof(ITfInputScope))*out=static_cast<ITfInputScope*>(this);
+        else return E_NOINTERFACE;
+        AddRef();return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override{return InterlockedIncrement(&refs);}
+    STDMETHODIMP_(ULONG) Release() override{const long n=InterlockedDecrement(&refs);if(!n)delete this;return n;}
+    STDMETHODIMP GetType(GUID*) override {return E_NOTIMPL;}
+    STDMETHODIMP EnumRanges(TfEditCookie,IEnumTfRanges**,ITfRange*) override {return E_NOTIMPL;}
+    STDMETHODIMP GetValue(TfEditCookie,ITfRange*,VARIANT* value) override {
+        value->vt=VT_UNKNOWN;value->punkVal=static_cast<ITfInputScope*>(this);AddRef();return S_OK;
+    }
+    STDMETHODIMP GetContext(ITfContext**) override {return E_NOTIMPL;}
+    STDMETHODIMP GetInputScopes(InputScope** types,UINT* count) override {
+        *types=static_cast<InputScope*>(CoTaskMemAlloc(sizeof(InputScope)));
+        if(!*types)return E_OUTOFMEMORY;
+        **types=IS_DEFAULT;*count=1;return S_OK;
+    }
+    STDMETHODIMP GetPhrase(BSTR**,UINT*) override {return E_NOTIMPL;}
+    STDMETHODIMP GetRegularExpression(BSTR*) override {return E_NOTIMPL;}
+    STDMETHODIMP GetSRGS(BSTR*) override {return E_NOTIMPL;}
+    STDMETHODIMP GetXML(BSTR*) override {return E_NOTIMPL;}
+};
 class TestContext final:public ITfContext,public ITfInsertAtSelection,public ITfContextComposition,public ITfComposition,public ITfRange,public ITfSource {
 public:
     std::wstring text;
@@ -58,6 +89,7 @@ public:
     bool rejectAsync=false;
     bool rejectSync=false;
     bool rejectText=false;
+    bool plainScope=false;
     std::vector<ComPtr<ITfEditSession>> queued;
     STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
         if(!out)return E_POINTER;
@@ -85,7 +117,7 @@ public:
     STDMETHODIMP EnumViews(IEnumTfContextViews **ppEnum) override {return E_NOTIMPL;}
     STDMETHODIMP GetStatus(TF_STATUS *pdcs) override {return E_NOTIMPL;}
     STDMETHODIMP GetProperty(REFGUID guidProp, ITfProperty **ppProp) override {return E_NOTIMPL;}
-    STDMETHODIMP GetAppProperty(REFGUID guidProp, ITfReadOnlyProperty **ppProp) override {return E_NOTIMPL;}
+    STDMETHODIMP GetAppProperty(REFGUID guidProp, ITfReadOnlyProperty **ppProp) override {if(!plainScope)return E_NOTIMPL;*ppProp=new TestPlainScope;return S_OK;}
     STDMETHODIMP TrackProperties(const GUID **prgProp, ULONG cProp, const GUID **prgAppProp, ULONG cAppProp, ITfReadOnlyProperty **ppProperty) override {return E_NOTIMPL;}
     STDMETHODIMP EnumProperties(IEnumTfProperties **ppEnum) override {return E_NOTIMPL;}
     STDMETHODIMP GetDocumentMgr(ITfDocumentMgr **ppDm) override {return E_NOTIMPL;}

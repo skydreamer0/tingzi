@@ -39,6 +39,15 @@ HRESULT eraseUnfinished(TfEditCookie ec,ITfRange* range,const Input::Unfinished&
     if(moved!=LONG(left.at))return E_FAIL;
     return part->SetText(ec,0,L"",0);
 }
+// The same for a composition about to end or just ended, with a line in the record when the Zhuyin has to stay.
+void eraseUnfinished(TfEditCookie ec,ITfComposition* ending,const Input::Unfinished& left){
+    if(!left.count)return;
+    ComPtr<ITfRange> range;
+    HRESULT hr=ending->GetRange(&range);
+    if(SUCCEEDED(hr))hr=eraseUnfinished(ec,range.Get(),left);
+    if(FAILED(hr))noteOften(editFailures,L"沒拼完的注音清不掉 "+hex(hr));
+    else if(hr==S_FALSE)noteOften(editFailures,L"文字和組字內容不同，沒拼完的注音留在原處");
+}
 class KeyEdit final:public ITfEditSession {
     long refs=1;
     ComPtr<ITfContext> context;
@@ -884,15 +893,8 @@ public:
         const auto left=input?input->unfinished():Input::Unfinished{};
         if(typing)clearWidth();
         hideCompositionUI();detachLayout();composition.Reset();composingIn.Reset();++compositionGeneration;losingFocus=false;if(input)input->clear();
-        if(!typing)return S_OK;
-        HRESULT hr=S_FALSE;
-        if(left.count){
-            ComPtr<ITfRange> range;
-            hr=ended->GetRange(&range);
-            if(SUCCEEDED(hr))hr=eraseUnfinished(ec,range.Get(),left);
-        }
-        noteOften(endedByProgram,Text(L"程式在組字途中結束了組字，")+
-            (!left.count?L"文字保留":hr==S_OK?L"沒拼完的注音已從文字裡清掉":hr==S_FALSE?L"文字已被程式改過，不再更動":L"沒拼完的注音清不掉 "+hex(hr)));
+        if(typing)noteOften(endedByProgram,L"程式在組字途中結束了組字，只清掉沒拼完的注音");
+        eraseUnfinished(ec,ended.Get(),left);
         return S_OK;
     }
     STDMETHODIMP OnLayoutChange(ITfContext* c,TfLayoutCode code,ITfContextView*) override {
@@ -989,7 +991,6 @@ public:
         auto edits=next.corrections();
         auto fresh=next.newWords();
         Text commit;
-        const auto left=key?Input::Unfinished{}:next.unfinished();
         if(key)commit=next.press(key);else next.clear();
         const bool usedWidth=fullWidth && !next.active() && !next.selecting() && widenFirstEligible(commit);
         if(allowed && next.inSymbolTable() && !input->inSymbolTable()){
@@ -1008,7 +1009,8 @@ public:
         // the application's active selection with an empty string or move its caret.
         if(!key){
             // The composition still ends when this fails; otherwise it would hold up the next field.
-            if(hr=eraseUnfinished(ec,range.Get(),left);FAILED(hr))noteOften(editFailures,L"沒拼完的注音清不掉 "+hex(hr));
+            // `next` may have lost the user's learned choices above and read differently from the document.
+            eraseUnfinished(ec,composition.Get(),input->unfinished());
         }else if(!((wasMenuOnly || menuOnly(next)) && !next.active() && commit.empty())){
             Text text=next.active()?next.preview():commit;
             hr=range->SetText(ec,0,text.c_str(),(LONG)text.size());if(FAILED(hr)){noteOften(editFailures,L"無法寫入組字區 "+hex(hr));return hr;}
@@ -1049,8 +1051,7 @@ HRESULT KeyEdit::finishRetired(TfEditCookie ec){
     auto old=std::move(retired);if(!old)return S_FALSE;
     // Do not move the application's caret or erase changed text. GetRange fails for a
     // composition the host has already terminated. An empty/menu-only range is untouched.
-    ComPtr<ITfRange> range;
-    if(retiredText.count && SUCCEEDED(old->GetRange(&range)))eraseUnfinished(ec,range.Get(),retiredText);
+    eraseUnfinished(ec,old.Get(),retiredText);
     return old->EndComposition(ec);
 }
 HRESULT KeyEdit::DoEditSession(TfEditCookie ec){if(retirement)return finishRetired(ec);return key?owner->edit(context.Get(),*key,ec,generation):owner->refresh(context.Get(),ec);}
