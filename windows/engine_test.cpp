@@ -710,5 +710,113 @@ int wmain(int argc,wchar_t** argv) {
         for(const char* k="SU3CL3";*k;++k)custom.press((WPARAM)*k);
         expect(custom.press(VK_RETURN)==L"擬好","a user phrase outranks the bundled word");
     }
+    {
+        // Characters in doubt: marked, and Shift+Tab goes from one to the next.
+        Input custom(d);custom.setSegmenter(Segmenter::Path);custom.setLayout(KeyLayout::Standard);custom.setSimplifiedOutput(false);
+        auto type=[&](const char* keys){for(const char* k=keys;*k;++k)custom.press((WPARAM)*k);};
+        const WPARAM jump=shiftKey|VK_TAB;
+        expect(!custom.wants(jump),"Shift+Tab belongs to the program when nothing is being typed");
+        type("5 ");
+        expect(custom.doubts().empty(),"one syllable on its own is not marked");
+        custom.clear();type("SU3CL3");
+        expect(custom.doubts().empty() && custom.wants(jump),"a clear word is not marked");
+        custom.press(jump);
+        expect(!custom.selecting() && custom.preview()==L"你好","Shift+Tab with nothing in doubt changes nothing");
+        custom.clear();type("5K45 ");
+        auto found=custom.doubts();
+        expect(found.size()==1 && found[0].at==1 && found[0].count==1 && found[0].text==L"隻" && found[0].other==L"支","two characters equally likely are in doubt");
+        auto marked=custom.displayRuns();
+        expect(marked.before==L"這隻" && marked.doubtsBefore==std::vector<std::pair<size_t,size_t>>{{1,1}} && marked.doubtsAfter.empty(),"the character in doubt is marked where it shows");
+        custom.press(VK_HOME);marked=custom.displayRuns();
+        expect(marked.doubtsBefore.empty() && marked.doubtsAfter==std::vector<std::pair<size_t,size_t>>{{1,1}},"the mark follows the text after the caret");
+        custom.clear();type("5K45 ");custom.press(jump);
+        auto list=custom.choices();
+        expect(custom.selecting() && list.size()>2 && list[0].text==L"隻" && list[1].text==L"支","the list starts with the text shown and the runner-up");
+        custom.press('2');
+        expect(!custom.selecting() && custom.preview()==L"這支" && custom.doubts().empty(),"a choice settles the doubt");
+        custom.clear();type("5K45 ");custom.press(jump);custom.press('1');
+        expect(custom.preview()==L"這隻" && custom.doubts().empty(),"keeping the text shown settles it too");
+        auto sister=[&]{
+            custom.clear();type("W8 G4JI32K7");
+            for(int i=0;i<2;++i){type("RU");custom.press(VK_OEM_COMMA);type("3");}
+        };
+        sister();found=custom.doubts();
+        expect(custom.preview()==L"他是我的姊姊" && found.size()==2 && found[0].at==0 && found[1].at==4 && found[1].count==2 && found[1].other==L"姐姐","characters that change together are one stretch");
+        custom.press(jump);auto runs=custom.displayRuns();
+        expect(runs.active==L"他" && runs.before.empty() && runs.after==L"是我的姊姊","Shift+Tab opens the first doubt");
+        custom.press(jump);runs=custom.displayRuns();
+        expect(runs.before==L"他是我的" && runs.active==L"姊姊" && custom.choices()[1].text==L"姐姐","again goes to the next one");
+        custom.press(jump);
+        expect(custom.displayRuns().active==L"他","after the last it starts over");
+        custom.press('1');
+        expect(custom.doubts().size()==1 && custom.preview()==L"他是我的姊姊","keeping one leaves the others in doubt");
+        custom.press(jump);custom.press('2');
+        expect(custom.doubts().empty() && custom.press(VK_RETURN)==L"他是我的姐姐","and only the chosen stretch changes");
+        custom.setPreferences(std::make_shared<const Preferences>());
+        type("5K45 ");custom.press(jump);custom.press('2');
+        const auto edits=custom.corrections();
+        expect(edits.size()==1 && edits[0].key==LearnKey{L"這",L"ㄓ"} && edits[0].choice==L"支","a fix made this way is learned like any other");
+        custom.clear();custom.setPreferences(std::make_shared<const Preferences>(Preferences{{{L"這",L"ㄓ"},L"支"}}));
+        type("5K45 ");
+        expect(custom.preview()==L"這支" && custom.doubts().empty(),"what the user taught is not marked");
+        custom.clear();
+    }
+    {
+        // Dealing with one stretch in doubt leaves the rest of the sentence and the other marks alone.
+        // Which words go together matters here, so the word pairs are loaded as they are when typing.
+        Dictionary full;full.load(Text(argv[1])+L"\\");full.loadPairs(Text(argv[1])+L"\\"+L"pairs.txt");
+        const WPARAM jump=shiftKey|VK_TAB;
+        auto typed=[&](Segmenter mode,const char* keys,bool shorter){
+            Input made(full);made.setSegmenter(mode);made.setLayout(KeyLayout::Standard);made.setSimplifiedOutput(false);
+            for(const char* k=keys;*k;++k)made.press(*k==';'?VK_OEM_1:*k=='/'?VK_OEM_2:WPARAM(*k));
+            if(shorter)made.press(VK_TAB);
+            return made;
+        };
+        const std::pair<const char*,const wchar_t*> sentences[]={
+            {"EJ35K62K72U4Z; UL4M/4G6EL EJ42U/4",L"骨折的地方要用石膏固定"},
+            {"FU65J/ DL3DJ942L4XK7",L"期中考快到了"},
+            {"U G/ RU04U4YJI4CK6H6EJ/45P4RU03T86",L"醫生建議作核磁共振檢查"},
+        };
+        for(const Segmenter mode:{Segmenter::Path,Segmenter::Staged})for(const auto& [keys,text]:sentences)for(const bool shorter:{false,true}){
+            const Input start=typed(mode,keys,shorter);
+            const Text sentence=start.preview();
+            const auto marks=start.doubts();
+            if(mode==Segmenter::Path)expect(!marks.empty() && (shorter || sentence==text),"the sentence has something in doubt");
+            for(size_t i=0;i<marks.size();++i){
+                Input open=start;
+                for(size_t n=0;n<=i;++n)open.press(jump);
+                const auto shown=open.displayRuns();
+                expect(shown.before+shown.active+shown.after==sentence,"opening the list changes nothing in the sentence");
+                Input kept=open,changed=open,similar=open,back=open;
+                kept.press('1');
+                expect(kept.preview()==sentence,"keeping the text shown changes nothing in the sentence");
+                const auto left=kept.doubts();
+                bool others=left.size()+1==marks.size();
+                for(size_t n=0,m=0;others && n<marks.size();++n)if(n!=i){others=left[m].at==marks[n].at && left[m].text==marks[n].text && left[m].other==marks[n].other;++m;}
+                if(mode==Segmenter::Path)expect(others,"the other marks stay as they were");
+                changed.press('2');
+                Text wanted=sentence;wanted.replace(marks[i].at,marks[i].count,marks[i].other);
+                expect(changed.preview()==wanted,"the runner-up replaces only the text it was offered for");
+                similar.press(VK_TAB);similar.press('1');
+                expect(similar.preview().substr(0,marks[i].at)==sentence.substr(0,marks[i].at) && similar.preview().substr(marks[i].at+1)==sentence.substr(marks[i].at+1),"a near-sounding character replaces only one");
+                back.press('1');back.press(VK_BACK);
+                if(marks[i].at+marks[i].count<sentence.size())expect(back.preview().size()+1==sentence.size(),"Backspace still deletes the last character at once");
+            }
+        }
+        // 醫生建議作核磁共振檢查: keeping 醫 holds what follows it; Tab still shortens the next free word.
+        Input shorter=typed(Segmenter::Path,"U G/ RU04U4YJI4CK6H6EJ/45P4RU03T86",false);
+        shorter.press(jump);shorter.press('1');
+        const Text beforeTab=shorter.preview();
+        bool moved=false;
+        for(int i=0;i<4;++i){shorter.press(VK_TAB);if(shorter.preview()!=beforeTab)moved=true;}
+        expect(moved,"Tab still forces a word break after text was kept");
+        // The caret between two characters in doubt together splits their line.
+        Input split(full);split.setSegmenter(Segmenter::Path);split.setLayout(KeyLayout::Standard);
+        for(const char* k="2K7RU,3RU,3";*k;++k)split.press(*k==','?VK_OEM_COMMA:WPARAM(*k));
+        split.press(VK_LEFT);
+        const auto halves=split.displayRuns();
+        using Marks=std::vector<std::pair<size_t,size_t>>;
+        expect(halves.doubtsBefore==Marks{{1,1}} && halves.doubtsAfter==Marks{{0,1}},"the caret inside a stretch leaves its line on both sides");
+    }
     return 0;
 }

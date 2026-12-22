@@ -12,7 +12,7 @@ inline constexpr wchar_t appearanceKey[]=L"Software\\Tingzi\\Appearance";
 inline Palette palette() {
     HIGHCONTRASTW hc{sizeof(hc)};
     if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) && (hc.dwFlags&HCF_HIGHCONTRASTON))
-        return {GetSysColor(COLOR_WINDOW),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(COLOR_WINDOWFRAME),GetSysColor(COLOR_HIGHLIGHT),GetSysColor(COLOR_HIGHLIGHTTEXT)};
+        return {GetSysColor(COLOR_WINDOW),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(COLOR_WINDOWFRAME),GetSysColor(COLOR_HIGHLIGHT),GetSysColor(COLOR_HIGHLIGHTTEXT),GetSysColor(COLOR_HOTLIGHT)};
     DWORD choice=0, light=1, bytes=sizeof(DWORD);
     RegGetValueW(HKEY_CURRENT_USER,appearanceKey,L"Theme",RRF_RT_REG_DWORD,nullptr,&choice,&bytes);
     bytes=sizeof(DWORD);
@@ -74,6 +74,15 @@ class CompositionLine {
         if(!text.empty()) GetTextExtentPoint32W(dc,text.data(),int(text.size()),&size);
         return size.cx;
     }
+    // A line under each stretch in doubt, with a small gap so two in a row stay apart.
+    void underline(HDC dc,int x,int bottom,const Text& text,const std::vector<std::pair<size_t,size_t>>& doubts,COLORREF color) const {
+        const int thick=(std::max)(2,fontHeight/14), gap=(std::max)(1,fontHeight/16);
+        for(auto [at,count]:doubts){
+            const int left=x+width(dc,text.substr(0,at)),right=x+width(dc,text.substr(0,at+count));
+            RECT mark{left+gap,bottom,right-gap,bottom+thick};
+            fill(dc,mark,color);
+        }
+    }
     void paint(HWND hwnd){
         PAINTSTRUCT ps{}; HDC dc=BeginPaint(hwnd,&ps);
         RECT r{};GetClientRect(hwnd,&r);
@@ -89,6 +98,7 @@ class CompositionLine {
         int y=(r.bottom-tm.tmHeight)/2;
         SetBkMode(dc,TRANSPARENT);SetTextColor(dc,colors.text);
         TextOutW(dc,x,y,runs.before.data(),int(runs.before.size()));
+        underline(dc,x,y+tm.tmHeight,runs.before,runs.doubtsBefore,colors.doubt);
         x+=before;
         if(active){
             const int inset=(std::max)(2,padding/3);
@@ -106,6 +116,7 @@ class CompositionLine {
             gap=4;
         }
         TextOutW(dc,x+active+gap,y,runs.after.data(),int(runs.after.size()));
+        underline(dc,x+active+gap,y+tm.tmHeight,runs.after,runs.doubtsAfter,colors.doubt);
         SelectObject(dc,old);EndPaint(hwnd,&ps);
     }
 public:
@@ -141,7 +152,8 @@ public:
             fontHeight=height;
         }
         auto next=input.displayRuns();
-        changed=changed || next.before!=runs.before || next.active!=runs.active || next.after!=runs.after;
+        changed=changed || next.before!=runs.before || next.active!=runs.active || next.after!=runs.after ||
+            next.doubtsBefore!=runs.doubtsBefore || next.doubtsAfter!=runs.doubtsAfter;
         runs=std::move(next);padding=MulDiv(8,dpi,96);
         HDC dc=GetDC(window);auto old=SelectObject(dc,font);
         int textWidth=width(dc,runs.before)+width(dc,runs.active)+width(dc,runs.after);
