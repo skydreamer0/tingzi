@@ -692,6 +692,11 @@ pub fn keep_on_top(_window: &tauri::WebviewWindow) -> bool {
     false
 }
 
+/// Tauri moves and resizes in two steps here; the caller does that when this returns false.
+pub fn set_frame(_window: &tauri::WebviewWindow, _at: (i32, i32), _size: (i32, i32)) -> bool {
+    false
+}
+
 /// Keep the user's typing target key. Tao's ordinary show() makes the capsule key as well.
 pub fn reveal(window: &tauri::WebviewWindow) {
     let capsule = window.clone();

@@ -55,7 +55,7 @@ function element(id) {
 
 // A page with its own clock. Timers run in time order; between them every pending promise settles, so
 // `await wait(ms)` inside app.js behaves as it does in the WebView.
-function page({ reducedMotion = false, facts = {}, history = () => [], hide = () => true } = {}) {
+function page({ reducedMotion = false, facts = {}, history = () => [], hide = () => true, peek = () => true } = {}) {
   const nodes = new Map();
   const byId = id => { if (!nodes.has(id)) nodes.set(id, element(id)); return nodes.get(id); };
   const capsule = byId('capsule');
@@ -80,6 +80,7 @@ function page({ reducedMotion = false, facts = {}, history = () => [], hide = ()
     history_list: () => history(),
     copy_preview: () => true,
     hide_capsule: args => hide(args),
+    peek: args => peek(args),
   };
   const context = vm.createContext({
     window: {
@@ -165,7 +166,7 @@ test('T01 normal dictation: timer, outline and a sent result that Rust folds awa
   await p.advance(2000);
   assert.equal(p.status(), '00:02');
   assert.equal(p.edge(), 'recording');
-  await p.voice({ state: 'working', recording_id: 1, message: '辨識中・再點一下取消' });
+  await p.voice({ state: 'working', recording_id: 1, message: '辨識中・可按「取消」' });
   assert.equal(p.edge(), 'working');
   await p.voice({ state: 'done', recording_id: 1, waiting: false, message: '已輸入文字', text: '語音甲' });
   await p.advance(10_000);
@@ -227,7 +228,7 @@ test('T06 retrying on this computer before the time is up cancels the put-away',
   p.click('mic');
   assert.equal(p.count('toggle_recording'), 1);
   // Rust starts a local round: a new recording_id in the working state, and the alert is withdrawn.
-  await p.voice({ state: 'working', recording_id: 2, message: '本機辨識中・再點一下取消' });
+  await p.voice({ state: 'working', recording_id: 2, message: '本機辨識中・可按「取消」' });
   await p.alert(false);
   await p.advance(ALERT_MS * 2);
   assert.equal(p.count('hide_capsule'), 0);
@@ -242,7 +243,7 @@ test('T03 a substitute microphone is shown while recording and cleared after', a
   await p.startRecording(1);
   await p.emit('microphone', '麥克風在錄音中斷線');
   assert.equal(p.byId('detail').textContent, '麥克風在錄音中斷線');
-  await p.voice({ state: 'working', recording_id: 1, message: '麥克風斷線，辨識已錄內容・再點一下取消' });
+  await p.voice({ state: 'working', recording_id: 1, message: '麥克風斷線，辨識已錄內容・可按「取消」' });
   assert.equal(p.byId('detail').textContent, '');
   await p.problem('error', 1, '麥克風在錄音中斷線，沒有可辨識的內容');
   await p.startRecording(2);
@@ -423,4 +424,130 @@ test('T01–T10 a hundred mixed rounds leave no timer running and no extra put-a
   await p.alert(false);
   await p.advance(ALERT_MS * 3);
   assert.equal(p.count('hide_capsule'), expected);
+});
+
+// The line and its panel.
+const peeks = p => JSON.parse(JSON.stringify(p.calls.filter(call => call.name === 'peek').map(call => call.args.on)));
+
+test('cancel in the panel only discards the round, and the line itself only stops it', async () => {
+  for (const state of ['recording', 'working']) {
+    const p = page();
+    await p.ready();
+    await p.voice({ state, recording_id: 1, capturing: state === 'recording' });
+    await p.layout('compact');
+    p.click('cancel');
+    assert.equal(p.count('discard_result'), 1);
+    assert.equal(p.count('toggle_recording'), 0);
+    p.click('mic');
+    assert.equal(p.count('discard_result'), 1);
+    // A second click on the mark, after the one that stopped it, must not throw the words away.
+    assert.equal(p.count('toggle_recording'), state === 'recording' ? 1 : 0);
+  }
+});
+
+test('the panel is asked for once while the pointer is on a dictation, and closed a moment after it leaves', async () => {
+  const p = page();
+  await p.ready();
+  p.pointer(true);
+  await p.advance(1000);
+  assert.deepEqual(peeks(p), [], 'the resting mark has no panel');
+  // The recording starts under the pointer that clicked it.
+  await p.startRecording(1);
+  await p.advance(1000);
+  assert.deepEqual(peeks(p), [true]);
+  await p.emit('peek', true);
+  p.pointer(false);
+  await p.advance(100);
+  p.pointer(true);
+  await p.advance(1000);
+  assert.deepEqual(peeks(p), [true], 'brushing past the edge changes nothing');
+  p.pointer(false);
+  await p.advance(1000);
+  assert.deepEqual(peeks(p), [true, false]);
+});
+
+test('while the window is dragged the panel waits, then follows where the pointer ended up', async () => {
+  let held = true;
+  const p = page({ peek: () => !held });
+  await p.ready();
+  await p.startRecording(1);
+  p.pointer(true);
+  await p.advance(1000);
+  assert.ok(peeks(p).length > 1 && peeks(p).every(on => on), 'keeps asking while refused');
+  p.pointer(false);
+  await p.advance(1000);
+  const refused = peeks(p).length;
+  held = false;
+  p.pointer(true);
+  await p.advance(1000);
+  assert.deepEqual(peeks(p).slice(refused), [true]);
+});
+
+test('a substituted microphone is named in the tooltip of the mark and the panel', async () => {
+  const p = page();
+  await p.ready();
+  await p.startRecording(1);
+  await p.emit('microphone', '找不到選定的麥克風，改用預設');
+  assert.match(p.byId('mic').title, /^找不到選定的麥克風，改用預設/);
+  assert.equal(p.byId('note').title, '找不到選定的麥克風，改用預設');
+});
+
+test('the words about a finished result are not closed by the page', async () => {
+  const p = page();
+  await p.ready();
+  await p.startRecording(1);
+  await p.voice({ state: 'sent', recording_id: 1, message: '已複製文字・可手動貼上' });
+  await p.emit('peek', true);
+  await p.layout('compact');
+  await p.advance(5000);
+  assert.deepEqual(peeks(p), []);
+  assert.equal(p.byId('note').textContent, '已複製');
+});
+
+test('a window hidden under the pointer does not open the panel when it comes back', async () => {
+  const p = page();
+  await p.ready();
+  p.pointer(true);
+  await p.emit('hidden');
+  await p.startRecording(1);
+  await p.advance(1000);
+  assert.deepEqual(peeks(p), []);
+});
+
+test('a problem names itself beside a retry button that starts again', async () => {
+  const p = page();
+  await p.ready();
+  await p.problem('retry', 1, '線上未回傳文字・點圖示改用本機辨識');
+  assert.equal(p.byId('note').textContent, '沒有辨識到');
+  assert.equal(p.byId('note').title, '線上未回傳文字・點圖示改用本機辨識');
+  assert.equal(p.byId('again').getAttribute('aria-label'), '重試：改用本機辨識');
+  await p.problem('error', 1, '沒有辨識到文字，點圖示重新錄音');
+  assert.equal(p.byId('note').textContent, '沒有辨識到');
+  for (const [message, short] of [
+    ['無法開啟麥克風，請確認 Windows 的麥克風權限', '無法錄音'],
+    ['麥克風在錄音中斷線，沒有可辨識的內容', '麥克風斷線'],
+    ['線上辨識失敗：登入已過期，請開啟 Codex 一次讓登入更新・點圖示改用本機辨識', '需要登入'],
+    ['線上辨識逾時，請檢查網路', '等候逾時'],
+    ['線上辨識失敗：連不上服務，請檢查網路或代理設定', '連線失敗'],
+    ['線上辨識失敗：服務要求稍後再試・點圖示改用本機辨識', '線上辨識失敗'],
+    ['本機辨識程式未產生結果', '本機辨識失敗'],
+    ['用語音改寫選取的文字，要先在設定的「語音」頁填好 AI 潤稿服務', '需要設定潤稿'],
+    ['沒有改寫：潤稿服務的用量已達上限或請求太頻繁，請稍後再試。', '沒有改寫'],
+    ['沒有改寫：連不上潤稿服務，請檢查網址、網路或代理設定。', '沒有改寫'],
+    ['此版本未開放 Claude 語音辨識：訂閱的登入不能在這裡使用', '這版未開放'],
+    ['錄音中斷', '錄音中斷'],
+    ['辨識服務的網址須以 https:// 開頭；只有本機服務可以用 http://', '檢查辨識設定'],
+    ['線上辨識失敗：金鑰無效或已過期，請重新填入', '檢查辨識設定'],
+    ['本機語音模型尚未就緒，請到設定的「語音」頁下載模型', '需下載模型'],
+    ['無法讀取這個 WAV 音檔', '音檔無法辨識'],
+    ['這個音檔沒有聲音', '沒有聲音'],
+    ['從來沒見過的問題', '需要處理'],
+  ]) {
+    await p.problem('error', 1, message);
+    assert.equal(p.byId('note').textContent, short);
+    assert.equal(p.byId('note').title, message);
+    assert.equal(p.byId('announcement').textContent, message);
+  }
+  p.click('again');
+  assert.equal(p.count('toggle_recording'), 1);
 });

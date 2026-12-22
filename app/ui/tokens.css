@@ -13,6 +13,7 @@
   --edge-recording: #c4746c;
   --edge-working: #4b55c8;
   --edge-attention: #b07d22;
+  --mark-rest: #5b5f73;
   --tint: color-mix(in srgb, var(--accent) 13%, var(--surface));
   --accent-text: color-mix(in srgb, #ffffff 0%, var(--accent));
   --keycap-ink: #303897;
@@ -50,6 +51,7 @@
     --edge-recording: #d98a82;
     --edge-working: #8f97f0;
     --edge-attention: #d6a443;
+    --mark-rest: #c3c6d4;
     --tint: color-mix(in srgb, var(--accent) 30%, var(--surface));
     --accent-text: color-mix(in srgb, #ffffff 60%, var(--accent));
   }
@@ -68,6 +70,7 @@
   --edge-recording: #d98a82;
   --edge-working: #8f97f0;
   --edge-attention: #d6a443;
+  --mark-rest: #c3c6d4;
   --tint: color-mix(in srgb, var(--accent) 30%, var(--surface));
   --accent-text: color-mix(in srgb, #ffffff 60%, var(--accent));
 }

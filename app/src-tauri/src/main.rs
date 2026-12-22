@@ -483,13 +483,13 @@ fn show(app: &AppHandle, state: Phase, message: impl Into<String>, text: impl In
     layout::shorten(app, state.active());
     let now = layout::current(app);
     match state {
-        Phase::Idle | Phase::Sent => { layout::rest(app); return; }
+        Phase::Idle | Phase::Sent => { layout::fold(app); return; }
         Phase::Done => layout::reshape(app, Layout::Editor),
-        // A dictation started from the keycap opens the pill for as long as it runs.
+        // A dictation keeps the mark lit for as long as it runs.
         Phase::Recording | Phase::Working if now != Layout::Editor => layout::open_for_work(app),
         // The editor rolls up into the short pill first; the window shrinks once that has played.
         Phase::Recording | Phase::Working if layout::shrinking() => {}
-        // A problem stays in the slim outline, grown to two lines, until the user deals with it.
+        // A problem opens a panel under the mark, until the user deals with it.
         Phase::Error | Phase::Retry => {
             layout::alert(app);
             expire_unseen_alert(app);
@@ -508,7 +508,7 @@ static ALERT_SHOWN: AtomicU64 = AtomicU64::new(0);
 /// A problem the window is not showing, because the window is hidden by the user's choice or was put out of
 /// sight, must not keep a recording for a retry nobody can see. The page puts away an alert it shows; this puts
 /// away, from Rust, one it does not, so it does not depend on a hidden page's timers. While the window is in
-/// sight the check waits, so the alert, and clicking the mark to retry, stay the page's and the user's.
+/// sight the check waits, so the alert, and clicking to retry, stay the page's and the user's.
 fn expire_unseen_alert(app: &AppHandle) {
     let session = app.state::<Session>();
     let mine = ALERT_SHOWN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -569,15 +569,19 @@ fn show_voice_terminal(app: &AppHandle, state: Phase, message: String, text: Str
         show(app, state, message, text, expand);
         return;
     }
-    // The page shortens this to fit the slim pill and keeps the whole sentence for its tooltip and screen readers.
+    // The page shortens this to fit the small panel and keeps the whole sentence for screen readers.
+    let speaks_for_itself = typed_in(&message);
     announce(app, Phase::Sent, if message.is_empty() { "已輸入".to_string() } else { message }, text);
     layout::shorten(app, false);
-    if !Settings::load().result_notice {
-        layout::rest(app);
-        return;
-    }
-    layout::reshape(app, Layout::Compact);
-    layout::hide_after_insert(app);
+    // Text that appeared where the user was typing needs no words; text only on the clipboard does.
+    if speaks_for_itself || !Settings::load().result_notice { layout::fold(app); } else { layout::notice(app); }
+}
+
+/// Whether a finished round's message says no more than that the text was typed in, which the user can see.
+fn typed_in(message: &str) -> bool {
+    let after = message.strip_prefix('已').map(|rest| rest.strip_prefix("逐句").or_else(|| rest.strip_prefix("即時")).unwrap_or(rest));
+    message.is_empty() || (after.is_some_and(|rest| rest.starts_with("插入") || rest.starts_with("輸入"))
+        && !["無法確認", "預覽", "取回", "留在"].iter().any(|more| message.contains(more)))
 }
 
 /// Dismisses alerts and marks preview text as dealt with, keeping the text for the paste shortcut.
@@ -777,7 +781,7 @@ enum Sound {
     Wav(Vec<u8>),
 }
 
-const RECOVER_RECORDING: &str = "麥克風斷線，辨識已錄內容・再點一下取消";
+const RECOVER_RECORDING: &str = "麥克風斷線，辨識已錄內容・可按「取消」";
 
 impl Sound {
     fn finish(self) -> (Result<Vec<u8>, String>, bool) {
@@ -900,7 +904,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
     let label = if matches!(&sound, Sound::Recording(recorder) if recorder.failed()) {
         RECOVER_RECORDING
     } else if streaming.is_some() {
-        "逐句辨識中・再點一下取消"
+        "逐句辨識中・可按「取消」"
     } else {
         recognise::working_label(engine, &choices.prefs)
     };
@@ -956,7 +960,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                 if transcript == Some(streaming_asr::Transcript::FullRecording) {
                     report::note("逐句辨識中斷，補辨識剩下的錄音");
                     if !failed {
-                        working(&app, run, "辨識剩下的錄音・再點一下取消");
+                        working(&app, run, "辨識剩下的錄音・可按「取消」");
                     }
                     let from = live.typing.lock().unwrap().heard_to();
                     let audio = live.audio.lock().unwrap().clone();
@@ -978,7 +982,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
             (None, _, Some(streaming_asr::Transcript::Sentences(text))) => Ok(text),
             (None, Ok(wav), transcript) => {
                 if !failed && transcript == Some(streaming_asr::Transcript::FullRecording) {
-                    working(&app, run, "整段辨識中・再點一下取消");
+                    working(&app, run, "整段辨識中・可按「取消」");
                 }
                 recognise::run_with_hint(engine, prefs, wav.clone(), hint, &cancelled)
             }
@@ -1114,7 +1118,7 @@ fn rewrite_with(app: &AppHandle, run: u64, sound: Sound, engine: Engine, target:
                 (Phase::Error, "語音改寫已停用或服務已變更，未送出選取文字".into(), String::new(), false)
             } else {
                 if cancelled() { return; }
-                working(app, run, "改寫中・再點一下取消");
+                working(app, run, "改寫中・可按「取消」");
                 match refine::rewrite_with_hint(&selection.text, &command, &prefs.refine_url, &prefs.refine_model, Some(&current_hint)) {
                     _ if cancelled() => return,
                     Ok(rewritten) => {
@@ -1614,8 +1618,21 @@ fn run_tool(app: &AppHandle, name: &str, argument: Option<&str>) {
 
 #[tauri::command]
 fn toggle_recording(app: AppHandle) {
+    let session = app.state::<Session>();
+    if button_waits(claude_live::control(&session).map(|control| control.recording()), session.working.load(Ordering::SeqCst)) {
+        report::note("浮窗按鈕：辨識中，不動作");
+        return;
+    }
     note_trigger(&app, "浮窗按鈕");
     toggle(&app);
+}
+
+/// Whether the window's main button does nothing for now. Its first click stopped the recording; a second one
+/// right after must not throw the words away, and may arrive before the page has heard that recognition began.
+/// While recognising only the cancel button cancels, or the recording shortcut. `claude` is whether a Claude
+/// round, when there is one, is still recording.
+fn button_waits(claude: Option<bool>, working: bool) -> bool {
+    claude.map_or(working, |recording| !recording)
 }
 
 #[tauri::command]
@@ -1662,6 +1679,13 @@ fn history_clear() -> bool {
 #[tauri::command]
 fn discard_result(app: AppHandle) {
     discard(&app);
+}
+
+/// The pointer came to or left the mark of a dictation: opens or closes the panel with the time and cancel.
+/// Returns false when the page has to ask again, since the window is being dragged.
+#[tauri::command]
+fn peek(app: AppHandle, on: bool) -> bool {
+    layout::peek(&app, on)
 }
 
 #[tauri::command]
@@ -2109,6 +2133,7 @@ fn main() {
             convert_clipboard_script,
             arrange,
             hide_capsule,
+            peek,
             facts,
             panel::open_settings,
             panel::take_welcome,
@@ -2238,6 +2263,24 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_second_click_after_stopping_never_cancels_the_recognition() {
+        assert!(!button_waits(None, false)); // Idle, recording or a retry: the click does its work.
+        assert!(button_waits(None, true));
+        assert!(!button_waits(Some(true), false));
+        assert!(button_waits(Some(false), false));
+    }
+
+    #[test]
+    fn only_text_the_user_can_see_being_typed_finishes_without_words() {
+        for message in ["", "已輸入文字", "已逐句插入文字", "已即時輸入文字", "已插入並複製文字"] {
+            assert!(typed_in(message), "{message}");
+        }
+        for message in ["已複製文字・可手動貼上", "已插入・剪貼簿忙碌，結果可取回", "已插入・剪貼簿已變更，結果保留預覽", "已送出貼上鍵", "無法確認已完整輸入", "辨識完成"] {
+            assert!(!typed_in(message), "{message}");
+        }
+    }
+
     #[test]
     fn the_draft_shortcut_is_held_only_while_text_waits() {
         use super::{wants_draft_keys, Phase};
