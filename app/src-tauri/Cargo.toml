@@ -82,6 +82,12 @@ libc = "0.2"
 rfd = { version = "0.15", default-features = false }
 security-framework = "3"
 
+# Development and test builds only: keep line numbers in backtraces, but not full debug data or
+# incremental caches, so target folders stay small. Release builds are unaffected.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
 # Link-time optimisation crashed the compiler on this project, so release builds go without it.
 [profile.release]
 strip = true
