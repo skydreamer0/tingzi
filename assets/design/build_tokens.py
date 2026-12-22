@@ -66,15 +66,16 @@ def build_css(tokens):
 def build_header(tokens):
     def palette(name):
         colours = theme(tokens, name)
-        picked = [colours[key] for key in ("surface", "text", "muted", "border", "tint", "accent-text")]
+        picked = [colours[key] for key in ("surface", "text", "muted", "border", "tint", "accent-text", "edge-attention")]
         return "Palette{" + ",".join("RGB({},{},{})".format(*rgb(colour)) for colour in picked) + "}"
 
     return (
         "// Written by assets/design/build_tokens.py from assets/design/tokens.json; edit that file instead.\n"
         "#pragma once\n#include <windows.h>\n\n"
         "namespace tingzi {\n"
-        "// The window's background, its text and quieter text, its edge, the chosen item's background and text.\n"
-        "struct Palette { COLORREF back, text, muted, frame, active, activeText; };\n"
+        "// The window's background, its text and quieter text, its edge, the chosen item's background and text,\n"
+        "// and the line under characters the engine is unsure of.\n"
+        "struct Palette { COLORREF back, text, muted, frame, active, activeText, doubt; };\n"
         f"inline constexpr Palette lightPalette={palette('light')};\n"
         f"inline constexpr Palette darkPalette={palette('dark')};\n"
         f"inline constexpr int chipRadius={tokens['radius']['sm']};\n"
