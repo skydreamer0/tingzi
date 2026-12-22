@@ -1004,6 +1004,12 @@ public:
     size_t currentPage() const { return page; }
     size_t currentIndex() const { return highlighted; }
     bool active() const { return !raw.empty() || !syllables.empty(); }
+    // The keys not yet a syllable, as the `count` characters from `at` in `shown`, the preview they are part of.
+    struct Unfinished { Text shown; size_t at=0, count=0; };
+    Unfinished unfinished() const {
+        const size_t count=dict.reading(raw).size();
+        return {preview(),caretOffset()-count,count};
+    }
     bool selecting() const { return picking; }
     void clear(){ raw.clear(); syllables.clear(); settled.clear(); firstLimit=0; caret.reset(); spare.reset(); leavePicking(); }
     Text preview() const {

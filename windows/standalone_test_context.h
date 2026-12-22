@@ -1,6 +1,56 @@
 #pragma once
 #include "profile.h"
+#include <algorithm>
 #include <vector>
+// Part of a TestContext's text, for edits that must not touch the rest of it.
+class TestRange final:public ITfRange {
+    long refs=1;
+    std::wstring& text;
+    const bool& rejectText;
+    size_t from,to;
+    HRESULT move(size_t& end,LONG by,LONG* moved){
+        const LONG at=std::clamp<LONG>(LONG(end)+by,0,LONG(text.size()));
+        if(moved)*moved=at-LONG(end);
+        end=size_t(at);return S_OK;
+    }
+public:
+    TestRange(std::wstring& all,const bool& reject,size_t begin,size_t end):text(all),rejectText(reject),from(begin),to(end){}
+    STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
+        if(!out)return E_POINTER;
+        *out=nullptr;if(iid!=IID_IUnknown && iid!=IID_ITfRange)return E_NOINTERFACE;
+        *out=static_cast<ITfRange*>(this);AddRef();return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override{return InterlockedIncrement(&refs);}
+    STDMETHODIMP_(ULONG) Release() override{const long n=InterlockedDecrement(&refs);if(!n)delete this;return n;}
+    STDMETHODIMP GetText(TfEditCookie,DWORD,WCHAR* out,ULONG most,ULONG* got) override {
+        *got=ULONG(std::min<size_t>(to-from,most));text.copy(out,*got,from);return S_OK;
+    }
+    STDMETHODIMP SetText(TfEditCookie,DWORD,const WCHAR* value,LONG count) override {
+        if(rejectText)return E_FAIL;
+        text.replace(from,to-from,value,size_t(count));to=from+size_t(count);return S_OK;
+    }
+    STDMETHODIMP GetFormattedText(TfEditCookie,IDataObject**) override {return E_NOTIMPL;}
+    STDMETHODIMP GetEmbedded(TfEditCookie,REFGUID,REFIID,IUnknown**) override {return E_NOTIMPL;}
+    STDMETHODIMP InsertEmbedded(TfEditCookie,DWORD,IDataObject*) override {return E_NOTIMPL;}
+    // Moving one end past the other takes both along, as in a real range.
+    STDMETHODIMP ShiftStart(TfEditCookie,LONG by,LONG* moved,const TF_HALTCOND*) override {const HRESULT hr=move(from,by,moved);to=std::max(from,to);return hr;}
+    STDMETHODIMP ShiftEnd(TfEditCookie,LONG by,LONG* moved,const TF_HALTCOND*) override {const HRESULT hr=move(to,by,moved);from=std::min(from,to);return hr;}
+    STDMETHODIMP ShiftStartToRange(TfEditCookie,ITfRange*,TfAnchor) override {return E_NOTIMPL;}
+    STDMETHODIMP ShiftEndToRange(TfEditCookie,ITfRange*,TfAnchor) override {return E_NOTIMPL;}
+    STDMETHODIMP ShiftStartRegion(TfEditCookie,TfShiftDir,BOOL*) override {return E_NOTIMPL;}
+    STDMETHODIMP ShiftEndRegion(TfEditCookie,TfShiftDir,BOOL*) override {return E_NOTIMPL;}
+    STDMETHODIMP IsEmpty(TfEditCookie,BOOL* empty) override {*empty=from==to;return S_OK;}
+    STDMETHODIMP Collapse(TfEditCookie,TfAnchor where) override {if(where==TF_ANCHOR_START)to=from;else from=to;return S_OK;}
+    STDMETHODIMP IsEqualStart(TfEditCookie,ITfRange*,TfAnchor,BOOL*) override {return E_NOTIMPL;}
+    STDMETHODIMP IsEqualEnd(TfEditCookie,ITfRange*,TfAnchor,BOOL*) override {return E_NOTIMPL;}
+    STDMETHODIMP CompareStart(TfEditCookie,ITfRange*,TfAnchor,LONG*) override {return E_NOTIMPL;}
+    STDMETHODIMP CompareEnd(TfEditCookie,ITfRange*,TfAnchor,LONG*) override {return E_NOTIMPL;}
+    STDMETHODIMP AdjustForInsert(TfEditCookie,ULONG,BOOL*) override {return E_NOTIMPL;}
+    STDMETHODIMP GetGravity(TfGravity*,TfGravity*) override {return E_NOTIMPL;}
+    STDMETHODIMP SetGravity(TfEditCookie,TfGravity,TfGravity) override {return E_NOTIMPL;}
+    STDMETHODIMP Clone(ITfRange** out) override {*out=new TestRange(text,rejectText,from,to);return S_OK;}
+    STDMETHODIMP GetContext(ITfContext**) override {return E_NOTIMPL;}
+};
 class TestContext final:public ITfContext,public ITfInsertAtSelection,public ITfContextComposition,public ITfComposition,public ITfRange,public ITfSource {
 public:
     std::wstring text;
@@ -72,7 +122,7 @@ public:
     STDMETHODIMP AdjustForInsert(TfEditCookie ec, ULONG cchInsert, BOOL *pfInsertOk) override {return E_NOTIMPL;}
     STDMETHODIMP GetGravity(TfGravity *pgStart, TfGravity *pgEnd) override {return E_NOTIMPL;}
     STDMETHODIMP SetGravity(TfEditCookie ec, TfGravity gStart, TfGravity gEnd) override {return E_NOTIMPL;}
-    STDMETHODIMP Clone(ITfRange **ppClone) override {*ppClone=static_cast<ITfRange*>(this);AddRef();return S_OK;}
+    STDMETHODIMP Clone(ITfRange **ppClone) override {*ppClone=new TestRange(text,rejectText,0,text.size());return S_OK;}
     STDMETHODIMP GetContext(ITfContext **ppContext) override {return E_NOTIMPL;}
     STDMETHODIMP AdviseSink(REFIID riid, IUnknown *punk, DWORD *pdwCookie) override {*pdwCookie=1;return S_OK;}
     STDMETHODIMP UnadviseSink(DWORD dwCookie) override {return S_OK;}
