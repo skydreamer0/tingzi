@@ -518,10 +518,26 @@ test('a problem names itself beside a retry button that starts again', async () 
   const p = page();
   await p.ready();
   await p.problem('retry', 1, '線上未回傳文字・點圖示改用本機辨識');
-  assert.equal(p.byId('note').textContent, '線上未回傳文字');
+  assert.equal(p.byId('note').textContent, '沒有辨識到');
+  assert.equal(p.byId('note').title, '線上未回傳文字・點圖示改用本機辨識');
   assert.equal(p.byId('again').getAttribute('aria-label'), '重試：改用本機辨識');
   await p.problem('error', 1, '沒有辨識到文字，點圖示重新錄音');
-  assert.equal(p.byId('note').textContent, '沒有辨識到文字');
+  assert.equal(p.byId('note').textContent, '沒有辨識到');
+  for (const [message, short] of [
+    ['無法開啟麥克風，請確認 Windows 的麥克風權限', '無法錄音'],
+    ['麥克風在錄音中斷線，沒有可辨識的內容', '麥克風斷線'],
+    ['線上辨識失敗：登入已過期，請開啟 Codex 一次讓登入更新・點圖示改用本機辨識', '需要登入'],
+    ['線上辨識逾時，請檢查網路', '等候逾時'],
+    ['線上辨識失敗：連不上服務，請檢查網路或代理設定', '連線失敗'],
+    ['線上辨識失敗：服務要求稍後再試・點圖示改用本機辨識', '線上辨識失敗'],
+    ['本機辨識程式未產生結果', '本機辨識失敗'],
+    ['從來沒見過的問題', '需要處理'],
+  ]) {
+    await p.problem('error', 1, message);
+    assert.equal(p.byId('note').textContent, short);
+    assert.equal(p.byId('note').title, message);
+    assert.equal(p.byId('announcement').textContent, message);
+  }
   p.click('again');
   assert.equal(p.count('toggle_recording'), 1);
 });

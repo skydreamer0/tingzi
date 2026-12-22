@@ -37,8 +37,8 @@ const MARK_HEIGHT: f64 = 24.0;
 const MARK: (f64, f64) = (48.0, MARK_HEIGHT);
 /// The mark with a small panel: the time and the cancel button, or a short word about the result.
 const PEEK: (f64, f64) = (104.0, MARK_HEIGHT + 28.0);
-/// The mark with a problem under it, in two short lines beside a retry button.
-const ALERT: (f64, f64) = (320.0, MARK_HEIGHT + 48.0);
+/// The mark with a problem named in a few words under it, beside a retry button.
+const ALERT: (f64, f64) = (140.0, MARK_HEIGHT + 28.0);
 const STREAMING_HEIGHT: f64 = 192.0;
 
 impl Layout {
@@ -90,7 +90,7 @@ pub struct Place {
     /// Whether a dictation is being recorded or recognised, which shortens the bar.
     short: bool,
     streaming_preview: bool,
-    /// Whether the mark has a problem under it, which needs two lines of words and its own button.
+    /// Whether the mark has a problem under it, which needs a wider panel for its retry button.
     alert: bool,
     /// Whether the small panel is open under the mark.
     peek: bool,

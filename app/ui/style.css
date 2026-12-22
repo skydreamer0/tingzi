@@ -325,7 +325,7 @@ html, body { background: transparent; }
 .capsule[data-side="left"][data-centre="false"] .panel { flex-direction: row-reverse; padding: 0 2px 0 8px; }
 /* A result's few words stand alone. */
 .capsule:is([data-state="done"], [data-state="sent"]) .panel { justify-content: center; padding: 0 8px; }
-.capsule[data-alert][data-layout="compact"] .panel { flex-direction: row; height: 48px; padding: 0 6px 0 12px; }
+.capsule[data-alert][data-layout="compact"] .panel { flex-direction: row; padding: 0 2px 0 10px; }
 .note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .word {
   flex: none;
@@ -344,7 +344,6 @@ html, body { background: transparent; }
 .word:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
 .capsule:is([data-state="recording"], [data-state="working"]) #cancel { display: block; }
 .capsule[data-alert]:is([data-state="error"], [data-state="retry"]) #again { display: block; }
-.capsule[data-alert] .note { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.35; }
 
 /* With captions the words get the room below the mark, and the panel sits beside it. */
 .capsule[data-layout="compact"][data-captions] .streaming-preview:not([hidden]) { display: block; margin: 0; }

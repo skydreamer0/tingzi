@@ -167,6 +167,22 @@ function shortOutcome(message) {
   return message;
 }
 
+// A problem gets six characters at most beside its retry button. The first match names it, so the more
+// telling causes come first; the whole sentence, with what to do about it, is in the tooltip and the bar.
+const PROBLEMS = [
+  [/先選取/, '請先選文字'], [/潤稿服務/, '需要設定潤稿'], [/改寫/, '沒有改寫'],
+  [/快捷鍵/, '快捷鍵被占用'], [/觸發鍵/, '觸發鍵不能用'],
+  [/找不到麥克風/, '找不到麥克風'], [/斷線/, '麥克風斷線'],
+  [/麥克風|取樣格式|無法(開始|啟動)(新)?錄音/, '無法錄音'],
+  [/太短/, '錄音太短'], [/太大|分段錄/, '錄音太長'], [/沒有錄到|沒有聲音/, '沒有聲音'],
+  [/沒有聽到|(沒有|未)辨識到|未回傳/, '沒有辨識到'],
+  [/登入/, '需要登入'], [/逾時/, '等候逾時'], [/網路|代理|連不上|連線|中斷/, '連線失敗'],
+  [/本機/, '本機辨識失敗'], [/線上/, '線上辨識失敗'],
+];
+function shortProblem(message) {
+  return PROBLEMS.find(([cause]) => cause.test(message))?.[1] || '需要處理';
+}
+
 function render() {
   // The timer also runs when reduced motion disables animation frames.
   releaseStaleLevel();
@@ -206,7 +222,7 @@ function render() {
   if (state !== 'recording') level.style.transform = '';
   // The panel has its own button for what the message says to click.
   const problem = state === 'error' || state === 'retry';
-  say(note, problem ? result.replace(/[・，]點圖示(改用本機辨識|重新錄音)$/, '') : state === 'working' ? '辨識中' : shown);
+  say(note, problem ? shortProblem(result.replace(/・點圖示改用本機辨識$/, '')) : state === 'working' ? '辨識中' : shown);
   note.title = problem ? result : state === 'recording' ? substitute : '';
   cancel.setAttribute('aria-label', discard);
   again.title = state === 'retry' ? '改用本機辨識' : '重新錄音';
