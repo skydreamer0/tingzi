@@ -170,14 +170,15 @@ function shortOutcome(message) {
 // A problem gets six characters at most beside its retry button. The first match names it, so the more
 // telling causes come first; the whole sentence, with what to do about it, is in the tooltip and the bar.
 const PROBLEMS = [
-  [/先選取/, '請先選文字'], [/潤稿服務/, '需要設定潤稿'], [/改寫/, '沒有改寫'],
+  [/先選取/, '請先選文字'], [/填好 AI 潤稿/, '需要設定潤稿'], [/改寫/, '沒有改寫'],
   [/快捷鍵/, '快捷鍵被占用'], [/觸發鍵/, '觸發鍵不能用'],
-  [/找不到麥克風/, '找不到麥克風'], [/斷線/, '麥克風斷線'],
+  [/找不到麥克風/, '找不到麥克風'], [/斷線/, '麥克風斷線'], [/錄音中斷/, '錄音中斷'],
   [/麥克風|取樣格式|無法(開始|啟動)(新)?錄音/, '無法錄音'],
   [/太短/, '錄音太短'], [/太大|分段錄/, '錄音太長'], [/沒有錄到|沒有聲音/, '沒有聲音'],
   [/沒有聽到|(沒有|未)辨識到|未回傳/, '沒有辨識到'],
+  [/音檔/, '音檔無法辨識'], [/未開放/, '這版未開放'], [/下載模型/, '需下載模型'],
   [/登入/, '需要登入'], [/逾時/, '等候逾時'], [/網路|代理|連不上|連線|中斷/, '連線失敗'],
-  [/本機/, '本機辨識失敗'], [/線上/, '線上辨識失敗'],
+  [/網址|金鑰|模型名稱/, '檢查辨識設定'], [/本機/, '本機辨識失敗'], [/線上/, '線上辨識失敗'],
 ];
 function shortProblem(message) {
   return PROBLEMS.find(([cause]) => cause.test(message))?.[1] || '需要處理';
