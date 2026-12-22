@@ -112,13 +112,19 @@ const halo = byId('line-halo'), ink = byId('line-ink'), glint = byId('line-glint
 const line = { len: 0, thick: 4, swell: 0 };
 let lineAt = 0;
 
+// The line's own scale: `level` is square-rooted, and 72 dB of range lets quiet speech move the line too
+// (-40 dBFS gives 0.44 of the full swell). Anything below that range leaves the line flat.
+function ripple(level) {
+  return Math.max(0, 1 + 40 * Math.log10(level) / 72);
+}
+
 function lineGoal() {
   const { layout } = capsule.dataset;
   const { state, capturing } = voice;
   const leaving = capsule.classList.contains('fade-out');
   if (capsule.classList.contains('gone') || (layout !== 'docked' && layout !== 'compact') || (leaving && layout === 'docked')) return { len: 0, thick: 4, swell: 0 };
   if (!leaving && layout === 'compact') {
-    if (state === 'recording' || state === 'working') return { len: 64, thick: pointerInside ? 4 : 3, swell: capturing && !still.matches ? shown : 0 };
+    if (state === 'recording' || state === 'working') return { len: 64, thick: pointerInside ? 4 : 3, swell: capturing && !still.matches ? ripple(shown) : 0 };
     if (state === 'error' || state === 'retry') return { len: 96, thick: 3, swell: 0 };
   }
   return pointerInside && !leaving ? { len: 36, thick: 7, swell: 0 } : { len: 28, thick: 4, swell: 0 };

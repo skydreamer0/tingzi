@@ -42,6 +42,7 @@ function page() {
     capturing: () => node('capsule').attributes.has('data-capturing'),
     meter: () => node('level').style.transform,
     bars() { vm.runInContext('follow()', context); return node('key').style['--level']; },
+    ripple: level => vm.runInContext(`ripple(${level})`, context),
     intervals: () => intervals.size,
   };
 }
@@ -86,6 +87,16 @@ test('real levels rise and fall, and stopped or superseded rounds cannot move th
   p.advance(1000);
   p.send({ state: 'error', recording_id: 1, capturing: false, message: '舊錯誤' });
   assert.equal(p.status(), '00:01');
+});
+
+test('quiet speech visibly moves the line, and silence leaves it flat', () => {
+  const p = page();
+  const at = decibels => p.ripple(Math.sqrt(10 ** (decibels / 20)));
+  assert.equal(p.ripple(0), 0);
+  assert.equal(at(-80), 0);
+  assert.ok(Math.abs(at(-40) - 0.444) < 0.001);
+  assert.ok(at(-60) < at(-40) && at(-40) < at(-20));
+  assert.equal(at(0), 1);
 });
 
 test('the outline turns red only while sound is taken, and follows the real state after', () => {
