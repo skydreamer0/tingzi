@@ -296,14 +296,17 @@ pub fn shorten(app: &AppHandle, short: bool) {
 
 /// Opens or closes the small panel under the line of a dictation, as the pointer comes and goes. The window
 /// is only as large as what it shows, because its clear parts would still take clicks meant for what is behind.
-pub fn peek(app: &AppHandle, on: bool) {
+/// Returns false while the window is being dragged: placing it then would pull it back to where it was saved.
+pub fn peek(app: &AppHandle, on: bool) -> bool {
+    if crate::sys::mouse_held() || SETTLING.load(Ordering::SeqCst) { return false; }
     {
         let state = app.state::<Mutex<Place>>();
         let mut place = state.lock().unwrap_or_else(|e| e.into_inner());
-        if !place.may_peek(on) { return; }
+        if !place.may_peek(on) { return true; }
         place.peek = on;
     }
     place_window(app, Layout::Compact, false);
+    true
 }
 
 /// Shows a finished round's few words, such as "copied", under the line, then folds it away.
@@ -428,6 +431,8 @@ pub fn profile_ready(app: &AppHandle) {
         FloatVisibility::Hidden | FloatVisibility::Follow => {}
         FloatVisibility::Always => rest(app),
         FloatVisibility::Brief => {
+            // The words of an earlier result went with the window; they are not shown again.
+            if !in_sight(app) { app.state::<Mutex<Place>>().lock().unwrap_or_else(|e| e.into_inner()).peek = false; }
             reshape(app, Layout::Compact);
             hide_after_insert(app);
         }
@@ -594,9 +599,11 @@ impl Place {
     }
 }
 
+/// Whether a drag has begun whose end has not been placed and saved yet.
+static SETTLING: AtomicBool = AtomicBool::new(false);
+
 /// Waits for the drag to end, then puts the window against the nearer side of its screen.
 fn settle(app: AppHandle) {
-    static SETTLING: AtomicBool = AtomicBool::new(false);
     if SETTLING.swap(true, Ordering::SeqCst) {
         return;
     }

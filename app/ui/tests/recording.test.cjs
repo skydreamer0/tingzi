@@ -109,7 +109,7 @@ test('the outline turns red only while sound is taken, and follows the real stat
   assert.equal(p.capturing(), true);
   p.advance(3000);
   assert.equal(p.edge(), 'recording');
-  p.send({ state: 'working', recording_id: 1, capturing: false, message: '辨識中・再點一下取消' });
+  p.send({ state: 'working', recording_id: 1, capturing: false, message: '辨識中・可按「取消」' });
   assert.equal(p.edge(), 'working');
   assert.equal(p.capturing(), false);
   p.send({ state: 'done', recording_id: 1, waiting: false, message: '已輸入文字', text: '好' });

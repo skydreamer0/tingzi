@@ -14,7 +14,7 @@ use std::time::Duration;
 pub const SAMPLE: &str = "嗯那個我們明天下午三點開會，不對，是四點，然後要帶第一筆電第二合約第三名片";
 
 /// What the window says while the service works.
-pub const WORKING: &str = "潤稿中・再點一下取消";
+pub const WORKING: &str = "潤稿中・可按「取消」";
 
 /// Text shorter than this, without spaces, is not worth a request.
 const SHORTEST: usize = 8;

@@ -55,7 +55,7 @@ function element(id) {
 
 // A page with its own clock. Timers run in time order; between them every pending promise settles, so
 // `await wait(ms)` inside app.js behaves as it does in the WebView.
-function page({ reducedMotion = false, facts = {}, history = () => [], hide = () => true } = {}) {
+function page({ reducedMotion = false, facts = {}, history = () => [], hide = () => true, peek = () => true } = {}) {
   const nodes = new Map();
   const byId = id => { if (!nodes.has(id)) nodes.set(id, element(id)); return nodes.get(id); };
   const capsule = byId('capsule');
@@ -80,6 +80,7 @@ function page({ reducedMotion = false, facts = {}, history = () => [], hide = ()
     history_list: () => history(),
     copy_preview: () => true,
     hide_capsule: args => hide(args),
+    peek: args => peek(args),
   };
   const context = vm.createContext({
     window: {
@@ -165,7 +166,7 @@ test('T01 normal dictation: timer, outline and a sent result that Rust folds awa
   await p.advance(2000);
   assert.equal(p.status(), '00:02');
   assert.equal(p.edge(), 'recording');
-  await p.voice({ state: 'working', recording_id: 1, message: '辨識中・再點一下取消' });
+  await p.voice({ state: 'working', recording_id: 1, message: '辨識中・可按「取消」' });
   assert.equal(p.edge(), 'working');
   await p.voice({ state: 'done', recording_id: 1, waiting: false, message: '已輸入文字', text: '語音甲' });
   await p.advance(10_000);
@@ -227,7 +228,7 @@ test('T06 retrying on this computer before the time is up cancels the put-away',
   p.click('mic');
   assert.equal(p.count('toggle_recording'), 1);
   // Rust starts a local round: a new recording_id in the working state, and the alert is withdrawn.
-  await p.voice({ state: 'working', recording_id: 2, message: '本機辨識中・再點一下取消' });
+  await p.voice({ state: 'working', recording_id: 2, message: '本機辨識中・可按「取消」' });
   await p.alert(false);
   await p.advance(ALERT_MS * 2);
   assert.equal(p.count('hide_capsule'), 0);
@@ -242,7 +243,7 @@ test('T03 a substitute microphone is shown while recording and cleared after', a
   await p.startRecording(1);
   await p.emit('microphone', '麥克風在錄音中斷線');
   assert.equal(p.byId('detail').textContent, '麥克風在錄音中斷線');
-  await p.voice({ state: 'working', recording_id: 1, message: '麥克風斷線，辨識已錄內容・再點一下取消' });
+  await p.voice({ state: 'working', recording_id: 1, message: '麥克風斷線，辨識已錄內容・可按「取消」' });
   assert.equal(p.byId('detail').textContent, '');
   await p.problem('error', 1, '麥克風在錄音中斷線，沒有可辨識的內容');
   await p.startRecording(2);
@@ -439,7 +440,8 @@ test('cancel in the panel only discards the round, and the line itself only stop
     assert.equal(p.count('toggle_recording'), 0);
     p.click('mic');
     assert.equal(p.count('discard_result'), 1);
-    assert.equal(p.count('toggle_recording'), 1);
+    // A second click on the line, after the one that stopped it, must not throw the words away.
+    assert.equal(p.count('toggle_recording'), state === 'recording' ? 1 : 0);
   }
 });
 
@@ -462,6 +464,32 @@ test('the panel is asked for once while the pointer is on a dictation, and close
   p.pointer(false);
   await p.advance(1000);
   assert.deepEqual(peeks(p), [true, false]);
+});
+
+test('while the window is dragged the panel waits, then follows where the pointer ended up', async () => {
+  let held = true;
+  const p = page({ peek: () => !held });
+  await p.ready();
+  await p.startRecording(1);
+  p.pointer(true);
+  await p.advance(1000);
+  assert.ok(peeks(p).length > 1 && peeks(p).every(on => on), 'keeps asking while refused');
+  p.pointer(false);
+  await p.advance(1000);
+  const refused = peeks(p).length;
+  held = false;
+  p.pointer(true);
+  await p.advance(1000);
+  assert.deepEqual(peeks(p).slice(refused), [true]);
+});
+
+test('a substituted microphone is named in the tooltip of the line and the panel', async () => {
+  const p = page();
+  await p.ready();
+  await p.startRecording(1);
+  await p.emit('microphone', '找不到選定的麥克風，改用預設');
+  assert.match(p.byId('mic').title, /^找不到選定的麥克風，改用預設/);
+  assert.equal(p.byId('note').title, '找不到選定的麥克風，改用預設');
 });
 
 test('the words about a finished result are not closed by the page', async () => {

@@ -783,7 +783,7 @@ enum Sound {
     Wav(Vec<u8>),
 }
 
-const RECOVER_RECORDING: &str = "麥克風斷線，辨識已錄內容・再點一下取消";
+const RECOVER_RECORDING: &str = "麥克風斷線，辨識已錄內容・可按「取消」";
 
 impl Sound {
     fn finish(self) -> (Result<Vec<u8>, String>, bool) {
@@ -906,7 +906,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
     let label = if matches!(&sound, Sound::Recording(recorder) if recorder.failed()) {
         RECOVER_RECORDING
     } else if streaming.is_some() {
-        "逐句辨識中・再點一下取消"
+        "逐句辨識中・可按「取消」"
     } else {
         recognise::working_label(engine, &choices.prefs)
     };
@@ -962,7 +962,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                 if transcript == Some(streaming_asr::Transcript::FullRecording) {
                     report::note("逐句辨識中斷，補辨識剩下的錄音");
                     if !failed {
-                        working(&app, run, "辨識剩下的錄音・再點一下取消");
+                        working(&app, run, "辨識剩下的錄音・可按「取消」");
                     }
                     let from = live.typing.lock().unwrap().heard_to();
                     let audio = live.audio.lock().unwrap().clone();
@@ -984,7 +984,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
             (None, _, Some(streaming_asr::Transcript::Sentences(text))) => Ok(text),
             (None, Ok(wav), transcript) => {
                 if !failed && transcript == Some(streaming_asr::Transcript::FullRecording) {
-                    working(&app, run, "整段辨識中・再點一下取消");
+                    working(&app, run, "整段辨識中・可按「取消」");
                 }
                 recognise::run_with_hint(engine, prefs, wav.clone(), hint, &cancelled)
             }
@@ -1120,7 +1120,7 @@ fn rewrite_with(app: &AppHandle, run: u64, sound: Sound, engine: Engine, target:
                 (Phase::Error, "語音改寫已停用或服務已變更，未送出選取文字".into(), String::new(), false)
             } else {
                 if cancelled() { return; }
-                working(app, run, "改寫中・再點一下取消");
+                working(app, run, "改寫中・可按「取消」");
                 match refine::rewrite_with_hint(&selection.text, &command, &prefs.refine_url, &prefs.refine_model, Some(&current_hint)) {
                     _ if cancelled() => return,
                     Ok(rewritten) => {
@@ -1620,8 +1620,21 @@ fn run_tool(app: &AppHandle, name: &str, argument: Option<&str>) {
 
 #[tauri::command]
 fn toggle_recording(app: AppHandle) {
+    let session = app.state::<Session>();
+    if button_waits(claude_live::control(&session).map(|control| control.recording()), session.working.load(Ordering::SeqCst)) {
+        report::note("浮窗按鈕：辨識中，不動作");
+        return;
+    }
     note_trigger(&app, "浮窗按鈕");
     toggle(&app);
+}
+
+/// Whether the window's main button does nothing for now. Its first click stopped the recording; a second one
+/// right after must not throw the words away, and may arrive before the page has heard that recognition began.
+/// While recognising only the cancel button cancels, or the recording shortcut. `claude` is whether a Claude
+/// round, when there is one, is still recording.
+fn button_waits(claude: Option<bool>, working: bool) -> bool {
+    claude.map_or(working, |recording| !recording)
 }
 
 #[tauri::command]
@@ -1671,9 +1684,10 @@ fn discard_result(app: AppHandle) {
 }
 
 /// The pointer came to or left the line of a dictation: opens or closes the panel with the time and cancel.
+/// Returns false when the page has to ask again, since the window is being dragged.
 #[tauri::command]
-fn peek(app: AppHandle, on: bool) {
-    layout::peek(&app, on);
+fn peek(app: AppHandle, on: bool) -> bool {
+    layout::peek(&app, on)
 }
 
 #[tauri::command]
@@ -2195,6 +2209,14 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_second_click_after_stopping_never_cancels_the_recognition() {
+        assert!(!button_waits(None, false)); // Idle, recording or a retry: the click does its work.
+        assert!(button_waits(None, true));
+        assert!(!button_waits(Some(true), false));
+        assert!(button_waits(Some(false), false));
+    }
+
     #[test]
     fn only_text_the_user_can_see_being_typed_finishes_without_words() {
         for message in ["", "已輸入文字", "已逐句插入文字", "已即時輸入文字", "已插入並複製文字"] {

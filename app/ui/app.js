@@ -5,7 +5,7 @@ const { listen } = window.__TAURI__.event;
 const capsule = document.querySelector('.capsule');
 const byId = id => document.getElementById(id);
 const mic = byId('mic'), status = byId('status'), detail = byId('detail'), level = byId('level'), editor = byId('text');
-const micLabels = { recording: '停止錄音', working: '取消辨識', retry: '改用本機辨識' };
+const micLabels = { recording: '停止錄音', working: '辨識中', retry: '改用本機辨識' };
 const streamingPreview = byId('streaming-preview');
 const announcement = byId('announcement');
 function say(node, value) { if (node.textContent !== value) node.textContent = value; }
@@ -175,7 +175,15 @@ function syncPeek() {
   const on = pointerInside && capsule.dataset.layout === 'compact' && dictating(voice.state);
   if (on === peeking || (!on && !dictating(voice.state))) return;
   // Leaving gets a moment, so brushing past the edge does not close it.
-  peekTimer = setTimeout(() => { peeking = on; invoke('peek', { on }); }, on ? 0 : 250);
+  peekTimer = setTimeout(async () => {
+    peeking = on;
+    // Refused while the window is dragged; ask again for whatever is right once it has been put down.
+    if (await invoke('peek', { on }) === false) {
+      peeking = !on;
+      clearTimeout(peekTimer);
+      peekTimer = setTimeout(syncPeek, 120);
+    }
+  }, on ? 0 : 250);
 }
 
 // The mark in the bar dips once, as if a key had been pressed.
@@ -244,13 +252,18 @@ function render() {
   detail.title = state === 'recording' ? substitute : '';
   mic.setAttribute('aria-pressed', String(state === 'recording'));
   mic.setAttribute('aria-label', micLabels[state] || '開始錄音');
-  mic.title = mic.getAttribute('aria-label');
+  mic.setAttribute('aria-disabled', String(state === 'working'));
+  // The line has no room for a warning, so a substituted microphone is named in its tooltip.
+  mic.title = state === 'recording' && substitute ? `${substitute}・${micLabels.recording}` : mic.getAttribute('aria-label');
+  const discard = state === 'recording' ? '取消錄音' : state === 'working' ? '取消辨識' : '捨棄這段錄音';
+  byId('discard').title = discard;
+  byId('discard').setAttribute('aria-label', discard);
   if (state !== 'recording') level.style.transform = '';
   // The panel has its own button for what the message says to click.
   const problem = state === 'error' || state === 'retry';
   say(note, problem ? result.replace(/[・，]點圖示(改用本機辨識|重新錄音)$/, '') : state === 'working' ? '辨識中' : shown);
-  note.title = problem ? result : '';
-  cancel.setAttribute('aria-label', state === 'working' ? '取消辨識' : '取消錄音');
+  note.title = problem ? result : state === 'recording' ? substitute : '';
+  cancel.setAttribute('aria-label', discard);
   again.title = state === 'retry' ? '改用本機辨識' : '重新錄音';
   again.setAttribute('aria-label', `重試：${again.title}`);
   wake();
@@ -463,7 +476,8 @@ mic.addEventListener('pointermove', event => {
 mic.addEventListener('pointerup', () => { pressAt = null; });
 mic.addEventListener('click', event => {
   if (dragged) { dragged = false; event.preventDefault(); return; }
-  invoke('toggle_recording');
+  // Stopping is done; only the cancel button throws the words away. Rust checks this again.
+  if (voice.state !== 'working') invoke('toggle_recording');
 });
 // The line has no buttons beside it, so a right-click opens the full bar.
 mic.addEventListener('contextmenu', event => { event.preventDefault(); invoke('arrange', { shape: 'bar' }); });

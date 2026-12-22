@@ -168,10 +168,9 @@ html, body { background: transparent; }
 .tools .for-text, .tools .for-retry { display: none; }
 [data-state="done"] .tools .for-text { display: grid; }
 [data-state="retry"] .tools .for-retry { display: grid; }
-/* During streaming capture the discard button cancels the recording; the mic still stops and sends it. */
-[data-state="recording"]:not([data-streaming]) .tools, [data-state="working"] .tools { display: none; }
-[data-state="recording"][data-streaming] .tools .tool:not(#discard) { display: none; }
-[data-state="recording"][data-streaming] .tools #discard { display: grid; }
+/* During a dictation the discard button cancels it; the mic only stops and sends. */
+:is([data-state="recording"], [data-state="working"]) .tools .tool:not(#discard) { display: none; }
+:is([data-state="recording"], [data-state="working"]) .tools #discard { display: grid; }
 
 .streaming-preview {
   display: none;
