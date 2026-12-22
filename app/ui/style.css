@@ -351,7 +351,7 @@ html, body { background: transparent; }
 .capsule[data-layout="compact"][data-captions][data-peek] .panel { position: absolute; top: 0; right: 48px; width: 104px; height: 24px; }
 .capsule[data-layout="compact"][data-captions][data-peek][data-above="true"] .panel { top: auto; bottom: 0; }
 .capsule[data-layout="compact"][data-captions][data-peek][data-side="left"] .panel { right: auto; left: 48px; }
-.capsule[data-layout="compact"][data-captions][data-peek][data-centre="true"] .panel { right: auto; left: calc(50% + 24px); }
+.capsule[data-layout="compact"][data-captions][data-peek][data-centre="true"] .panel { right: auto; left: calc(50% + 24px); flex-direction: row-reverse; padding: 0 2px 0 8px; }
 .capsule[data-layout="compact"][data-captions] .word { height: 22px; }
 
 /* The bar and the editor fade in when they appear and out before they go (layout.rs waits the same time).
