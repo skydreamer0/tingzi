@@ -664,7 +664,7 @@ mod tests {
     #[test]
     fn leaving_a_field_and_returning_does_not_restore_automatic_delivery() {
         let original = Spot { window: 10, process: 20, focus: 30 };
-        let mut watch = Watch { outside: original, target: Some(original), left: false, field: None, blocked: false, generation: 1 };
+        let mut watch = Watch { outside: original, back: original, target: Some(original), left: false, field: None, blocked: false, generation: 1 };
         watch.observe(original);
         assert!(!watch.left);
         watch.observe(Spot { focus: 31, ..original });
@@ -848,7 +848,7 @@ mod tests {
     #[test]
     fn a_late_write_failure_cannot_revoke_a_new_round_in_the_same_field() {
         let original = Spot { window: 10, process: 20, focus: 30 };
-        let mut watch = Watch { outside: original, target: Some(original), left: false, field: None, blocked: false, generation: 2 };
+        let mut watch = Watch { outside: original, back: original, target: Some(original), left: false, field: None, blocked: false, generation: 2 };
         watch.revoke(original, Some(1));
         assert!(!watch.blocked);
         watch.revoke(original, Some(2));
