@@ -8,6 +8,8 @@
 
 ## [尚未發行]
 
+## [0.14.0] - 2026-12-23
+
 ### 新增
 
 - Windows 聽字注音會在大字輸入行裡，替沒把握的字畫上琥珀色底線，例如「這隻」的「隻」也可能是「支」。按 Shift＋Tab 直接打開第一個畫線處的選字清單，按 1 保留、按 2 換成第二可能的字；再按一次 Shift＋Tab 跳到下一處。
@@ -304,7 +306,8 @@
 - 語音：以自訂詞校正同音字、取代規則，以及依程式套用不同設定。
 - 語音：保留最近 50 則辨識紀錄，Alt＋Shift＋Z 可以再次貼上上一則。
 
-[尚未發行]: https://github.com/skydreamer0/tingzi/compare/v0.13.0...HEAD
+[尚未發行]: https://github.com/skydreamer0/tingzi/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/skydreamer0/tingzi/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/skydreamer0/tingzi/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/skydreamer0/tingzi/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/skydreamer0/tingzi/compare/v0.11.0...v0.12.0
