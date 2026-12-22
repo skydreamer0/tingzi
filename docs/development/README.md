@@ -56,6 +56,8 @@ cargo test
 cargo build --release
 ```
 
+開發版（`cargo build`、`cargo test`）只保留行號的除錯資訊，也不使用增量編譯，讓 `target` 資料夾小一點。錯誤訊息仍有檔名與行號，但偵錯工具看不到區域變數。需要增量編譯時，先設定環境變數 `CARGO_INCREMENTAL=1`。發行版的設定不受影響。
+
 `cargo test` 涵蓋貼入規則、簡繁轉換與啟動參數等邏輯。測試成功不代表真實麥克風、線上辨識、Windows 焦點或 TSF 安裝已通過。
 
 要看開發版在做什麼，在 `app/src-tauri` 執行 `dev-run.cmd`（先用 `cargo build` 建出 `target\debug\Tingzi.exe`）。腳本用 `TINGZI_RECORD_KEY` 讓開發版使用自己的單一執行個體名稱，不會把要求轉給已安裝的浮窗，兩者可同時開著。程式停住的原因與離開碼留在同一個視窗裡。
