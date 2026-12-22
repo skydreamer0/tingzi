@@ -40,6 +40,8 @@ function element(id) {
     },
     remove() { if (this.parentNode) { const list = this.parentNode.children; list.splice(list.indexOf(this), 1); this.parentNode = null; } },
     focus() { node.focused = true; },
+    setPointerCapture(id) { node.captured = id; },
+    releasePointerCapture(id) { if (node.captured === id) node.captured = null; },
     getBoundingClientRect: () => ({}),
     get offsetWidth() { return 0; },
   };
@@ -549,5 +551,23 @@ test('a problem names itself beside a retry button that starts again', async () 
     assert.equal(p.byId('announcement').textContent, message);
   }
   p.click('again');
+  assert.equal(p.count('toggle_recording'), 1);
+});
+
+test('a quick drag of the small mark moves the window and does not start a recording', async () => {
+  const p = page();
+  await p.ready();
+  const mic = p.byId('mic');
+  mic.dispatch('pointerdown', { pointerId: 7, screenX: 100, screenY: 100 });
+  // Without the capture the first move, already outside the mark, would never reach it.
+  assert.equal(mic.captured, 7);
+  mic.dispatch('pointermove', { pointerId: 7, screenX: 100, screenY: 160 });
+  assert.equal(p.count('startDragging'), 1);
+  assert.equal(mic.captured, null);
+  mic.dispatch('click');
+  assert.equal(p.count('toggle_recording'), 0);
+  mic.dispatch('pointerdown', { pointerId: 8, screenX: 50, screenY: 50 });
+  mic.dispatch('pointerup', { pointerId: 8 });
+  mic.dispatch('click');
   assert.equal(p.count('toggle_recording'), 1);
 });

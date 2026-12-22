@@ -424,12 +424,15 @@ mic.addEventListener('pointerdown', event => {
   if (event.button !== 0) return;
   pressAt = { x: event.screenX, y: event.screenY };
   dragged = false;
+  // The mark is so small that a quick drag leaves it before the first move is reported.
+  mic.setPointerCapture(event.pointerId);
 });
 mic.addEventListener('pointermove', event => {
   if (!pressAt || dragged || !(event.buttons & 1)) return;
   if (Math.hypot(event.screenX - pressAt.x, event.screenY - pressAt.y) < 5) return;
   dragged = true;
   pressAt = null;
+  mic.releasePointerCapture(event.pointerId);
   appWindow.startDragging();
 });
 mic.addEventListener('pointerup', () => { pressAt = null; });
