@@ -276,7 +276,19 @@ byId('voice-engine-link').addEventListener('click', () => {
   (selected || byId('engine-label')).focus({ preventScroll: true });
 });
 function showFloatPreview() {
-  byId('float-preview-caption').hidden = byId('float-mode').value !== '1';
+  const captions = byId('float-mode').value === '1';
+  byId('float-preview-caption').hidden = !captions;
+  if (!panel) return;
+  // A draft engine can still need setup. Describe the one dictation will actually use.
+  const active = savedEngine();
+  const note = byId('float-mode-note');
+  let message;
+  if (!captions) message = '極簡只顯示錄音狀態。';
+  else if (panel.prefs.FloatVisibility === 'hidden') message = '已選「完全隱藏」，錄音時不會自動顯示字幕。';
+  else if (active === 'local' || active === 'api') message = '目前的辨識方式會在停止錄音後才提供文字，錄音時沒有字幕。';
+  else if (active === 'codex' && !panel.prefs.StreamingAsr) message = '目前沒有即時字幕。使用 Codex 辨識時，需另開「邊講邊出字」。';
+  else message = '有即時稿時才展開字幕。是否直接輸入文字由送出方式等設定決定。';
+  if (note.textContent !== message) note.textContent = message;
 }
 listen('voice', ({ payload: { state } }) => {
   voiceBusy = state === 'working' || state === 'recording';
@@ -333,6 +345,7 @@ for (const button of engineButtons) {
 }
 function showEngine() {
   renderEngineChoice();
+  showFloatPreview();
   const engine = byId('engine').value;
   byId('engine-note').textContent = [engineWaiting, engineNotes[engine]()].filter(Boolean).join(' ');
   // Draft choices can expose setup for Local/API; cloud panels require the saved engine.
@@ -609,6 +622,7 @@ function store(control) {
         if (valueOf(control) === submittedValue) {
           if (control.type === 'checkbox') control.checked = accepted.get(control.id);
           else control.value = accepted.get(control.id);
+          if (control.id === 'float-mode') showFloatPreview();
         }
         say(String(reason));
       }
@@ -775,6 +789,7 @@ function showHotkey() {
   label.classList.remove('listening');
   label.textContent = Key ? hotkeyLabel(Modifiers, Key) : '停用';
   byId('hotkey-change').textContent = '變更';
+  byId('hotkey-change').setAttribute('aria-label', '變更錄音快捷鍵');
   byId('hotkey-off').disabled = !Key;
 }
 function keyFromCode(code) {
@@ -792,7 +807,14 @@ async function stopListening() {
   window.removeEventListener('keydown', onHotkeyKey, true);
   window.removeEventListener('blur', cancelListening);
   await storing;
-  await invoke('capture_shortcut', { on: false });
+  try {
+    await invoke('capture_shortcut', { on: false });
+    panel.shortcut_bound = true;
+  } catch (reason) {
+    panel.shortcut_bound = false;
+    say(String(reason));
+  }
+  showShortcutNote();
   showHotkey();
 }
 function cancelListening() {
@@ -820,25 +842,30 @@ function onHotkeyKey(event) {
 byId('hotkey-change').addEventListener('click', async () => {
   if (listening) return cancelListening();
   listening = true;
-  await invoke('capture_shortcut', { on: true });
+  try {
+    await invoke('capture_shortcut', { on: true });
+  } catch (reason) {
+    listening = false;
+    return say(String(reason));
+  }
+  if (!listening) return;
   const label = byId('hotkey-label');
   label.classList.add('listening');
   label.textContent = '請按下組合…';
   byId('hotkey-change').textContent = '取消';
+  byId('hotkey-change').setAttribute('aria-label', '取消變更錄音快捷鍵');
   say(`按下想用的組合，例如 ${hotkeyLabel(3, 82)} 或單獨的 F9；Esc 取消。`, true);
   window.addEventListener('keydown', onHotkeyKey, true);
   window.addEventListener('blur', cancelListening);
 });
 byId('hotkey-off').addEventListener('click', () => {
   saveHotkey(readHotkey().Modifiers, 0);
+  if (listening) return stopListening();
   storing.then(showHotkey);
 });
 
 // Microphone test
-byId('float-mode').addEventListener('change', () => {
-  showFloatPreview();
-  queueMicrotask(() => storing.then(showFloatPreview));
-});
+byId('float-mode').addEventListener('change', showFloatPreview);
 const micTest = byId('mic-test');
 let micRound = null;
 let micAction = Promise.resolve();
@@ -1471,7 +1498,8 @@ function showUpdate(state) {
   update = state;
   const offered = state.offered;
   const checked = state.checked ? new Date(state.checked * 1000).toLocaleString('zh-TW', { dateStyle: 'medium', timeStyle: 'short' }) : '';
-  byId('update-title').textContent = offered ? '有新版 ' + offered.version.replace(/^v/i, '') : '目前已是最新版';
+  byId('update-title').textContent = offered ? '有新版 ' + offered.version.replace(/^v/i, '')
+    : checked ? '依上次檢查結果，目前沒有可用新版' : '尚無更新檢查結果';
   byId('update-note').textContent = offered
     ? (offered.installer ? '下載後會先核對檔案，再開啟安裝程式。安裝時語音浮窗會關閉，完成後自動開啟新版；設定、詞表、學習資料與模型都保留。' : '這個新版沒有附上這台電腦用的安裝程式，按下按鈕會開啟下載頁。')
     : '目前版本 ' + state.current + (checked ? '，上次檢查：' + checked : '。');
