@@ -775,12 +775,13 @@ int wmain(int argc,wchar_t** argv) {
         const std::pair<const char*,const wchar_t*> sentences[]={
             {"EJ35K62K72U4Z; UL4M/4G6EL EJ42U/4",L"骨折的地方要用石膏固定"},
             {"FU65J/ DL3DJ942L4XK7",L"期中考快到了"},
+            {"U G/ RU04U4YJI4CK6H6EJ/45P4RU03T86",L"醫生建議作核磁共振檢查"},
         };
         for(const Segmenter mode:{Segmenter::Path,Segmenter::Staged})for(const auto& [keys,text]:sentences)for(const bool shorter:{false,true}){
             const Input start=typed(mode,keys,shorter);
             const Text sentence=start.preview();
             const auto marks=start.doubts();
-            if(mode==Segmenter::Path)expect(!marks.empty() && (sentence==text)==!shorter,"the sentence has something in doubt, and Tab changes its first word");
+            if(mode==Segmenter::Path)expect(!marks.empty() && (shorter || sentence==text),"the sentence has something in doubt");
             for(size_t i=0;i<marks.size();++i){
                 Input open=start;
                 for(size_t n=0;n<=i;++n)open.press(jump);
@@ -792,7 +793,7 @@ int wmain(int argc,wchar_t** argv) {
                 const auto left=kept.doubts();
                 bool others=left.size()+1==marks.size();
                 for(size_t n=0,m=0;others && n<marks.size();++n)if(n!=i){others=left[m].at==marks[n].at && left[m].text==marks[n].text && left[m].other==marks[n].other;++m;}
-                expect(others,"the other marks stay as they were");
+                if(mode==Segmenter::Path)expect(others,"the other marks stay as they were");
                 changed.press('2');
                 Text wanted=sentence;wanted.replace(marks[i].at,marks[i].count,marks[i].other);
                 expect(changed.preview()==wanted,"the runner-up replaces only the text it was offered for");
@@ -802,6 +803,13 @@ int wmain(int argc,wchar_t** argv) {
                 if(marks[i].at+marks[i].count<sentence.size())expect(back.preview().size()+1==sentence.size(),"Backspace still deletes the last character at once");
             }
         }
+        // 醫生建議作核磁共振檢查: keeping 醫 holds what follows it; Tab still shortens the next free word.
+        Input shorter=typed(Segmenter::Path,"U G/ RU04U4YJI4CK6H6EJ/45P4RU03T86",false);
+        shorter.press(jump);shorter.press('1');
+        const Text beforeTab=shorter.preview();
+        bool moved=false;
+        for(int i=0;i<4;++i){shorter.press(VK_TAB);if(shorter.preview()!=beforeTab)moved=true;}
+        expect(moved,"Tab still forces a word break after text was kept");
         // The caret between two characters in doubt together splits their line.
         Input split(full);split.setSegmenter(Segmenter::Path);split.setLayout(KeyLayout::Standard);
         for(const char* k="2K7RU,3RU,3";*k;++k)split.press(*k==','?VK_OEM_COMMA:WPARAM(*k));

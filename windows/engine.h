@@ -639,11 +639,12 @@ private:
         return nullptr;
     }
     // The first syllable the user has not settled; choosing from the left starts here.
-    size_t firstFree() const {
+    // Held text counts as unsettled unless `overHeld`, as when looking for a word Tab can still shorten.
+    size_t firstFree(bool overHeld=false) const {
         size_t pos=0;
         while(pos<syllables.size()){
             if(letter(syllables[pos]))++pos;
-            else if(const Segment* seg=owner(pos);seg && !seg->held)pos+=seg->count;
+            else if(const Segment* seg=owner(pos);seg && (overHeld || !seg->held))pos+=seg->count;
             else break;
         }
         return pos;
@@ -703,7 +704,7 @@ private:
     std::vector<Choice> wordsFor(size_t pos) const {
         auto list=words(pos);
         const size_t room=nextSettled(pos)-pos;
-        const size_t limit=(firstLimit && pos==firstFree())?(std::min)(firstLimit,room):room;
+        const size_t limit=(firstLimit && pos==firstFree(true))?(std::min)(firstLimit,room):room;
         list.erase(std::remove_if(list.begin(),list.end(),[&](const Choice& word){return word.count>limit;}),list.end());
         return list;
     }
@@ -1041,11 +1042,13 @@ private:
         auto hold=[&](size_t i){
             if((i<at || i>=at+count) && before[i].count && !owner(i))place({i,before[i].text,before[i].count,{},false,true});
         };
-        // The rest of a word the choice broke into stays as it was, and is not in doubt for being alone.
+        // The rest of a word the choice or a mark broke into stays as it was, and is not in doubt for being alone.
         size_t start=0;
         for(const auto& span:was){
             const size_t end=start+span.count;
-            if(start<at+count && at<end)for(size_t i=start;i<end;++i)hold(i);
+            auto broken=[&](size_t from,size_t length){return start<from+length && from<end;};
+            if(broken(at,count) || std::any_of(others.begin(),others.end(),[&](const Doubt& d){return broken(d.at,d.count);}))
+                for(size_t i=start;i<end;++i)hold(i);
             start=end;
         }
         for(bool changed=true;changed;){
@@ -1558,8 +1561,9 @@ public:
         if(key==VK_TAB){
             // Each press makes the first word one syllable shorter; after one syllable the limit lifts.
             if(!raw.empty() && !finishSyllable())return {};
-            if(firstFree()>=syllables.size())return {};
-            size_t current=0;highestPath(firstFree(),&current);
+            const size_t from=firstFree(true);
+            if(from>=syllables.size())return {};
+            size_t current=0;highestPath(from,&current);
             firstLimit=current>1?current-1:0;
             return {};
         }
