@@ -218,6 +218,48 @@ int wmain(int argc,wchar_t** argv){
     check(ate && first.text==L"ㄋ","retired clients cannot erase identical new text");
     if(partial.sink)partial.sink->OnKeyDown(&first,VK_ESCAPE,0,&ate);
     service->Deactivate();first.flush();
+    // Leaving with a syllable half typed: the half goes, the characters already typed stay.
+    {
+        TestThread leaving;
+        TestContext field;
+        BOOL took=FALSE;
+        auto type=[&](const char* keys){for(;*keys;++keys)leaving.sink->OnKeyDown(&field,WPARAM(*keys),0,&took);};
+        auto endedByWindows=[&]{compositionSink->OnCompositionTerminated(1,static_cast<ITfComposition*>(&field));};
+        check(SUCCEEDED(service->ActivateEx(&leaving,60,TF_TMAE_SECUREMODE)) && leaving.sink,"starts for leaving a composition");
+        if(leaving.sink){
+            type("JI");
+            check(field.text==L"ㄨㄛ","a half-typed syllable shows in the field");
+            endedByWindows();
+            check(field.text.empty(),"switching keyboards takes the half-typed syllable out of the field");
+            type("S");
+            check(took && field.text==L"ㄋ","the first key after switching back is taken");
+            leaving.sink->OnKeyDown(&field,VK_ESCAPE,0,&took);
+            const int ended=field.ended;
+            type("SU3CL3JI");
+            check(field.text==L"你好ㄨㄛ","characters stand before the half-typed syllable");
+            endedByWindows();
+            check(field.text==L"你好" && field.ended==ended,"switching keyboards keeps the characters already typed");
+            field.text.clear();type("SU3CL3");endedByWindows();
+            check(field.text==L"你好","switching keyboards with nothing half typed changes nothing");
+            field.text.clear();type("SU3CL3");leaving.sink->OnKeyDown(&field,VK_LEFT,0,&took);type("JI");
+            check(field.text==L"你ㄨㄛ好","a syllable can be half typed inside the sentence");
+            endedByWindows();
+            check(field.text==L"你好","only the half-typed syllable goes from inside the sentence");
+            field.text.clear();type("JI");field.text=L"host-owned";endedByWindows();
+            check(field.text==L"host-owned","text the program changed is left alone when it ends the composition");
+            field.text.clear();type("JI");field.rejectText=true;endedByWindows();field.rejectText=false;
+            check(field.text==L"ㄨㄛ","a refused edit leaves the document as it was");
+            field.text.clear();type("S");
+            check(took && field.text==L"ㄋ","typing goes on after a refused edit");
+            leaving.sink->OnKeyDown(&field,VK_ESCAPE,0,&took);
+            type("SU3CL3JI");leaving.sink->OnSetFocus(FALSE);field.flush();
+            check(field.text==L"你好","losing focus keeps the characters and drops the half-typed syllable");
+            field.text.clear();leaving.sink->OnSetFocus(TRUE);field.flush();type("SU3CL3JI");
+            check(field.text==L"你好ㄨㄛ","typing starts again after losing focus");
+        }
+        service->Deactivate();field.flush();
+        check(field.text==L"你好","deactivation keeps the characters and drops the half-typed syllable");
+    }
     compositionSink.Reset();service->Release();
     if(tested)FreeLibrary(tested);
     std::cout<<(ok?"PASS ":"FAIL ")<<"standalone TSF contract deactivation\n";
