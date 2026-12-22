@@ -187,6 +187,8 @@ pub struct SaveReceipt {
     file_verified: bool,
     unconfirmed: Vec<&'static str>,
     zhuyin: [Option<u32>; 5],
+    /// The stored 輸出文字, which the page follows when it did not send one.
+    simplified: bool,
     startup: Option<bool>,
 }
 
@@ -196,8 +198,16 @@ impl SaveReceipt {
     }
 }
 
+/// The current 輸出文字, for a settings page that stayed open while the Zhuyin status bar changed it.
 #[tauri::command]
-pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: bool) -> Result<SaveReceipt, String> {
+pub fn output_script() -> bool {
+    Settings::load().simplified
+}
+
+/// `simplified` is the page's 輸出文字 only when the user just changed it there; None keeps the stored one,
+/// which the Zhuyin status bar may have changed since the page read it.
+#[tauri::command]
+pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, simplified: Option<bool>, startup: bool) -> Result<SaveReceipt, String> {
     if let Some(problem) = prefs.problem() {
         return Err(problem.into());
     }
@@ -224,7 +234,11 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
         check_engine_change(&app,prefs.engine(),&prefs)?;
     }
     // The earlier voice window finds a microphone by its device id; keep it only while the name still matches.
-    let prefs = Settings { microphone_id: before.microphone_id.clone().filter(|_| before.microphone_name == prefs.microphone_name), ..prefs };
+    let prefs = Settings {
+        microphone_id: before.microphone_id.clone().filter(|_| before.microphone_name == prefs.microphone_name),
+        simplified: simplified.unwrap_or(before.simplified),
+        ..prefs
+    };
     let keys = app.state::<crate::Keys>();
     // The page saves after every change; a shortcut another program already held must not block the other choices.
     let same_keys = before.hotkey() == prefs.hotkey();
@@ -254,13 +268,14 @@ pub fn save_settings(app: AppHandle, prefs: Settings, zhuyin: Zhuyin, startup: b
             return Err("無法安全寫入設定，原檔未被取代。".into());
         }
     };
-    let shared = crate::sys::share_with_text_service(prefs.simplified, prefs.appearance);
+    let shared = crate::sys::share_with_text_service(prefs.simplified, simplified.is_some(), prefs.appearance);
     let zhuyin_write = zhuyin.save();
     let observed = crate::sys::zhuyin_choices();
     // An unrelated edit must not silently repair a login entry with a different target.
     let startup_write = if starts_at_login() == startup { Ok(()) } else { set_login_start(startup) };
-    let mut receipt = SaveReceipt { file_verified, unconfirmed: Vec::new(), zhuyin: observed, startup: crate::sys::login_state().ok() };
-    receipt.verify("注音的繁簡與外觀", shared, crate::sys::shared_choices_match(prefs.simplified, prefs.appearance));
+    let mut receipt = SaveReceipt { file_verified, unconfirmed: Vec::new(), zhuyin: observed,
+        simplified: crate::sys::shared_script().unwrap_or(prefs.simplified), startup: crate::sys::login_state().ok() };
+    receipt.verify("注音的繁簡與外觀", shared, crate::sys::shared_choices_match(simplified, prefs.appearance));
     if crate::sys::PLATFORM == "windows" {
         // A hint the page did not send is whatever the text service keeps, so it is not compared.
         let expected = [Some(zhuyin.layout), Some(u32::from(zhuyin.staged)), Some(zhuyin.candidate_size), Some(zhuyin.line_size), zhuyin.status_hint.or(observed[4])];

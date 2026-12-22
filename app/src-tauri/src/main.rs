@@ -2072,6 +2072,7 @@ fn main() {
             panel::choose_engine,
             panel::save_claude_dictation,
             panel::save_settings,
+            panel::output_script,
             panel::set_api_key,
             panel::clear_api_key,
             panel::set_refine_key,

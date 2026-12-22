@@ -199,6 +199,7 @@ function collect(engineFromPage) {
       ResultNotice: byId('result-notice').checked,
     },
     zhuyin: { layout: number('key-layout'), staged: byId('segment').value === '1', candidate_size: number('candidate-size'), line_size: number('line-size'), status_hint: null },
+    simplified: null,
     startup: byId('startup').checked,
   };
 }
@@ -529,6 +530,16 @@ const presetEditor = window.tingziProfiles.mountPromptPresets(byId('refine-prese
   },
 });
 
+// The Zhuyin status bar can change 輸出文字 while this page stays open.
+function followScript() {
+  storing = storing.then(async () => {
+    const stored = await invoke('output_script') ? '1' : '0';
+    if (byId('script').value === accepted.get('script')) byId('script').value = stored;
+    accepted.set('script', stored);
+  }).catch(() => {});
+  return storing;
+}
+
 function store(control) {
   const selected = byId('engine').value;
   storing = storing.then(async () => {
@@ -537,6 +548,8 @@ function store(control) {
     const wanted = collect(engineChange || !engineWaiting);
     // The taskbar indicator changes the hint too; only this control may store the page's copy.
     if (control.id === 'status-hint') wanted.zhuyin.status_hint = Number(control.value);
+    // So does the Zhuyin status bar with 輸出文字.
+    if (control.id === 'script') wanted.simplified = control.value === '1';
     if (engineChange) {
       if (!Object.hasOwn(engineNotes, selected)) return;
       wanted.prefs.Engine = selected;
@@ -556,7 +569,7 @@ function store(control) {
       const receipt = await invoke('save_settings', wanted);
       if (control.id === 'hotkey' && accepted.get('hotkey') !== submittedValue) panel.shortcut_bound = true;
       panel.prefs = wanted.prefs;
-      if (!['startup', 'key-layout', 'segment', 'candidate-size', 'line-size', 'status-hint'].includes(control.id)) {
+      if (!['startup', 'key-layout', 'segment', 'candidate-size', 'line-size', 'status-hint', 'script'].includes(control.id)) {
         accepted.set(control.id, submittedValue);
       }
       byId('startup').indeterminate = receipt.startup == null;
@@ -571,6 +584,8 @@ function store(control) {
         ['candidate-size', receipt.zhuyin[2], wanted.zhuyin.candidate_size],
         ['line-size', receipt.zhuyin[3], wanted.zhuyin.line_size],
         ['status-hint', receipt.zhuyin[4], wanted.zhuyin.status_hint],
+        ['script', receipt.simplified == null ? null : Number(receipt.simplified),
+          wanted.simplified == null ? null : Number(wanted.simplified)],
       ];
       for (const [id, value, sent] of actual) {
         if (value == null) continue;
@@ -1521,6 +1536,7 @@ invoke('load_settings').then(async loaded => {
   wordForSystem();
   fill();
   for (const control of document.querySelectorAll('.pages select, .pages input, .pages textarea')) accepted.set(control.id, valueOf(control));
+  window.addEventListener('focus', followScript);
   showUpdate(await invoke('update_state'));
   if (await invoke('take_welcome')) startWelcome();
   else if (await invoke('take_report')) startReport();
