@@ -12,6 +12,7 @@ struct ModeOwner {
     virtual void chooseChinese(bool chinese)=0;
     virtual void chooseFullWidth(bool fullWidth)=0;
     virtual void chooseStatusHint(StatusHint hint)=0;
+    virtual void chooseSimplified(bool simplified)=0;
 };
 // How the Zhuyin keyboard shows 中／英 and 全／半 besides the taskbar: not at all, briefly after each
 // switch, or as the status bar. One value, StatusBar, keeps the choice; versions before 0.11.1 read any

@@ -203,18 +203,16 @@ fn rewrite_keys() -> Shortcut {
     hotkey::REWRITE.shortcut_unchecked()
 }
 
-/// Holds Ctrl+Alt+E while rewriting is on, and lets it go otherwise. Another program may hold it; the settings
-/// page then says so.
+/// Only release the key if rewriting owned it. The user can assign the same chord to recording.
 pub fn rewrite_follows(app: &AppHandle, prefs: &Settings) -> bool {
-    let shortcuts = app.global_shortcut();
-    let held = shortcuts.is_registered(rewrite_keys());
-    match (prefs.rewrite_selection, held) {
-        (true, false) => shortcuts.register(rewrite_keys()).is_ok(),
-        (false, true) => {
-            let _ = shortcuts.unregister(rewrite_keys());
-            true
-        }
-        _ => true,
+    app.state::<Keys>().sync_rewrite(prefs.rewrite_selection, |key, on| change_shortcut(app, key, on))
+}
+
+fn change_shortcut(app: &AppHandle, key: Shortcut, on: bool) -> bool {
+    if on {
+        app.global_shortcut().register(key).is_ok()
+    } else {
+        app.global_shortcut().unregister(key).is_ok()
     }
 }
 
@@ -235,7 +233,7 @@ pub(crate) fn extra_shortcuts_follow(app: &AppHandle, prefs: &Settings) -> Resul
             let handle = app_handle.clone();
             let _ = app_handle.run_on_main_thread(move || {
                 let session = handle.state::<Session>();
-                if session.right_alt_visit.load(Ordering::SeqCst) != config
+                if handle.state::<Keys>().capturing() || session.right_alt_visit.load(Ordering::SeqCst) != config
                     || session.run.load(Ordering::SeqCst) != run || point != Spot::current()
                     || foreground_visit(point) != Some(visit) || !sys::right_alt_target_ready()
                     || point != Spot::current() || foreground_visit(point) != Some(visit)
@@ -485,13 +483,13 @@ fn show(app: &AppHandle, state: Phase, message: impl Into<String>, text: impl In
     layout::shorten(app, state.active());
     let now = layout::current(app);
     match state {
-        Phase::Idle | Phase::Sent => { layout::rest(app); return; }
+        Phase::Idle | Phase::Sent => { layout::fold(app); return; }
         Phase::Done => layout::reshape(app, Layout::Editor),
-        // A dictation started from the keycap opens the pill for as long as it runs.
+        // A dictation keeps the mark lit for as long as it runs.
         Phase::Recording | Phase::Working if now != Layout::Editor => layout::open_for_work(app),
         // The editor rolls up into the short pill first; the window shrinks once that has played.
         Phase::Recording | Phase::Working if layout::shrinking() => {}
-        // A problem stays in the slim outline, grown to two lines, until the user deals with it.
+        // A problem opens a panel under the mark, until the user deals with it.
         Phase::Error | Phase::Retry => {
             layout::alert(app);
             expire_unseen_alert(app);
@@ -510,7 +508,7 @@ static ALERT_SHOWN: AtomicU64 = AtomicU64::new(0);
 /// A problem the window is not showing, because the window is hidden by the user's choice or was put out of
 /// sight, must not keep a recording for a retry nobody can see. The page puts away an alert it shows; this puts
 /// away, from Rust, one it does not, so it does not depend on a hidden page's timers. While the window is in
-/// sight the check waits, so the alert, and clicking the mark to retry, stay the page's and the user's.
+/// sight the check waits, so the alert, and clicking to retry, stay the page's and the user's.
 fn expire_unseen_alert(app: &AppHandle) {
     let session = app.state::<Session>();
     let mine = ALERT_SHOWN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -571,15 +569,19 @@ fn show_voice_terminal(app: &AppHandle, state: Phase, message: String, text: Str
         show(app, state, message, text, expand);
         return;
     }
-    // The page shortens this to fit the slim pill and keeps the whole sentence for its tooltip and screen readers.
+    // The page shortens this to fit the small panel and keeps the whole sentence for screen readers.
+    let speaks_for_itself = typed_in(&message);
     announce(app, Phase::Sent, if message.is_empty() { "已輸入".to_string() } else { message }, text);
     layout::shorten(app, false);
-    if !Settings::load().result_notice {
-        layout::rest(app);
-        return;
-    }
-    layout::reshape(app, Layout::Compact);
-    layout::hide_after_insert(app);
+    // Text that appeared where the user was typing needs no words; text only on the clipboard does.
+    if speaks_for_itself || !Settings::load().result_notice { layout::fold(app); } else { layout::notice(app); }
+}
+
+/// Whether a finished round's message says no more than that the text was typed in, which the user can see.
+fn typed_in(message: &str) -> bool {
+    let after = message.strip_prefix('已').map(|rest| rest.strip_prefix("逐句").or_else(|| rest.strip_prefix("即時")).unwrap_or(rest));
+    message.is_empty() || (after.is_some_and(|rest| rest.starts_with("插入") || rest.starts_with("輸入"))
+        && !["無法確認", "預覽", "取回", "留在"].iter().any(|more| message.contains(more)))
 }
 
 /// Dismisses alerts and marks preview text as dealt with, keeping the text for the paste shortcut.
@@ -779,7 +781,7 @@ enum Sound {
     Wav(Vec<u8>),
 }
 
-const RECOVER_RECORDING: &str = "麥克風斷線，辨識已錄內容・再點一下取消";
+const RECOVER_RECORDING: &str = "麥克風斷線，辨識已錄內容・可按「取消」";
 
 impl Sound {
     fn finish(self) -> (Result<Vec<u8>, String>, bool) {
@@ -902,7 +904,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
     let label = if matches!(&sound, Sound::Recording(recorder) if recorder.failed()) {
         RECOVER_RECORDING
     } else if streaming.is_some() {
-        "逐句辨識中・再點一下取消"
+        "逐句辨識中・可按「取消」"
     } else {
         recognise::working_label(engine, &choices.prefs)
     };
@@ -958,7 +960,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
                 if transcript == Some(streaming_asr::Transcript::FullRecording) {
                     report::note("逐句辨識中斷，補辨識剩下的錄音");
                     if !failed {
-                        working(&app, run, "辨識剩下的錄音・再點一下取消");
+                        working(&app, run, "辨識剩下的錄音・可按「取消」");
                     }
                     let from = live.typing.lock().unwrap().heard_to();
                     let audio = live.audio.lock().unwrap().clone();
@@ -980,7 +982,7 @@ fn recognise(app: &AppHandle, sound: Sound, engine: Engine, target: Option<Spot>
             (None, _, Some(streaming_asr::Transcript::Sentences(text))) => Ok(text),
             (None, Ok(wav), transcript) => {
                 if !failed && transcript == Some(streaming_asr::Transcript::FullRecording) {
-                    working(&app, run, "整段辨識中・再點一下取消");
+                    working(&app, run, "整段辨識中・可按「取消」");
                 }
                 recognise::run_with_hint(engine, prefs, wav.clone(), hint, &cancelled)
             }
@@ -1116,7 +1118,7 @@ fn rewrite_with(app: &AppHandle, run: u64, sound: Sound, engine: Engine, target:
                 (Phase::Error, "語音改寫已停用或服務已變更，未送出選取文字".into(), String::new(), false)
             } else {
                 if cancelled() { return; }
-                working(app, run, "改寫中・再點一下取消");
+                working(app, run, "改寫中・可按「取消」");
                 match refine::rewrite_with_hint(&selection.text, &command, &prefs.refine_url, &prefs.refine_model, Some(&current_hint)) {
                     _ if cancelled() => return,
                     Ok(rewritten) => {
@@ -1616,8 +1618,21 @@ fn run_tool(app: &AppHandle, name: &str, argument: Option<&str>) {
 
 #[tauri::command]
 fn toggle_recording(app: AppHandle) {
+    let session = app.state::<Session>();
+    if button_waits(claude_live::control(&session).map(|control| control.recording()), session.working.load(Ordering::SeqCst)) {
+        report::note("浮窗按鈕：辨識中，不動作");
+        return;
+    }
     note_trigger(&app, "浮窗按鈕");
     toggle(&app);
+}
+
+/// Whether the window's main button does nothing for now. Its first click stopped the recording; a second one
+/// right after must not throw the words away, and may arrive before the page has heard that recognition began.
+/// While recognising only the cancel button cancels, or the recording shortcut. `claude` is whether a Claude
+/// round, when there is one, is still recording.
+fn button_waits(claude: Option<bool>, working: bool) -> bool {
+    claude.map_or(working, |recording| !recording)
 }
 
 #[tauri::command]
@@ -1664,6 +1679,13 @@ fn history_clear() -> bool {
 #[tauri::command]
 fn discard_result(app: AppHandle) {
     discard(&app);
+}
+
+/// The pointer came to or left the mark of a dictation: opens or closes the panel with the time and cancel.
+/// Returns false when the page has to ask again, since the window is being dragged.
+#[tauri::command]
+fn peek(app: AppHandle, on: bool) -> bool {
+    layout::peek(&app, on)
 }
 
 #[tauri::command]
@@ -1742,11 +1764,20 @@ pub struct Keys {
     current: Mutex<Option<Shortcut>>,
     label: Mutex<String>,
     bound: AtomicBool,
+    capturing: AtomicBool,
+    // The event handler must not wait for a lock held across a system registration.
+    recording_id: AtomicU32,
+    rewrite_bound: AtomicBool,
 }
 
 impl Keys {
     fn new() -> Self {
-        Self { current: Mutex::new(None), label: Mutex::new("停用".into()), bound: AtomicBool::new(false) }
+        Self {
+            current: Mutex::new(None), label: Mutex::new("停用".into()),
+            bound: AtomicBool::new(false), capturing: AtomicBool::new(false),
+            recording_id: AtomicU32::new(u32::MAX),
+            rewrite_bound: AtomicBool::new(false),
+        }
     }
 
     pub fn label(&self) -> String {
@@ -1758,30 +1789,73 @@ impl Keys {
         self.bound.load(Ordering::SeqCst)
     }
 
+    fn owns_recording(&self, key: Shortcut) -> bool {
+        !self.capturing() && self.bound() && self.recording_id.load(Ordering::SeqCst) == key.id()
+    }
+
+    fn capturing(&self) -> bool {
+        self.capturing.load(Ordering::SeqCst)
+    }
+
+    fn reject_recording_key(&self) {
+        self.recording_id.store(u32::MAX, Ordering::SeqCst);
+    }
+
+    fn finish_capture(&self, restored: bool) {
+        if !restored { self.reject_recording_key(); }
+        self.capturing.store(false, Ordering::SeqCst);
+    }
+
+    fn resume(&self, app: &AppHandle) -> bool {
+        let restored = self.rebind(app, &Settings::load());
+        self.finish_capture(restored);
+        restored
+    }
+
     /// Lets go of the shortcut while the settings page listens for new keys, so pressing the current ones does not start a recording.
     /// `rebind` takes it back.
-    pub fn suspend(&self, app: &AppHandle) {
+    pub fn suspend(&self, app: &AppHandle) -> bool {
         let current = self.current.lock().unwrap();
         if let Some(keys) = current.filter(|_| self.bound()) {
-            let _ = app.global_shortcut().unregister(keys);
+            if !change_shortcut(app, keys, false) { return false; }
             self.bound.store(false, Ordering::SeqCst);
         }
+        self.capturing.store(true, Ordering::SeqCst);
+        true
     }
 
     /// Switches to the shortcut in `prefs`. Returns false, keeping the old one, when the system refuses the new one.
     pub fn rebind(&self, app: &AppHandle, prefs: &Settings) -> bool {
-        let wanted = shortcut(prefs);
+        self.bind_recording(shortcut(prefs), prefs.rewrite_selection, |key, on| change_shortcut(app, key, on))
+    }
+
+    fn sync_rewrite(&self, enabled: bool, change: impl FnOnce(Shortcut, bool) -> bool) -> bool {
+        if enabled == self.rewrite_bound.load(Ordering::SeqCst) { return true; }
+        if !change(rewrite_keys(), enabled) { return false; }
+        self.rewrite_bound.store(enabled, Ordering::SeqCst);
+        true
+    }
+
+    fn bind_recording(&self, wanted: Option<(Shortcut, String)>, rewrite: bool, change: impl Fn(Shortcut, bool) -> bool) -> bool {
         let next = wanted.as_ref().map(|(keys, _)| *keys);
+        if rewrite && next == Some(rewrite_keys()) { return false; }
         let mut current = self.current.lock().unwrap();
         if *current != next || !self.bound() {
-            if next.is_some_and(|keys| app.global_shortcut().register(keys).is_err()) {
+            // Saving or rolling back both settings at once can transfer Ctrl+Alt+E
+            // without releasing it to another application between the two uses.
+            let old = current.filter(|_| self.bound());
+            let take = next == Some(rewrite_keys()) && self.rewrite_bound.load(Ordering::SeqCst);
+            let give = old == Some(rewrite_keys()) && rewrite;
+            if !take && next.is_some_and(|key| !change(key, true)) { return false; }
+            if !give && old.is_some_and(|key| !change(key, false)) {
+                if let Some(key) = next.filter(|_| !take) { change(key, false); }
                 return false;
             }
-            if let Some(old) = current.filter(|old| Some(*old) != next && self.bound()) {
-                let _ = app.global_shortcut().unregister(old);
-            }
+            if give || take { self.rewrite_bound.store(give, Ordering::SeqCst); }
             *current = next;
         }
+        // u32::MAX is outside the set of modifier/key IDs supported by hotkey.rs.
+        self.recording_id.store(next.map_or(u32::MAX, |key| key.id()), Ordering::SeqCst);
         *self.label.lock().unwrap() = wanted.map_or_else(|| "停用".into(), |(_, name)| name);
         self.bound.store(true, Ordering::SeqCst);
         true
@@ -2018,6 +2092,7 @@ fn main() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, keys, event| {
                     let pressed = event.state() == ShortcutState::Pressed;
+                    if pressed && app.state::<Keys>().capturing() { return; }
                     if *keys == script_keys() && app.state::<Session>().next_script_bound.load(Ordering::SeqCst) {
                         let session = app.state::<Session>();
                         if pressed {
@@ -2026,7 +2101,7 @@ fn main() {
                         } else {
                             session.script_held.store(false, Ordering::SeqCst);
                         }
-                    } else if *keys == rewrite_keys() {
+                    } else if *keys == rewrite_keys() && app.state::<Keys>().rewrite_bound.load(Ordering::SeqCst) {
                         if pressed {
                             rewrite_key(app);
                         }
@@ -2036,7 +2111,7 @@ fn main() {
                         } else if pressed {
                             paste_last(app);
                         }
-                    } else {
+                    } else if app.state::<Keys>().owns_recording(*keys) {
                         record_key(app, pressed);
                     }
                 })
@@ -2058,6 +2133,7 @@ fn main() {
             convert_clipboard_script,
             arrange,
             hide_capsule,
+            peek,
             facts,
             panel::open_settings,
             panel::take_welcome,
@@ -2072,6 +2148,7 @@ fn main() {
             panel::choose_engine,
             panel::save_claude_dictation,
             panel::save_settings,
+            panel::output_script,
             panel::set_api_key,
             panel::clear_api_key,
             panel::set_refine_key,
@@ -2114,7 +2191,9 @@ fn main() {
                 window.state::<panel::MicTest>().stop();
                 // Closed while it listened for new keys: the page never got to give the shortcut back.
                 // Does nothing when the shortcut is already held.
-                window.state::<Keys>().rebind(window.app_handle(), &Settings::load());
+                if !window.state::<Keys>().resume(window.app_handle()) {
+                    report::note("關閉設定後無法恢復錄音快捷鍵");
+                }
             }
             // A minimised window is parked far off screen; that is not a place the user chose.
             if let (WindowEvent::Moved(to), "capsule") = (event, window.label()) {
@@ -2185,6 +2264,24 @@ fn main() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_second_click_after_stopping_never_cancels_the_recognition() {
+        assert!(!button_waits(None, false)); // Idle, recording or a retry: the click does its work.
+        assert!(button_waits(None, true));
+        assert!(!button_waits(Some(true), false));
+        assert!(button_waits(Some(false), false));
+    }
+
+    #[test]
+    fn only_text_the_user_can_see_being_typed_finishes_without_words() {
+        for message in ["", "已輸入文字", "已逐句插入文字", "已即時輸入文字", "已插入並複製文字"] {
+            assert!(typed_in(message), "{message}");
+        }
+        for message in ["已複製文字・可手動貼上", "已插入・剪貼簿忙碌，結果可取回", "已插入・剪貼簿已變更，結果保留預覽", "已送出貼上鍵", "無法確認已完整輸入", "辨識完成"] {
+            assert!(!typed_in(message), "{message}");
+        }
+    }
+
+    #[test]
     fn the_draft_shortcut_is_held_only_while_text_waits() {
         use super::{wants_draft_keys, Phase};
         assert!(wants_draft_keys(Phase::Done, "草稿"));
@@ -2192,6 +2289,95 @@ mod tests {
         for phase in [Phase::Idle, Phase::Recording, Phase::Working, Phase::Sent, Phase::Retry, Phase::Error] {
             assert!(!wants_draft_keys(phase, "草稿"), "{phase:?}");
         }
+    }
+
+    #[test]
+    fn disabling_rewrite_leaves_an_assigned_recording_key_in_place() {
+        let keys = Keys::new();
+        let chord = rewrite_keys();
+        let held = std::cell::Cell::new(false);
+        let change = |key, on| {
+            assert_eq!(key, chord);
+            held.replace(on) != on
+        };
+        assert!(keys.bind_recording(Some((chord, hotkey::REWRITE.label())), false, change));
+        assert!(keys.sync_rewrite(false, change));
+        assert!(held.get(), "Ctrl+Alt+E is the recording key");
+        assert!(keys.owns_recording(chord));
+        assert!(!keys.rewrite_bound.load(Ordering::SeqCst));
+        assert!(keys.bind_recording(None, false, change));
+        assert!(!held.get());
+    }
+
+    #[test]
+    fn recording_and_rewrite_transfer_the_key_in_place_and_can_roll_back() {
+        let keys = Keys::new();
+        let record = || Some((rewrite_keys(), hotkey::REWRITE.label()));
+        assert!(keys.sync_rewrite(true, |key, on| key == rewrite_keys() && on));
+        let unchanged = |_, _| panic!("the chord should stay registered");
+        assert!(!keys.bind_recording(record(), true, unchanged));
+        assert!(keys.bind_recording(record(), false, unchanged));
+        assert!(keys.sync_rewrite(false, unchanged));
+        assert!(keys.owns_recording(rewrite_keys()));
+        assert!(!keys.rewrite_bound.load(Ordering::SeqCst));
+        assert!(keys.bind_recording(None, true, unchanged));
+        assert!(!keys.owns_recording(rewrite_keys()));
+        assert!(keys.sync_rewrite(true, unchanged));
+        assert!(keys.rewrite_bound.load(Ordering::SeqCst));
+        assert!(!keys.sync_rewrite(false, |_, _| false));
+        assert!(keys.rewrite_bound.load(Ordering::SeqCst));
+        assert!(keys.sync_rewrite(false, |key, on| key == rewrite_keys() && !on));
+    }
+
+    #[test]
+    fn an_occupied_rewrite_chord_keeps_the_previous_recording_key() {
+        let keys = Keys::new();
+        let old = hotkey::DEFAULT;
+        assert!(keys.bind_recording(Some((old.shortcut_unchecked(), old.label())), false, |_, on| on));
+        assert!(!keys.bind_recording(Some((rewrite_keys(), hotkey::REWRITE.label())), false, |_, _| false));
+        assert!(!keys.sync_rewrite(true, |_, _| false));
+        assert_eq!(keys.label(), old.label());
+        assert!(keys.bound());
+        assert!(!keys.rewrite_bound.load(Ordering::SeqCst));
+        // A refusal to release the previous key also leaves it as the only recording key.
+        let held = std::cell::Cell::new(false);
+        assert!(!keys.bind_recording(Some((rewrite_keys(), hotkey::REWRITE.label())), false, |key, on| {
+            if key != rewrite_keys() { return false; }
+            held.replace(on) != on
+        }));
+        assert!(!held.get());
+        assert_eq!(keys.label(), old.label());
+    }
+
+    #[test]
+    fn failed_unregistration_cannot_route_a_stray_shortcut_to_the_microphone() {
+        let keys = Keys::new();
+        let old = hotkey::DEFAULT.shortcut_unchecked();
+        let other = rewrite_keys();
+        assert!(keys.bind_recording(Some((old, hotkey::DEFAULT.label())), false, |_, on| on));
+        // Registering E succeeds, but releasing the old key and rolling back E both fail.
+        assert!(!keys.bind_recording(Some((other, hotkey::REWRITE.label())), false, |_, on| on));
+        assert!(keys.owns_recording(old));
+        assert!(!keys.owns_recording(other));
+        assert!(!keys.owns_recording(script_keys()));
+        assert!(keys.bind_recording(None, false, |_, _| true));
+        assert!(!keys.owns_recording(old));
+        assert!(!keys.owns_recording(other));
+    }
+
+    #[test]
+    fn saving_another_option_during_key_capture_cannot_start_a_recording() {
+        let keys = Keys::new();
+        let chord = hotkey::DEFAULT.shortcut_unchecked();
+        keys.capturing.store(true, Ordering::SeqCst);
+        assert!(keys.bind_recording(Some((chord, hotkey::DEFAULT.label())), false, |_, on| on));
+        assert!(!keys.owns_recording(chord));
+        keys.finish_capture(true);
+        assert!(keys.owns_recording(chord));
+        keys.finish_capture(false);
+        assert!(!keys.owns_recording(chord));
+        assert!(keys.bind_recording(Some((chord, hotkey::DEFAULT.label())), false, |_, _| panic!()));
+        assert!(keys.owns_recording(chord));
     }
     #[test]
     fn a_busy_meter_keeps_one_wakeup_and_preserves_the_loudest_buffer() {

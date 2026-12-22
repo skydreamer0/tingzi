@@ -12,7 +12,7 @@ function page() {
       textContent: '', value: '', hidden: true, dataset: {}, attributes: new Set(),
       toggleAttribute(name, on) { if (on) this.attributes.add(name); else this.attributes.delete(name); },
       style: { setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } },
-      classList: { add() {}, remove() {} },
+      classList: { add() {}, remove() {}, contains: () => false },
       querySelector: () => node('key'), querySelectorAll: () => [],
       setAttribute() {}, getAttribute() { return ''; },
     });
@@ -42,6 +42,8 @@ function page() {
     capturing: () => node('capsule').attributes.has('data-capturing'),
     meter: () => node('level').style.transform,
     bars() { vm.runInContext('follow()', context); return node('key').style['--level']; },
+    voice: () => node('key').style['--voice'],
+    ripple: level => vm.runInContext(`ripple(${level})`, context),
     intervals: () => intervals.size,
   };
 }
@@ -88,6 +90,22 @@ test('real levels rise and fall, and stopped or superseded rounds cannot move th
   assert.equal(p.status(), '00:01');
 });
 
+test('quiet speech visibly moves the mark, and silence leaves it low', () => {
+  const p = page();
+  const at = decibels => p.ripple(Math.sqrt(10 ** (decibels / 20)));
+  assert.equal(p.ripple(0), 0);
+  assert.equal(at(-80), 0);
+  assert.ok(Math.abs(at(-40) - 0.444) < 0.001);
+  assert.ok(at(-60) < at(-40) && at(-40) < at(-20));
+  assert.equal(at(0), 1);
+  p.send({ state: 'recording', recording_id: 1, capturing: true });
+  p.level({ recording_id: 1, peak: 0.01 });
+  p.bars();
+  assert.equal(p.voice(), '0.444');
+  p.send({ state: 'working', recording_id: 1, capturing: false });
+  assert.equal(p.voice(), undefined);
+});
+
 test('the outline turns red only while sound is taken, and follows the real state after', () => {
   const p = page();
   p.send({ state: 'recording', recording_id: 1, capturing: false, message: '準備中…' });
@@ -98,7 +116,7 @@ test('the outline turns red only while sound is taken, and follows the real stat
   assert.equal(p.capturing(), true);
   p.advance(3000);
   assert.equal(p.edge(), 'recording');
-  p.send({ state: 'working', recording_id: 1, capturing: false, message: '辨識中・再點一下取消' });
+  p.send({ state: 'working', recording_id: 1, capturing: false, message: '辨識中・可按「取消」' });
   assert.equal(p.edge(), 'working');
   assert.equal(p.capturing(), false);
   p.send({ state: 'done', recording_id: 1, waiting: false, message: '已輸入文字', text: '好' });

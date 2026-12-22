@@ -104,7 +104,7 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
                         crate::sys::play_cue(false);
                     }
                     post_live(&app, id, &control, |app| {
-                        crate::show(app, crate::Phase::Working, "Claude 定稿中・再點一下取消", "", false);
+                        crate::show(app, crate::Phase::Working, "Claude 定稿中・可按「取消」", "", false);
                     })
                 }
                 Update::Preview(value) => {
@@ -165,7 +165,7 @@ pub(crate) fn start_round(app: &AppHandle, prefs: &Settings) -> bool {
                     let (state, warning, usual) = if control.recording() {
                         (crate::Phase::Recording, "Claude 回報辨識問題，繼續錄音", "Claude 錄音中")
                     } else {
-                        (crate::Phase::Working, "Claude 回報辨識問題，仍在定稿", "Claude 定稿中・再點一下取消")
+                        (crate::Phase::Working, "Claude 回報辨識問題，仍在定稿", "Claude 定稿中・可按「取消」")
                     };
                     post_live(&app, id, &control, move |app| {
                         // Back to the recording mark if the round is still running then.

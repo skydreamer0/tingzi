@@ -122,7 +122,7 @@ const verify = String.raw`
       'a retry in the slim outline keeps only its discard button');
     check(getComputedStyle(document.querySelector('.key-base')).display === 'none', 'the mark drops its keycap');
     emit('alert', false);
-    show('working', '辨識中・再點一下取消');
+    show('working', '辨識中・可按「取消」');
     check(current() === '辨識中' && mic.getAttribute('aria-label') === '取消辨識', 'working phase or accessible action lost');
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
       check(getComputedStyle(document.querySelector('.key-bar')).animationName === 'none', 'reduced motion still animates the key');

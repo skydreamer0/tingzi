@@ -692,6 +692,11 @@ pub fn keep_on_top(_window: &tauri::WebviewWindow) -> bool {
     false
 }
 
+/// Tauri moves and resizes in two steps here; the caller does that when this returns false.
+pub fn set_frame(_window: &tauri::WebviewWindow, _at: (i32, i32), _size: (i32, i32)) -> bool {
+    false
+}
+
 /// Keep the user's typing target key. Tao's ordinary show() makes the capsule key as well.
 pub fn reveal(window: &tauri::WebviewWindow) {
     let capsule = window.clone();
@@ -833,7 +838,11 @@ pub fn store_zhuyin_choices(_layout: u32, _staged: u32, _candidate_size: u32, _l
     Ok(())
 }
 
-pub fn share_with_text_service(_simplified: bool, _appearance: u32) -> std::io::Result<()> {
+pub fn shared_script() -> Option<bool> {
+    None
+}
+
+pub fn share_with_text_service(_simplified: bool, _chosen: bool, _appearance: u32) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -866,7 +875,7 @@ fn agent(program: &Path) -> String {
 }
 
 // macOS has no separate Zhuyin text service.
-pub fn shared_choices_match(_simplified: bool, _appearance: u32) -> bool { true }
+pub fn shared_choices_match(_simplified: Option<bool>, _appearance: u32) -> bool { true }
 
 pub fn login_state() -> std::io::Result<bool> {
     match std::fs::metadata(agent_file()) {

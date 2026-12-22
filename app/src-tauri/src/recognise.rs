@@ -47,11 +47,11 @@ pub fn problem(engine: Engine, prefs: &Settings) -> Option<String> {
 /// What the window says while `engine` works; a service on this computer counts as local.
 pub fn working_label(engine: Engine, prefs: &Settings) -> &'static str {
     match engine {
-        Engine::Claude => "Claude 線上辨識中・再點一下取消",
-        Engine::Local => "本機辨識中・再點一下取消",
-        Engine::Codex => "Codex 線上辨識中・再點一下取消",
-        Engine::Api if destination(engine, prefs).is_none() => "本機服務辨識中・再點一下取消",
-        Engine::Api => "線上辨識中・再點一下取消",
+        Engine::Claude => "Claude 線上辨識中・可按「取消」",
+        Engine::Local => "本機辨識中・可按「取消」",
+        Engine::Codex => "Codex 線上辨識中・可按「取消」",
+        Engine::Api if destination(engine, prefs).is_none() => "本機服務辨識中・可按「取消」",
+        Engine::Api => "線上辨識中・可按「取消」",
     }
 }
 
