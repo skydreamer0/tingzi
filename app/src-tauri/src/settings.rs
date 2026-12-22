@@ -338,6 +338,13 @@ impl Settings {
             .ok()
             .and_then(|text| Self::runtime_choices(&text))
             .unwrap_or_default()
+            .with_script(crate::sys::shared_script())
+    }
+
+    /// 輸出文字 is one choice shared with the Zhuyin status bar, which stores only its own copy, so that
+    /// copy wins over the file when there is one.
+    fn with_script(self, shared: Option<bool>) -> Self {
+        Self { simplified: shared.unwrap_or(self.simplified), ..self }
     }
 
     fn runtime_choices(text: &str) -> Option<Self> {
@@ -444,7 +451,7 @@ impl Settings {
     /// Use this strict path before changing any live shortcut. The more lenient
     /// load() is only the runtime fallback, never permission to replace a file.
     pub fn load_for_edit() -> io::Result<Self> {
-        Self::read_for_edit(&Self::file()).map(|(_, prefs)| prefs)
+        Self::read_for_edit(&Self::file()).map(|(_, prefs)| prefs.with_script(crate::sys::shared_script()))
     }
 
     fn read_for_edit(file: &Path) -> io::Result<(serde_json::Value, Self)> {
@@ -477,7 +484,8 @@ impl Settings {
         if !self.write_file(false)? {
             return Err(io::Error::other("settings readback failed"));
         }
-        crate::sys::share_with_text_service(self.simplified, self.appearance)
+        // An unrelated operation never replaces the script; the status bar may have changed it since.
+        crate::sys::share_with_text_service(self.simplified, false, self.appearance)
     }
 
     /// Err means the replace did not happen; false means it happened but could not be verified.
@@ -498,6 +506,7 @@ impl Settings {
         form.claude_dictation = before.claude_dictation.clone();
         if !from_settings_page {
             // An unrelated operation (e.g. deleting a model) may hold an older settings snapshot.
+            form.simplified = before.simplified;
             form.keep_history = before.keep_history;
             form.keep_claude_history = before.keep_claude_history;
             form.right_alt_tap = before.right_alt_tap;
@@ -553,6 +562,28 @@ mod tests {
             assert_eq!(prefs.float_visibility, mode);
             assert!(prefs.float_captions);
         }
+    }
+
+    #[test]
+    fn the_script_chosen_on_the_status_bar_wins_over_the_file() {
+        let file = Settings::default();
+        assert!(!file.clone().with_script(None).simplified);
+        assert!(file.with_script(Some(true)).simplified);
+        let file = Settings { simplified: true, ..Settings::default() };
+        assert!(file.clone().with_script(None).simplified);
+        assert!(!file.with_script(Some(false)).simplified);
+    }
+
+    #[test]
+    fn only_the_settings_page_changes_the_stored_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let stale = Settings::default();
+        assert!(Settings { simplified: true, ..stale.clone() }.store_file_at(&file, true).unwrap());
+        assert!(stale.store_file_at(&file, false).unwrap());
+        assert!(Settings::read_for_edit(&file).unwrap().1.simplified);
+        assert!(stale.store_file_at(&file, true).unwrap());
+        assert!(!Settings::read_for_edit(&file).unwrap().1.simplified);
     }
 
     #[test]

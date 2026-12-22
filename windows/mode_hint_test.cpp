@@ -225,6 +225,7 @@ struct Owner:ModeOwner {
     InputMode inputMode() const override {return mode;}
     void chooseChinese(bool on) override {mode.chinese=on;}
     void chooseFullWidth(bool on) override {mode.fullWidth=on;}
+    void chooseSimplified(bool on) override {mode.simplified=on;}
     void chooseStatusHint(StatusHint hint) override {saveStatusHint(hint);}
 };
 struct SavedStatusBar {
