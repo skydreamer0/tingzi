@@ -787,7 +787,7 @@ int wmain(int argc,wchar_t** argv) {
                 for(size_t n=0;n<=i;++n)open.press(jump);
                 const auto shown=open.displayRuns();
                 expect(shown.before+shown.active+shown.after==sentence,"opening the list changes nothing in the sentence");
-                Input kept=open,changed=open,near=open,back=open;
+                Input kept=open,changed=open,similar=open,back=open;
                 kept.press('1');
                 expect(kept.preview()==sentence,"keeping the text shown changes nothing in the sentence");
                 const auto left=kept.doubts();
@@ -797,8 +797,8 @@ int wmain(int argc,wchar_t** argv) {
                 changed.press('2');
                 Text wanted=sentence;wanted.replace(marks[i].at,marks[i].count,marks[i].other);
                 expect(changed.preview()==wanted,"the runner-up replaces only the text it was offered for");
-                near.press(VK_TAB);near.press('1');
-                expect(near.preview().substr(0,marks[i].at)==sentence.substr(0,marks[i].at) && near.preview().substr(marks[i].at+1)==sentence.substr(marks[i].at+1),"a near-sounding character replaces only one");
+                similar.press(VK_TAB);similar.press('1');
+                expect(similar.preview().substr(0,marks[i].at)==sentence.substr(0,marks[i].at) && similar.preview().substr(marks[i].at+1)==sentence.substr(marks[i].at+1),"a near-sounding character replaces only one");
                 back.press('1');back.press(VK_BACK);
                 if(marks[i].at+marks[i].count<sentence.size())expect(back.preview().size()+1==sentence.size(),"Backspace still deletes the last character at once");
             }
