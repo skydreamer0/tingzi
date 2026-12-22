@@ -8,6 +8,8 @@
 
 ## [尚未發行]
 
+## [0.13.0] - 2026-12-22
+
 ### 變更
 
 - 錄音浮窗的圓形圖示和細條改成一個小小的聽字圖示（約 16×14 像素），圖示本身就是按鈕。平常是半透明的灰色，滑鼠停在上面時變清楚；收音時轉紅，四筆直畫隨音量高低；辨識時是靛色，亮光沿著筆畫經過。錄音前後大小和位置都不變，原本的細條、打勾和展開動畫都移除。可以按的範圍比看到的大（約 48×24）。
@@ -293,7 +295,8 @@
 - 語音：以自訂詞校正同音字、取代規則，以及依程式套用不同設定。
 - 語音：保留最近 50 則辨識紀錄，Alt＋Shift＋Z 可以再次貼上上一則。
 
-[尚未發行]: https://github.com/skydreamer0/tingzi/compare/v0.12.1...HEAD
+[尚未發行]: https://github.com/skydreamer0/tingzi/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/skydreamer0/tingzi/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/skydreamer0/tingzi/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/skydreamer0/tingzi/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/skydreamer0/tingzi/compare/v0.10.0...v0.11.0
