@@ -56,11 +56,11 @@ static bool send(ITfKeyEventSink* sink,TestContext& c,WPARAM key,bool expectOffe
 
 static bool sequence(ITfKeyEventSink* sink,TestContext& c,const std::string& value){
     static const std::map<std::string,WPARAM> commands={{"DOWN",VK_DOWN},{"SPACE",VK_SPACE},{"PAGE",VK_NEXT},
-        {"BACK",VK_BACK},{"LEFT",VK_LEFT},{"END",VK_END},{"SHIFT_COMMA",VK_OEM_COMMA}};
+        {"BACK",VK_BACK},{"LEFT",VK_LEFT},{"END",VK_END},{"SHIFT_COMMA",VK_OEM_COMMA},{"SHIFT_TAB",VK_TAB}};
     std::istringstream words(value);
     for(std::string word;words>>word;){
         if(auto i=commands.find(word);i!=commands.end()){
-            modifier=word=="SHIFT_COMMA"?VK_SHIFT:0;
+            modifier=word.rfind("SHIFT_",0)==0?VK_SHIFT:0;
             const bool ok=send(sink,c,i->second);modifier=0;
             if(!ok)return false;
         }else for(unsigned char key:word){

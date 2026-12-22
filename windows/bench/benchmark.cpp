@@ -27,6 +27,8 @@ struct Case { Text category, text, reading, note; };
 struct Tally {
     size_t cases=0, sentences=0, characters=0, correctCharacters=0, wrong=0, reachable=0;
 };
+// How well the stretches marked as in doubt point at the characters that are wrong.
+struct Marks { size_t wrong=0, wrongMarked=0, stretches=0, stretchesWrong=0, runnerUpRight=0, clean=0, cleanMarked=0; };
 struct Piece { bool latin; Text text; std::vector<Text> syllables; };
 
 std::vector<Text> fields(const Text& line,wchar_t mark){
@@ -149,6 +151,7 @@ int wmain(int argc,wchar_t** argv){
 
     using Clock=std::chrono::steady_clock;
     std::map<std::pair<std::string,std::string>,Tally> tallies;
+    std::map<std::pair<std::string,std::string>,Marks> marking;
     std::vector<double> keyTimes;
     std::ostringstream misses;
     for(Segmenter mode:{Segmenter::Path,Segmenter::Staged}){
@@ -166,17 +169,30 @@ int wmain(int argc,wchar_t** argv){
                     const auto start=Clock::now();
                     input.press(key);
                     const Text shown=input.preview();
+                    (void)input.displayRuns();
                     keyTimes.push_back(std::chrono::duration<double,std::milli>(Clock::now()-start).count());
                     (void)shown;
                 }
                 const Text part=input.preview();
                 // The intended characters for this piece, by position in the whole sentence.
                 const Text want=plainWant.substr((std::min)(got.size(),plainWant.size()),part.size());
-                if(part.size()==piece.syllables.size() && want.size()==part.size())
+                if(part.size()==piece.syllables.size() && want.size()==part.size()){
                     for(size_t i=0;i<part.size();++i)if(part[i]!=want[i]){
                         ++wrong;
                         if(reachable(d,mode,layout,keys,i,part.size(),want))++reach;
                     }
+                    auto& marks=marking[{name(mode),narrow(c.category)}];
+                    const auto doubts=input.doubts();
+                    for(size_t i=0;i<part.size();++i)if(part[i]!=want[i])++marks.wrong;
+                    for(const auto& doubt:doubts){
+                        size_t off=0;
+                        for(size_t i=0;i<doubt.count;++i)if(part[doubt.at+i]!=want[doubt.at+i])++off;
+                        ++marks.stretches;marks.wrongMarked+=off;
+                        if(off)++marks.stretchesWrong;
+                        if(off && want.compare(doubt.at,doubt.count,doubt.other)==0)++marks.runnerUpRight;
+                    }
+                    if(part==want){++marks.clean;if(!doubts.empty())++marks.cleanMarked;}
+                }
                 got+=part;
             }
             if(!known)std::cerr<<"unknown Zhuyin in: "<<narrow(c.text)<<"\n";
@@ -198,6 +214,10 @@ int wmain(int argc,wchar_t** argv){
                  <<t.correctCharacters<<"/"<<t.characters<<" ("<<100.0*t.correctCharacters/t.characters<<"%) | "
                  <<t.reachable<<"/"<<t.wrong<<" |\n";
     }
+    std::cout<<"\n## Characters marked as in doubt\n\n| segmenter | category | wrong characters marked | marks on a wrong character | of those, runner-up right | right phrases with a mark |\n|---|---|---|---|---|---|\n";
+    for(const auto& [key,m]:marking)
+        std::cout<<"| "<<key.first<<" | "<<key.second<<" | "<<m.wrongMarked<<"/"<<m.wrong<<" | "<<m.stretchesWrong<<"/"<<m.stretches<<" | "
+                 <<m.runnerUpRight<<"/"<<m.stretchesWrong<<" | "<<m.cleanMarked<<"/"<<m.clean<<" |\n";
     std::sort(keyTimes.begin(),keyTimes.end());
     auto at=[&](double share){return keyTimes[(std::min)(keyTimes.size()-1,size_t(share*keyTimes.size()))];};
     std::cout<<std::setprecision(3)<<"\nPer key, in ms: median "<<at(0.5)<<", 95th percentile "<<at(0.95)<<", slowest "<<keyTimes.back()

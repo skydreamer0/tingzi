@@ -64,6 +64,9 @@ inline bool configuredSimplifiedOutput() {
 inline constexpr double userPhraseScore=-2.0;
 // Low enough that a template is offered in the list and never chosen for the sentence.
 inline constexpr double templateScore=-100.0;
+// A character is in doubt when the best sentence with another character in its place scores within this
+// much of the one shown, in powers of ten. The benchmark reports what the value marks and misses.
+inline constexpr double doubtMargin=0.5;
 struct WordSpan { size_t at, count; int weight; Text text; };
 // A later word must lead by this much before it displaces an earlier one.
 inline constexpr int displaceMargin=3;
@@ -505,6 +508,10 @@ class Input {
     // A stretch of the sentence the user has settled: `count` syllables from `at`, shown as `text`.
     // Settled stretches may sit anywhere; everything between them is converted automatically.
     struct Segment { size_t at; Text text; size_t count; std::optional<Correction> correction; bool picked=false; };
+public:
+    // `count` syllables from `at` shown as `text`, where `other` is nearly as likely.
+    struct Doubt { size_t at, count; Text text, other; };
+private:
     // One piece of the converted sentence.
     struct Span { Text text; size_t count; };
     const Dictionary& dict;
@@ -537,6 +544,8 @@ class Input {
     const SimilarSymbols* similarGroup=nullptr;
     // The syllable whose character is being chosen while the list is open.
     size_t target=0;
+    // Set while the list is open on a stretch in doubt: its text and the runner-up lead the list.
+    std::optional<Doubt> doubt;
     // True when the user moved the caret to reach the target, rather than choosing from the left.
     bool targetByCaret=false;
     // Where typing and deleting happen, counted in syllables. Unset means the end of the sentence.
@@ -560,7 +569,7 @@ class Input {
     static bool letter(const Text& syllable){return !syllable.empty() && syllable[0]==letterMark;}
     static bool literalSyllable(const Text& syllable){return symbol(syllable) || letter(syllable);}
     bool hasLetters() const {return std::any_of(syllables.begin(),syllables.end(),letter);}
-    void leavePicking(){picking=false;page=0;highlighted=0;nearMode=symbolMode=recallMode=false;symbolGroup=0;symbolTarget.reset();similarGroup=nullptr;}
+    void leavePicking(){picking=false;page=0;highlighted=0;nearMode=symbolMode=recallMode=false;symbolGroup=0;symbolTarget.reset();similarGroup=nullptr;doubt.reset();}
     std::optional<size_t> symbolBeforeCaret() const {
         const size_t at=caret.value_or(syllables.size());
         if(!raw.empty() || !at || !symbol(syllables[at-1]))return {};
@@ -695,15 +704,31 @@ class Input {
         list.erase(std::remove_if(list.begin(),list.end(),[&](const Choice& word){return word.count>limit;}),list.end());
         return list;
     }
-    // The most likely sentence from `pos` on. Each word counts for how common it is, plus a bonus when the
-    // word before it is one it often follows, so the choice of a word depends on its neighbour.
-    std::vector<Span> highestPath(size_t pos,size_t* firstLength=nullptr) const {
-        const size_t len=syllables.size();
-        struct Edge { size_t count; Text text; double best; int back; unsigned long long hash; };
-        std::vector<Edge> edges;
+    // Every way to cut the syllables from a position on into words. An edge is one word; `best` is the score
+    // of the best sentence up to and including it, `rest` that of the best continuation after it.
+    struct Edge { size_t at, count; Text text; double score, best; int back; unsigned long long hash; double rest=0; int next=-1; };
+    struct Lattice {
+        std::vector<Edge> edges; // ordered by where they start
         // For each position, the words that end there, and the best of them.
-        std::vector<std::vector<int>> ending(len+1);
-        std::vector<int> strongest(len+1,-1);
+        std::vector<std::vector<int>> ending;
+        std::vector<int> strongest;
+    };
+    // The words that favour the word at `at`; none beside English letters.
+    const Dictionary::Followers* favouredBefore(size_t at,size_t from,unsigned long long hash) const {
+        return letter(syllables[at]) || (at>from && letter(syllables[at-1]))?nullptr:dict.followers(hash);
+    }
+    static double pairBonus(const Dictionary::Followers& favoured,unsigned long long first){
+        const auto found=std::lower_bound(favoured.begin(),favoured.end(),std::make_pair(first,0.0f));
+        return found==favoured.end() || found->first!=first?0.0:found->second;
+    }
+    // Each word counts for how common it is, plus a bonus when the word before it is one it often
+    // follows, so the choice of a word depends on its neighbour.
+    Lattice lattice(size_t pos) const {
+        const size_t len=syllables.size();
+        Lattice net;
+        auto& edges=net.edges;
+        net.ending.resize(len+1);
+        net.strongest.assign(len+1,-1);
         std::vector<char> reached(len+1,0);
         if(pos<=len)reached[pos]=1;
         for(size_t at=pos;at<len;++at){
@@ -714,32 +739,54 @@ class Input {
                 const bool head=seg->at==at;
                 options.push_back({head?seg->text:Text(),head?seg->count:1,0.0});
             } else options=wordsFor(at);
-            const auto& before=ending[at];
-            const bool atLetterBoundary=letter(syllables[at]) || (at>pos && letter(syllables[at-1]));
+            const auto& before=net.ending[at];
             for(auto& term:options){
                 const unsigned long long hash=Dictionary::wordHash(term.text);
                 double lead=0;int back=-1;
                 if(!before.empty()){
-                    back=strongest[at];lead=edges[back].best;
-                    if(const auto* favoured=atLetterBoundary?nullptr:dict.followers(hash)){
+                    back=net.strongest[at];lead=edges[back].best;
+                    if(const auto* favoured=favouredBefore(at,pos,hash)){
                         for(int candidate:before){
-                            const auto found=std::lower_bound(favoured->begin(),favoured->end(),std::make_pair(edges[candidate].hash,0.0f));
-                            if(found==favoured->end() || found->first!=edges[candidate].hash)continue;
-                            const double total=edges[candidate].best+found->second;
+                            const double total=edges[candidate].best+pairBonus(*favoured,edges[candidate].hash);
                             if(total>lead){lead=total;back=candidate;}
                         }
                     }
                 }
                 const size_t next=at+term.count;
                 const int index=int(edges.size());
-                edges.push_back({term.count,std::move(term.text),term.score+lead,back,hash});
-                ending[next].push_back(index);
-                if(strongest[next]<0 || edges[index].best>edges[strongest[next]].best)strongest[next]=index;
+                edges.push_back({at,term.count,std::move(term.text),term.score,term.score+lead,back,hash});
+                net.ending[next].push_back(index);
+                if(net.strongest[next]<0 || edges[index].best>edges[net.strongest[next]].best)net.strongest[next]=index;
                 reached[next]=1;
             }
         }
+        return net;
+    }
+    // Fills in `rest` and `next`, so that best+rest is the score of the best sentence through a word.
+    void lookAhead(Lattice& net,size_t pos) const {
+        auto& edges=net.edges;
+        size_t end=edges.size();
+        while(end){
+            const size_t at=edges[end-1].at;
+            size_t begin=end;
+            while(begin && edges[begin-1].at==at)--begin;
+            int strongest=int(begin);
+            auto from=[&](int i){return edges[i].score+edges[i].rest;};
+            for(size_t i=begin;i<end;++i)if(from(int(i))>from(strongest))strongest=int(i);
+            for(int before:net.ending[at]){edges[before].rest=from(strongest);edges[before].next=strongest;}
+            for(size_t i=begin;i<end;++i)if(const auto* favoured=favouredBefore(at,pos,edges[i].hash))
+                for(int before:net.ending[at]){
+                    const double total=from(int(i))+pairBonus(*favoured,edges[before].hash);
+                    if(total>edges[before].rest){edges[before].rest=total;edges[before].next=int(i);}
+                }
+            end=begin;
+        }
+    }
+    // The most likely sentence from `pos` on.
+    std::vector<Span> highestPath(size_t pos,size_t* firstLength=nullptr) const {
+        const Lattice net=lattice(pos);
         std::vector<Span> spans;
-        for(int at=strongest[len];at>=0;at=edges[at].back)spans.push_back({edges[at].text,edges[at].count});
+        for(int at=net.strongest[syllables.size()];at>=0;at=net.edges[at].back)spans.push_back({net.edges[at].text,net.edges[at].count});
         std::reverse(spans.begin(),spans.end());
         if(firstLength)*firstLength=spans.empty()?0:spans.front().count;
         return spans;
@@ -980,6 +1027,21 @@ class Input {
         if(const Segment* seg=owner(pos))pos=seg->at;
         target=pos;targetByCaret=byCaret;page=0;highlighted=0;picking=true;
     }
+    // Opens the list on the first stretch in doubt, or on the one after the list already open; past the
+    // last it starts over. Leaves everything as it is when nothing is in doubt.
+    void nextDoubt(){
+        const auto all=doubts();
+        if(all.empty())return;
+        auto next=all.begin();
+        if(picking){
+            next=std::find_if(all.begin(),all.end(),[&](const Doubt& d){return d.at>target;});
+            if(next==all.end())next=all.begin();
+        }
+        const Doubt found=*next;
+        leavePicking();
+        openList(found.at,true);
+        doubt=found;
+    }
 public:
     explicit Input(const Dictionary& d):dict(d){}
     void setUserWords(std::shared_ptr<const Dictionary::UserPhrases> words){userWords=std::move(words);}
@@ -1016,8 +1078,34 @@ public:
     }
     // True when the caret sits inside the sentence rather than at its end.
     bool caretInside() const {return caret.has_value();}
-    struct DisplayRuns { Text before, active, after; };
+    struct DisplayRuns {
+        Text before, active, after;
+        // Stretches in doubt, as positions and lengths within `before` and `after`.
+        std::vector<std::pair<size_t,size_t>> doubtsBefore, doubtsAfter;
+    };
     DisplayRuns displayRuns() const {
+        auto runs=textRuns();
+        const auto all=doubts();
+        if(all.empty())return runs;
+        // The list may preview another sentence than the one judged; only text that is the same is marked.
+        Text sentence;
+        std::vector<size_t> starts; // where each syllable's text begins
+        for(const auto& span:convert(0)){
+            for(size_t i=0;i<span.count;++i)starts.push_back(sentence.size()+(std::min)(i,span.text.size()));
+            sentence+=span.text;
+        }
+        const bool head=sentence.compare(0,runs.before.size(),runs.before)==0;
+        const size_t tail=sentence.size()-(std::min)(sentence.size(),runs.after.size());
+        const bool same=sentence.compare(tail,Text::npos,runs.after)==0;
+        for(const auto& d:all){
+            const size_t from=starts[d.at],end=from+d.count;
+            if(head && end<=runs.before.size())runs.doubtsBefore.push_back({from,d.count});
+            else if(same && from>=tail)runs.doubtsAfter.push_back({from-tail,d.count});
+        }
+        return runs;
+    }
+private:
+    DisplayRuns textRuns() const {
         if (picking) {
             auto list=choices();
             if(recallMode && highlighted<list.size())return {{},list[highlighted].text,{}};
@@ -1034,6 +1122,49 @@ public:
         }
         if(caret)return {cut(*caret,false),dict.reading(raw),cut(*caret,true)};
         return {best(0),dict.reading(raw),{}};
+    }
+public:
+    // The stretches of the sentence the engine is unsure of, from the left. What the user settled or
+    // taught is never in doubt, nor is a syllable on its own, which nothing can tell apart yet.
+    std::vector<Doubt> doubts() const {
+        const size_t len=syllables.size();
+        if(len<2)return {};
+        // The characters shown, 0 where there is nothing to doubt.
+        Text shown(len,L'\0'),left;
+        size_t at=0;
+        for(const auto& span:convert(0)){
+            if(!owner(at) && !literalSyllable(syllables[at]) && span.text.size()==span.count)
+                for(size_t i=0;i<span.count;++i)
+                    if(preferred(left+span.text.substr(0,i),at+i)!=span.text.substr(i,1))shown[at+i]=span.text[i];
+            if(letter(syllables[at]))left.clear();else left+=span.text;
+            at+=span.count;
+        }
+        Lattice net=lattice(0);
+        lookAhead(net,0);
+        constexpr double none=-1e9;
+        std::vector<double> same(len,none),best(len,none);
+        std::vector<int> rival(len,-1);
+        for(size_t i=0;i<net.edges.size();++i){
+            const Edge& edge=net.edges[i];
+            if(edge.text.size()!=edge.count)continue;
+            const double total=edge.best+edge.rest;
+            for(size_t k=0;k<edge.count;++k){
+                const size_t spot=edge.at+k;
+                if(edge.text[k]==shown[spot])same[spot]=(std::max)(same[spot],total);
+                else if(total>best[spot]){best[spot]=total;rival[spot]=int(i);}
+            }
+        }
+        std::vector<Doubt> found;
+        for(at=0;at<len;++at){
+            if(!shown[at] || rival[at]<0 || best[at]<=same[at]-doubtMargin)continue;
+            // Characters that change together with this one, as one word, are one doubt.
+            const Edge& edge=net.edges[rival[at]];
+            size_t end=at+1;
+            while(end<edge.at+edge.count && shown[end] && edge.text[end-edge.at]!=shown[end])++end;
+            found.push_back({at,end-at,shown.substr(at,end-at),edge.text.substr(at-edge.at,end-at)});
+            at=end-1;
+        }
+        return found;
     }
     std::vector<Choice> choices() const {return choices(true);}
     // With `favoredFirst` false, the order before the user's own picks are moved forward.
@@ -1098,6 +1229,17 @@ public:
             if(favoredFirst)favor(result,pos,1);
             return result;
         }
+        if(doubt){
+            // The text shown first, so that 1 keeps it, then the runner-up; the rest of the sentence stays out of it.
+            result.push_back({doubt->text,doubt->count});
+            result.push_back({doubt->other,doubt->count});
+            auto options=wordsFor(pos);
+            std::stable_sort(options.begin(),options.end(),[](const Choice& a,const Choice& b){return a.count>b.count;});
+            for(const auto& word:options)
+                if(std::none_of(result.begin(),result.end(),[&](const Choice& item){return item.count==word.count && item.text==word.text;}))result.push_back(word);
+            if(favoredFirst)favor(result,pos,doubt->count==1?1:2);
+            return result;
+        }
         // Everything up to the next settled stretch can be taken at once.
         const auto limit=syllables.begin()+nextSettled(pos);
         const size_t room=std::find_if(syllables.begin()+pos,limit,letter)-(syllables.begin()+pos);
@@ -1136,7 +1278,7 @@ public:
         if(similarGroup)return L"相似符號";
         if(symbolMode)return Text(L"符號・")+symbolGroups[symbolGroup].name+L" "+
             std::to_wstring(symbolGroup+1)+L"/"+std::to_wstring(std::size(symbolGroups))+L"（Tab 換類別）";
-        return nearMode?L"近音字":L"注音選字";
+        return nearMode?L"近音字":doubt?L"可能選錯的字":L"注音選字";
     }
     // Runs of characters the user picked one by one, which are not yet a word in the list.
     std::vector<NewWord> newWords() const {
@@ -1176,10 +1318,10 @@ public:
         }
         const bool shifted=(key&shiftKey)!=0; key&=0xffff;
         if(picking){
-            if(shifted)return symbolMode && key==VK_TAB;
+            if(shifted)return key==VK_TAB && !recallMode;
             return (key>='1' && key<='9') || key==VK_NEXT || key==VK_PRIOR || key==VK_UP || key==VK_DOWN || key==VK_LEFT || key==VK_RIGHT || key==VK_SPACE || key==VK_ESCAPE || key==VK_RETURN || key==VK_BACK || key==VK_TAB;
         }
-        if(shifted) return !punctuation(key,true,layout).empty() || (active() && (key==VK_RETURN || (key>='A' && key<='Z')));
+        if(shifted) return !punctuation(key,true,layout).empty() || (active() && (key==VK_RETURN || key==VK_TAB || (key>='A' && key<='Z')));
         if(dict.keys.count(codeKey(key,layout))) return true;
         if(!punctuation(key,false,layout).empty() || key==VK_OEM_3) return true;
         if(key==VK_UP && (symbolBeforeCaret() || hasLetters()))return true;
@@ -1216,6 +1358,10 @@ public:
         }
         const bool shifted=(key&shiftKey)!=0; key&=0xffff;
         if(key==VK_ESCAPE) { if(picking)leavePicking(); else clear(); return {}; }
+        if(shifted && key==VK_TAB && !symbolMode){
+            if(!raw.empty() && !finishSyllable())return {};
+            nextDoubt();return {};
+        }
         if(picking) {
             auto list=choices();
             if(list.empty()){leavePicking();return {};}

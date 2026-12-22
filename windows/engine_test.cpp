@@ -710,5 +710,56 @@ int wmain(int argc,wchar_t** argv) {
         for(const char* k="SU3CL3";*k;++k)custom.press((WPARAM)*k);
         expect(custom.press(VK_RETURN)==L"擬好","a user phrase outranks the bundled word");
     }
+    {
+        // Characters in doubt: marked, and Shift+Tab goes from one to the next.
+        Input custom(d);custom.setSegmenter(Segmenter::Path);custom.setLayout(KeyLayout::Standard);custom.setSimplifiedOutput(false);
+        auto type=[&](const char* keys){for(const char* k=keys;*k;++k)custom.press((WPARAM)*k);};
+        const WPARAM jump=shiftKey|VK_TAB;
+        expect(!custom.wants(jump),"Shift+Tab belongs to the program when nothing is being typed");
+        type("5 ");
+        expect(custom.doubts().empty(),"one syllable on its own is not marked");
+        custom.clear();type("SU3CL3");
+        expect(custom.doubts().empty() && custom.wants(jump),"a clear word is not marked");
+        custom.press(jump);
+        expect(!custom.selecting() && custom.preview()==L"你好","Shift+Tab with nothing in doubt changes nothing");
+        custom.clear();type("5K45 ");
+        auto found=custom.doubts();
+        expect(found.size()==1 && found[0].at==1 && found[0].count==1 && found[0].text==L"隻" && found[0].other==L"支","two characters equally likely are in doubt");
+        auto marked=custom.displayRuns();
+        expect(marked.before==L"這隻" && marked.doubtsBefore==std::vector<std::pair<size_t,size_t>>{{1,1}} && marked.doubtsAfter.empty(),"the character in doubt is marked where it shows");
+        custom.press(VK_HOME);marked=custom.displayRuns();
+        expect(marked.doubtsBefore.empty() && marked.doubtsAfter==std::vector<std::pair<size_t,size_t>>{{1,1}},"the mark follows the text after the caret");
+        custom.clear();type("5K45 ");custom.press(jump);
+        auto list=custom.choices();
+        expect(custom.selecting() && list.size()>2 && list[0].text==L"隻" && list[1].text==L"支","the list starts with the text shown and the runner-up");
+        custom.press('2');
+        expect(!custom.selecting() && custom.preview()==L"這支" && custom.doubts().empty(),"a choice settles the doubt");
+        custom.clear();type("5K45 ");custom.press(jump);custom.press('1');
+        expect(custom.preview()==L"這隻" && custom.doubts().empty(),"keeping the text shown settles it too");
+        auto sister=[&]{
+            custom.clear();type("W8 G4JI32K7");
+            for(int i=0;i<2;++i){type("RU");custom.press(VK_OEM_COMMA);type("3");}
+        };
+        sister();found=custom.doubts();
+        expect(custom.preview()==L"他是我的姊姊" && found.size()==2 && found[0].at==0 && found[1].at==4 && found[1].count==2 && found[1].other==L"姐姐","characters that change together are one stretch");
+        custom.press(jump);auto runs=custom.displayRuns();
+        expect(runs.active==L"他" && runs.before.empty() && runs.after==L"是我的姊姊","Shift+Tab opens the first doubt");
+        custom.press(jump);runs=custom.displayRuns();
+        expect(runs.before==L"他是我的" && runs.active==L"姊姊" && custom.choices()[1].text==L"姐姐","again goes to the next one");
+        custom.press(jump);
+        expect(custom.displayRuns().active==L"他","after the last it starts over");
+        custom.press('1');
+        expect(custom.doubts().size()==1 && custom.preview()==L"他是我的姊姊","keeping one leaves the others in doubt");
+        custom.press(jump);custom.press('2');
+        expect(custom.doubts().empty() && custom.press(VK_RETURN)==L"他是我的姐姐","and only the chosen stretch changes");
+        custom.setPreferences(std::make_shared<const Preferences>());
+        type("5K45 ");custom.press(jump);custom.press('2');
+        const auto edits=custom.corrections();
+        expect(edits.size()==1 && edits[0].key==LearnKey{L"這",L"ㄓ"} && edits[0].choice==L"支","a fix made this way is learned like any other");
+        custom.clear();custom.setPreferences(std::make_shared<const Preferences>(Preferences{{{L"這",L"ㄓ"},L"支"}}));
+        type("5K45 ");
+        expect(custom.preview()==L"這支" && custom.doubts().empty(),"what the user taught is not marked");
+        custom.clear();
+    }
     return 0;
 }
