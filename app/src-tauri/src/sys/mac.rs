@@ -705,6 +705,11 @@ pub fn reveal(window: &tauri::WebviewWindow) {
     });
 }
 
+/// AppKit orders the capsule out through the existing Tauri path.
+pub fn conceal(window: &tauri::WebviewWindow) {
+    let _ = window.hide();
+}
+
 // ---- One running copy
 
 /// The socket the running copy listens on, named after the single-instance name.
