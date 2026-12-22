@@ -417,6 +417,7 @@ pub fn hide(app: &AppHandle) {
     let _ = app.run_on_main_thread(move || {
         if !claim_hide(&ROUND, round, shown, SHOWN.load(Ordering::SeqCst)) { return; }
         if let Some(window) = handle.get_webview_window("capsule") {
+            crate::deliver::hand_back(&window);
             crate::sys::conceal(&window);
         }
         // Clear the last page frame so the next small pill can fade in afresh.
@@ -424,8 +425,15 @@ pub fn hide(app: &AppHandle) {
     });
 }
 
+/// Gives the keyboard back to where the user was, if clicking this window took it away.
+pub fn hand_back(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("capsule") { crate::deliver::hand_back(&window); }
+}
+
 /// Settle after cancellation, explicit dismissal or successful insertion.
 pub fn rest(app: &AppHandle) {
+    // The mark that stays on screen must not keep the keyboard either.
+    hand_back(app);
     match visibility(app) {
         FloatVisibility::Always | FloatVisibility::Follow => {
             ROUND.fetch_add(1, Ordering::SeqCst);

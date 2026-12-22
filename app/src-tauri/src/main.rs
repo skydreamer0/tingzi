@@ -1252,6 +1252,8 @@ fn toggle_with(app: &AppHandle, from_alt_tap: bool) {
     if state == Phase::Retry {
         let kept = session.kept.lock().unwrap().take();
         if let Some((wav, choices)) = kept {
+            // The retry button took the keyboard; the user can go on typing while the recording is recognised.
+            layout::hand_back(app);
             recognise(app, Sound::Wav(wav), Engine::Local, Some(deliver::target()), Some(choices));
             return;
         }
@@ -2206,7 +2208,7 @@ fn main() {
         .setup(move |app| {
             report::note(format!("聽字 {} 啟動，{}", env!("CARGO_PKG_VERSION"), sys::system_version()));
             sys::prepare(app);
-            deliver::watch();
+            deliver::watch(app.get_webview_window("capsule").map_or(0, |window| sys::window_id(&window)));
             layout::keep(app.handle().clone());
             layout::rest(app.handle());
             *app.state::<Session>().state.lock().unwrap() = Phase::Idle;

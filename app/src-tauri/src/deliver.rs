@@ -120,6 +120,9 @@ impl Spot {
 struct Watch {
     /// The last place the keyboard was outside this app.
     outside: Spot,
+    /// The windows the keyboard was in lately, newest first: any but the voice window, this app's settings
+    /// included. Some, such as the Start menu, are gone again by the time the keyboard is handed back.
+    recent: [Spot; 4],
     target: Option<Spot>,
     left: bool,
     field: Option<crate::sys::FieldIdentity>,
@@ -139,13 +142,18 @@ impl Watch {
     }
 }
 
-static WATCH: Mutex<Watch> = Mutex::new(Watch { outside: Spot { window: 0, process: 0, focus: 0 }, target: None, left: false, field: None, blocked: false, generation: 0 });
+static WATCH: Mutex<Watch> = Mutex::new(Watch { outside: Spot { window: 0, process: 0, focus: 0 }, recent: [Spot { window: 0, process: 0, focus: 0 }; 4], target: None, left: false, field: None, blocked: false, generation: 0 });
 
-/// Follows the foreground window for the life of the app.
-pub fn watch() {
-    std::thread::spawn(|| loop {
+/// Follows the foreground window for the life of the app. `capsule` is the voice window, as `sys::window_id` names it.
+pub fn watch(capsule: isize) {
+    std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(100));
         let now = Spot::current();
+        if now.window != capsule && crate::sys::can_return(&now) {
+            if let Ok(mut watch) = WATCH.lock() {
+                visit(&mut watch.recent, now);
+            }
+        }
         if now.window == 0 || now.ours() {
             continue;
         }
@@ -153,6 +161,29 @@ pub fn watch() {
             watch.observe(now);
         }
     });
+}
+
+/// Gives the keyboard back to where the user was before clicking the voice window. Call it before the window
+/// goes, while this program may still choose what is in front. Does nothing when the voice window does not
+/// have the keyboard, so a window the user has since moved to keeps it.
+pub fn hand_back(capsule: &tauri::WebviewWindow) {
+    if !crate::sys::in_front(capsule) { return; }
+    let recent = WATCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).recent;
+    if let Some(spot) = way_back(&recent, crate::sys::can_return) {
+        crate::sys::hand_over(&spot);
+    }
+}
+
+/// Puts the window in use first, once, and forgets the oldest.
+fn visit(recent: &mut [Spot; 4], now: Spot) {
+    let known = recent.iter().position(|spot| spot.window == now.window && spot.process == now.process);
+    recent[..=known.unwrap_or(3)].rotate_right(1);
+    recent[0] = now;
+}
+
+/// The window used last that can still take the keyboard, past a file dialog or Start menu that has closed.
+fn way_back(recent: &[Spot], usable: impl Fn(&Spot) -> bool) -> Option<Spot> {
+    recent.iter().copied().find(|spot| spot.window != 0 && usable(spot))
 }
 
 /// Remembers where the user is typing as recording starts. Clicking the app's own mic button moves
@@ -599,6 +630,31 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
+    fn the_keyboard_goes_back_to_a_window_that_is_still_there() {
+        let settings = Spot { window: 1, process: 2, focus: 3 };
+        let editor = Spot { window: 4, process: 5, focus: 6 };
+        let (search, start) = (Spot { window: 7, process: 8, focus: 9 }, Spot { window: 10, process: 11, focus: 12 });
+        let mut recent = [Spot::default(); 4];
+        assert_eq!(way_back(&recent, |_| true), None);
+        for spot in [settings, editor, search, start] { visit(&mut recent, spot); }
+        assert_eq!(way_back(&recent, |_| true), Some(start));
+        // Both system windows have closed since; the editor before them still takes the keyboard.
+        assert_eq!(way_back(&recent, |spot| *spot != search && *spot != start), Some(editor));
+        assert_eq!(way_back(&recent, |_| false), None);
+    }
+
+    #[test]
+    fn each_window_is_remembered_once_newest_first() {
+        let at = |window, focus| Spot { window, process: 1, focus };
+        let mut recent = [Spot::default(); 4];
+        for spot in [at(1, 1), at(2, 1), at(3, 1), at(1, 2), at(1, 3)] { visit(&mut recent, spot); }
+        assert_eq!(recent, [at(1, 3), at(3, 1), at(2, 1), Spot::default()]);
+        visit(&mut recent, at(4, 1));
+        visit(&mut recent, at(5, 1));
+        assert_eq!(recent, [at(5, 1), at(4, 1), at(1, 3), at(3, 1)]);
+    }
+
+    #[test]
     fn the_mic_button_restores_the_original_target_before_capturing_its_field() {
         use crate::sys::FieldIdentity::Accessibility;
         let original = Spot { window: 10, process: 20, focus: 30 };
@@ -628,7 +684,7 @@ mod tests {
     #[test]
     fn leaving_a_field_and_returning_does_not_restore_automatic_delivery() {
         let original = Spot { window: 10, process: 20, focus: 30 };
-        let mut watch = Watch { outside: original, target: Some(original), left: false, field: None, blocked: false, generation: 1 };
+        let mut watch = Watch { outside: original, recent: [original; 4], target: Some(original), left: false, field: None, blocked: false, generation: 1 };
         watch.observe(original);
         assert!(!watch.left);
         watch.observe(Spot { focus: 31, ..original });
@@ -812,7 +868,7 @@ mod tests {
     #[test]
     fn a_late_write_failure_cannot_revoke_a_new_round_in_the_same_field() {
         let original = Spot { window: 10, process: 20, focus: 30 };
-        let mut watch = Watch { outside: original, target: Some(original), left: false, field: None, blocked: false, generation: 2 };
+        let mut watch = Watch { outside: original, recent: [original; 4], target: Some(original), left: false, field: None, blocked: false, generation: 2 };
         watch.revoke(original, Some(1));
         assert!(!watch.blocked);
         watch.revoke(original, Some(2));
