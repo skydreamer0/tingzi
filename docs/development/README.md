@@ -58,7 +58,15 @@ cargo build --release
 
 `cargo test` 涵蓋貼入規則、簡繁轉換與啟動參數等邏輯。測試成功不代表真實麥克風、線上辨識、Windows 焦點或 TSF 安裝已通過。
 
-要看開發版在做什麼，在 `app/src-tauri` 執行 `dev-run.cmd`（先用 `cargo build` 建出 `target\debug\Tingzi.exe`）。`TINGZI_RECORD_KEY` 有設時，開發版用自己的單一執行個體名稱，因此不會把要求轉給已安裝的浮窗，兩者可同時開著；錄音快捷鍵也換成這個值的第一個英文字母（腳本用 `devbuild`，也就是 `D`），修飾鍵沿用原本儲存的設定，沒設定修飾鍵時用預設的那一組，因此不會和已安裝版本搶同一個鍵。程式停住的原因與離開碼留在同一個視窗裡。
+要看開發版在做什麼，在 `app/src-tauri` 執行 `dev-run.cmd`（先用 `cargo build` 建出 `target\debug\Tingzi.exe`）。腳本用 `TINGZI_RECORD_KEY` 讓開發版使用自己的單一執行個體名稱，不會把要求轉給已安裝的浮窗，兩者可同時開著。程式停住的原因與離開碼留在同一個視窗裡。
+
+未設定 `TINGZI_RECORD_KEY` 時，腳本預設用 `devbuild`，錄音鍵是 `D`。開發版取變數值開頭的英文字母（`A`–`Z`，不分大小寫）當錄音鍵；儲存的修飾鍵若包含 Ctrl、Alt 或 Windows 鍵，就沿用該組合，否則使用預設的 Ctrl＋Alt。單一執行個體名稱分開，並不代表快捷鍵也分開：如果完整組合和已安裝版本相同，就會衝突。聽字也保留 Ctrl＋Alt＋E（語音改寫）、Ctrl＋Alt＋V（貼入草稿）與 Alt＋Shift＋Z（貼上上一則）；如果沿用的修飾鍵會組成其中一組，請改選其他字母。例如，在命令提示字元中把錄音鍵改成 `T`：
+
+```bat
+set "TINGZI_RECORD_KEY=T"
+dev-run.cmd
+set "TINGZI_RECORD_KEY="
+```
 
 要手動啟動剛建置的浮窗，執行建置輸出裡的 `Tingzi.exe`。已安裝的浮窗與開發版共用單一執行個體識別；先把環境變數 `TINGZI_RECORD_KEY` 設為一個字母（例如 `T`）再啟動，開發版會改用該字母當錄音鍵並使用另一組執行個體名稱，可以和已安裝的版本同時執行。`--show`、`--settings`、`--edit`、`--open-wav` 與 `--transcribe` 等啟動參數見[遷移規格](../specs/app-migration.md)的「開發與測試」。
 
