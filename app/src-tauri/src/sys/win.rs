@@ -308,15 +308,20 @@ pub fn in_front(window: &tauri::WebviewWindow) -> bool {
 }
 
 /// Whether the keyboard can go back to this window: it is still the same one, on screen and not minimised.
+/// A closed Start menu or search window still counts as visible to Windows but is cloaked, so nobody can see it.
 /// The taskbar is only ever passed through, on the way to the tray menu or another program.
 pub fn can_return(spot: &Spot) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::UI::WindowsAndMessaging::IsIconic;
     let window = handle(spot.window);
     let mut process = 0u32;
+    let mut cloaked = 0u32;
     let mut class = [0u16; 64];
     // SAFETY: any handle value is accepted, and the results go into our own buffers.
     let length = unsafe {
         if spot.window == 0 || !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() { return false; }
+        let asked = DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), std::mem::size_of::<u32>() as u32);
+        if asked.is_ok() && cloaked != 0 { return false; }
         GetWindowThreadProcessId(window, Some(&mut process));
         GetClassNameW(window, &mut class)
     };
@@ -1729,6 +1734,14 @@ mod tests {
         reveal_capsule(hwnd);
         assert!(can_return(&spot));
         assert!(!can_return(&Spot { process: spot.process.wrapping_add(1), ..spot }), "the handle now belongs to another program");
+        let cloak = |on: i32| unsafe {
+            use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+            DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, (&on as *const i32).cast(), std::mem::size_of::<i32>() as u32).unwrap();
+        };
+        cloak(1);
+        assert!(!can_return(&spot), "a window Windows hides without calling it hidden, as it does the Start menu");
+        cloak(0);
+        assert!(can_return(&spot));
         unsafe { DestroyWindow(hwnd).unwrap() };
         assert!(!can_return(&spot), "a closed window");
         assert!(!can_return(&Spot::default()));
