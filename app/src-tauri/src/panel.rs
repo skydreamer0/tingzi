@@ -840,7 +840,7 @@ mod tests {
 
     #[test]
     fn saved_file_does_not_mask_failed_or_unconfirmed_system_changes() {
-        let mut receipt = SaveReceipt { file_verified: true, unconfirmed: Vec::new(), zhuyin: [None; 5], startup: None };
+        let mut receipt = SaveReceipt { file_verified: true, unconfirmed: Vec::new(), zhuyin: [None; 5], simplified: false, startup: None };
         receipt.verify("applied", Ok(()), true);
         receipt.verify("write refused", Err(std::io::ErrorKind::PermissionDenied.into()), true);
         receipt.verify("readback differs", Ok(()), false);
