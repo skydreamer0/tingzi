@@ -260,6 +260,31 @@ int wmain(int argc,wchar_t** argv){
         service->Deactivate();field.flush();
         check(field.text==L"你好","deactivation keeps the characters and drops the half-typed syllable");
     }
+    if(!tested){
+        // Learned choices are dropped once a password field has focus; the text already shown must still be recognised.
+        std::error_code ignored;
+        const auto store=std::filesystem::path(localLearningDir())/L"preferences.sqlite3";
+        std::filesystem::remove(store,ignored);
+        {
+            Learning learned(localLearningDir(),true);
+            const std::vector<Correction> pick{{{L"^",L"ㄋㄧˇ"},L"妳"}};
+            check(learned.enable(true) && learned.save(pick) && learned.save(pick),"a choice is learned beside the test");
+        }
+        TestThread learning;
+        TestContext field;
+        field.plainScope=true;
+        BOOL took=FALSE;
+        check(SUCCEEDED(service->ActivateEx(&learning,61,0)) && learning.sink,"starts with learning allowed");
+        if(learning.sink){
+            for(const char* k="SU3JI";*k;++k)learning.sink->OnKeyDown(&field,WPARAM(*k),0,&took);
+            check(field.text==L"妳ㄨㄛ","the learned character shows before the half-typed syllable");
+            field.plainScope=false;
+            learning.sink->OnSetFocus(FALSE);field.flush();
+            check(field.text==L"妳","moving to a field without learning still drops the half-typed syllable");
+        }
+        service->Deactivate();field.flush();
+        std::filesystem::remove(store,ignored);
+    }
     compositionSink.Reset();service->Release();
     if(tested)FreeLibrary(tested);
     std::cout<<(ok?"PASS ":"FAIL ")<<"standalone TSF contract deactivation\n";
