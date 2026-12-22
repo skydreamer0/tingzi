@@ -2,10 +2,12 @@
 #include "composition_line.h"
 #include "mode_button.h"
 #include <windowsx.h>
+#include <commctrl.h>
+#pragma comment(lib,"comctl32.lib")
 
 namespace tingzi {
 // A small bar that floats over the desktop while the Zhuyin keyboard is typing, like the status bar of
-// other Zhuyin input methods: 中／英 and 全／半, each switched with a click. Drag the dots on the left to
+// other Zhuyin input methods: 中／英, 全／半 and 繁／簡, each switched with a click. Drag the dots on the left to
 // move it; every program puts it in the same place. The right button opens the same menu as the taskbar.
 //
 // Every program that loads the input method has its own StatusBar, so the bars keep each other in check:
@@ -19,7 +21,7 @@ class StatusBar {
     // Marks the bars that understand closeMessage. Programs opened before an upgrade keep the 0.11.0 bar,
     // which has the same class but neither the message nor the foreground check, so it is hidden directly.
     static constexpr wchar_t listensMark[]=L"TingziStatusBarListens";
-    HWND window=nullptr;
+    HWND window=nullptr, tips=nullptr;
     HMODULE module=nullptr;
     ModeOwner* owner=nullptr;
     HFONT font=nullptr;
@@ -53,12 +55,29 @@ class StatusBar {
         const LONG y=std::clamp<LONG>(at.y,work.top,(std::max)(work.top,work.bottom-height));
         return {x,y,x+width,y+height};
     }
-    // The 中／英 button, then the wider 全形／半形 button.
-    int wide() const {return cell*17/10;}
+    RECT cellRect(int i) const {return {grip+i*cell,0,grip+(i+1)*cell,height};}
     int cellAt(int x) const {
-        if(x<grip)return -1;
-        if(x<grip+cell)return 0;
-        return x<grip+cell+wide()?1:-1;
+        return x>=grip && x<grip+3*cell ? (x-grip)/cell : -1;
+    }
+    void tooltips(){
+        if(!tips){
+            INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_WIN95_CLASSES};
+            if(!InitCommonControlsEx(&controls))return;
+            tips=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE,TOOLTIPS_CLASSW,nullptr,
+                                 WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,0,0,0,0,window,nullptr,module,nullptr);
+            if(!tips)return;
+            static wchar_t* const labels[]={const_cast<wchar_t*>(L"切換中文／英文"),
+                const_cast<wchar_t*>(L"切換全形／半形；全形只用一次"),const_cast<wchar_t*>(L"切換繁體／簡體")};
+            for(int i=0;i<3;++i){
+                TOOLINFOW t{sizeof(t)};t.uFlags=TTF_SUBCLASS;t.hwnd=window;t.uId=i+1;t.rect=cellRect(i);t.lpszText=labels[i];
+                SendMessageW(tips,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&t));
+            }
+        }else{
+            for(int i=0;i<3;++i){
+                TOOLINFOW t{sizeof(t)};t.hwnd=window;t.uId=i+1;t.rect=cellRect(i);
+                SendMessageW(tips,TTM_NEWTOOLRECTW,0,reinterpret_cast<LPARAM>(&t));
+            }
+        }
     }
     static LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM a){
         if(m==WM_NCCREATE)SetWindowLongPtrW(w,GWLP_USERDATA,LONG_PTR(reinterpret_cast<CREATESTRUCTW*>(a)->lpCreateParams));
@@ -113,7 +132,8 @@ class StatusBar {
         if(!owner || which<0)return;
         const auto mode=owner->inputMode();
         if(which==0)owner->chooseChinese(!mode.chinese);
-        else owner->chooseFullWidth(!mode.fullWidth);
+        else if(which==1)owner->chooseFullWidth(!mode.fullWidth);
+        else if(which==2)owner->chooseSimplified(!mode.simplified);
     }
     void paint(){
         PAINTSTRUCT ps;HDC dc=BeginPaint(window,&ps);
@@ -132,17 +152,24 @@ class StatusBar {
         const bool locked=mode.englishLocked;
         const bool chinese=mode.chinese && !locked, full=mode.fullWidth && !locked;
         auto previous=SelectObject(dc,font);
-        RECT first{grip,0,grip+cell,height};
+        RECT first=cellRect(0);
         RECT soft{first.left+2,first.top+3,first.right-2,first.bottom-3};
         if(chinese)chip(dc,soft,colors.active,chipRadius);
         SetTextColor(dc,locked?colors.muted:chinese?colors.activeText:colors.text);
         DrawTextW(dc,chinese?L"中":L"英",-1,&first,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
         // Full-width is the state that is easy to forget, so it is a solid block in reversed colours.
-        RECT second{grip+cell,0,grip+cell+wide(),height};
+        RECT second=cellRect(1);
         RECT block{second.left+2,second.top+3,second.right-2,second.bottom-3};
         if(full)chip(dc,block,colors.activeText,chipRadius);
         SetTextColor(dc,locked?colors.muted:full?colors.back:colors.muted);
-        DrawTextW(dc,full?L"全形":L"半形",-1,&second,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+        DrawTextW(dc,full?L"全":L"半",-1,&second,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+        RECT third=cellRect(2);
+        if(mode.simplified && !locked){
+            RECT active{third.left+2,third.top+3,third.right-2,third.bottom-3};
+            chip(dc,active,colors.active,chipRadius);
+        }
+        SetTextColor(dc,locked?colors.muted:mode.simplified?colors.activeText:colors.text);
+        DrawTextW(dc,mode.simplified?L"簡":L"繁",-1,&third,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
         SelectObject(dc,previous);EndPaint(window,&ps);
     }
 public:
@@ -157,6 +184,7 @@ public:
     StatusBar& operator=(const StatusBar&)=delete;
     ~StatusBar(){hide();}
     void hide(){
+        if(tips){DestroyWindow(tips);tips=nullptr;}
         if(window){DestroyWindow(window);window=nullptr;UnregisterClassW(className,module);}
         // The font goes with the window, so the next showing must make it again even at the same DPI.
         if(font){DeleteObject(font);font=nullptr;}
@@ -184,7 +212,8 @@ public:
                              CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft JhengHei UI");
             fontDpi=dpi;
         }
-        const RECT r=place(grip+cell+wide()+MulDiv(4,dpi,96));
+        tooltips();
+        const RECT r=place(grip+3*cell+MulDiv(4,dpi,96));
         // Bars left by other programs close, so there is never more than one on the screen.
         for(HWND other=nullptr;(other=FindWindowExW(nullptr,other,className,nullptr))!=nullptr;)
             if(other!=window){

@@ -23,10 +23,33 @@ static HRESULT interceptedCreate(REFCLSID cls, IUnknown* outer, DWORD context, R
     if(cls==vendorTestId){++vendorAttempts;*out=nullptr;return E_ACCESSDENIED;}
     return CoCreateInstance(cls,outer,context,iid,out);
 }
+// Intercept only the output-script preference in this source-included test; never write the real preference.
+static DWORD fixtureSimplified=0;
+static LSTATUS fixtureGetValue(HKEY key,LPCWSTR folder,LPCWSTR name,DWORD flags,LPDWORD type,PVOID out,LPDWORD bytes){
+    if(name && (std::wstring(name)==L"SimplifiedOutput" || std::wstring(name)==L"FullWidth")){
+        if(!out || !bytes || *bytes<sizeof(DWORD))return ERROR_INVALID_PARAMETER;
+        if(type)*type=REG_DWORD;
+        *static_cast<DWORD*>(out)=std::wstring(name)==L"FullWidth"?1:fixtureSimplified;*bytes=sizeof(DWORD);return ERROR_SUCCESS;
+    }
+    return RegGetValueW(key,folder,name,flags,type,out,bytes);
+}
+static LSTATUS fixtureSetKeyValue(HKEY,LPCWSTR,LPCWSTR name,DWORD type,LPCVOID data,DWORD bytes){
+    if(!name || std::wstring(name)!=L"SimplifiedOutput" || type!=REG_DWORD || bytes!=sizeof(DWORD) || !data)
+        return ERROR_ACCESS_DENIED;
+    fixtureSimplified=*static_cast<const DWORD*>(data);return ERROR_SUCCESS;
+}
+#define RegGetValueW fixtureGetValue
+#define RegSetKeyValueW fixtureSetKeyValue
+static BYTE fixtureKeys[256]{};
+static SHORT fixtureKeyState(int key){return key>=0 && key<256 && (fixtureKeys[key]&0x80)?SHORT(0x8000):0;}
+#define GetKeyState fixtureKeyState
 #define CoCreateInstance interceptedCreate
 #include "service.cpp"
 #undef CoCreateInstance
 #undef SHGetKnownFolderPath
+#undef RegGetValueW
+#undef RegSetKeyValueW
+#undef GetKeyState
 #include "standalone_test_thread.h"
 #include "standalone_test_context.h"
 struct ThreadKeyboardState {
@@ -78,9 +101,11 @@ int wmain(int argc,wchar_t** argv){
     TestContext first,second;
     auto key=[&](TestContext& c,WPARAM k){BOOL eaten=FALSE;mgr.sink->OnKeyDown(&c,k,0,&eaten);return eaten!=FALSE;};
     BYTE control[256]{};control[VK_CONTROL]=0x80;
-    if(!SetKeyboardState(control))return 2;
+    if(!tested)std::copy(std::begin(control),std::end(control),fixtureKeys);
+    if(tested && !SetKeyboardState(control))return 2;
     check(!key(first,'S')&&first.text.empty(),"thread-local Control modifier passes key through");
-    if(!SetKeyboardState(keyboard.neutral))return 2;
+    if(!tested)std::fill(std::begin(fixtureKeys),std::end(fixtureKeys),0);
+    if(tested && !SetKeyboardState(keyboard.neutral))return 2;
     mgr.sink->OnSetFocus(FALSE);mgr.sink->OnSetFocus(TRUE);
     check(key(first,'S')&&first.text==L"ㄋ","first key through TSF key sink");
     key(first,'U');key(first,'3');key(first,VK_DOWN);key(first,'2');
@@ -123,6 +148,40 @@ int wmain(int argc,wchar_t** argv){
     check(second.text==L"host-owned","retired cleanup preserves host edits");
     first.flush();second.flush();
     ok=ok&&mgr.unadvised==1&&!mgr.sink;
+    if(!tested){
+        TestThread shapeMgr;
+        check(SUCCEEDED(service->ActivateEx(&shapeMgr,44,TF_TMAE_SECUREMODE)), "one-shot fixture activates");
+        auto shape=static_cast<Service*>(service);
+        TestContext field;
+        auto state=[&](){return shape->inputMode().fullWidth;};
+        auto direct=[&](wchar_t c){return shape->edit(&field,literalKey|c,1);};
+        check(!state(),"shape starts half despite legacy registry FullWidth=1");
+        shape->chooseFullWidth(true);
+        check(state() && direct(L'A')==S_OK && field.text==L"Ａ" && !state(),"one printable commit consumes full-width");
+        check(direct(L'B')==S_OK && field.text==L"B","following commit is half width");
+        shape->chooseFullWidth(true);
+        check(direct(L'字')==S_OK && field.text==L"字" && state(),"a Chinese-only commit does not spend one-shot");
+        shape->chooseSimplified(true);
+        check(shape->inputMode().simplified && fixtureSimplified==1 && state(),"simplified script selection is independent of width");
+        shape->chooseSimplified(false);
+        check(!shape->inputMode().simplified && fixtureSimplified==0 && state(),"traditional script selection keeps pending width");
+        field.rejectText=true;
+        check(FAILED(direct(L'!')) && state(),"a rejected document write does not spend width");
+        field.rejectText=false;
+        check(direct(L'!')==S_OK && field.text==L"！" && !state(),"punctuation spends pending one-shot");
+        shape->chooseFullWidth(true);
+        BOOL wantsEscape=TRUE;
+        shapeMgr.sink->OnTestKeyDown(&field,VK_ESCAPE,0,&wantsEscape);
+        check(!wantsEscape && !state(),"Escape disarms and passes through with no preedit");
+        shape->chooseFullWidth(true);
+        shapeMgr.sink->OnSetFocus(FALSE);
+        check(!state(),"focus loss disarms");
+        shapeMgr.sink->OnSetFocus(TRUE);
+        check(!state(),"focus return stays half");
+        std::wstring mixed=L"甲A2";
+        check(widenFirstEligible(mixed) && mixed==L"甲Ａ2","only first eligible glyph is converted");
+        service->Deactivate();
+    }
     // A failed focus subscription must never expose a key sink; a failed key
     // subscription must roll back focus advice and allow an immediate retry.
     TestThread retry;

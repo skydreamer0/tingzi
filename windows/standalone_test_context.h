@@ -7,6 +7,7 @@ public:
     int ended=0,selectionWrites=0;
     bool rejectAsync=false;
     bool rejectSync=false;
+    bool rejectText=false;
     std::vector<ComPtr<ITfEditSession>> queued;
     STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
         if(!out)return E_POINTER;
@@ -52,7 +53,7 @@ public:
     STDMETHODIMP GetText(TfEditCookie ec, DWORD dwFlags, WCHAR *pchText, ULONG cchMax, ULONG *pcch) override {
         *pcch=ULONG(std::min<size_t>(text.size(),cchMax));text.copy(pchText,*pcch);return S_OK;
     }
-    STDMETHODIMP SetText(TfEditCookie ec, DWORD dwFlags, const WCHAR *pchText, LONG cch) override {text.assign(pchText,cch);return S_OK;}
+    STDMETHODIMP SetText(TfEditCookie ec, DWORD dwFlags, const WCHAR *pchText, LONG cch) override {if(rejectText)return E_FAIL;text.assign(pchText,cch);return S_OK;}
     STDMETHODIMP GetFormattedText(TfEditCookie ec, IDataObject **ppDataObject) override {return E_NOTIMPL;}
     STDMETHODIMP GetEmbedded(TfEditCookie ec, REFGUID rguidService, REFIID riid, IUnknown **ppunk) override {return E_NOTIMPL;}
     STDMETHODIMP InsertEmbedded(TfEditCookie ec, DWORD dwFlags, IDataObject *pDataObject) override {return E_NOTIMPL;}

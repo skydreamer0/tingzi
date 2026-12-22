@@ -1275,16 +1275,26 @@ pub fn set_english_lock_programs(programs: &[String]) -> std::io::Result<()> {
 }
 
 /// Tells the text service the choices it shares with the voice window: it converts committed Zhuyin
-/// text, and draws its windows, by the same ones.
-pub fn share_with_text_service(simplified: bool, appearance: u32) -> std::io::Result<()> {
+/// text, and draws its windows, by the same ones. Its status bar changes the script too, so a stored one
+/// is replaced only when the user has just `chosen` it in the settings window.
+pub fn share_with_text_service(simplified: bool, chosen: bool, appearance: u32) -> std::io::Result<()> {
     let user = RegKey::predef(HKEY_CURRENT_USER);
-    user.create_subkey(ENGINE_KEY)?.0.set_value("SimplifiedOutput", &u32::from(simplified))?;
+    if chosen || shared_script().is_none() {
+        user.create_subkey(ENGINE_KEY)?.0.set_value("SimplifiedOutput", &u32::from(simplified))?;
+    }
     user.create_subkey(LOOK_KEY)?.0.set_value("Theme", &appearance)
 }
 
-pub fn shared_choices_match(simplified: bool, appearance: u32) -> bool {
+/// Whether the text service writes Simplified characters, read the way it reads it; None when never stored.
+pub fn shared_script() -> Option<bool> {
+    RegKey::predef(HKEY_CURRENT_USER).open_subkey(ENGINE_KEY)
+        .and_then(|key| key.get_value::<u32, _>("SimplifiedOutput")).ok().map(|value| value == 1)
+}
+
+/// `simplified` None was not sent by the settings window, so it is not compared.
+pub fn shared_choices_match(simplified: Option<bool>, appearance: u32) -> bool {
     let user = RegKey::predef(HKEY_CURRENT_USER);
-    user.open_subkey(ENGINE_KEY).and_then(|key| key.get_value::<u32, _>("SimplifiedOutput")).ok() == Some(u32::from(simplified))
+    simplified.is_none_or(|script| shared_script() == Some(script))
         && user.open_subkey(LOOK_KEY).and_then(|key| key.get_value::<u32, _>("Theme")).ok() == Some(appearance)
 }
 

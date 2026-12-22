@@ -8,6 +8,7 @@ struct InputMode {
     bool fullWidth=false;
     // The program is on the list that always types English, so neither switch applies there.
     bool englishLocked=false;
+    bool simplified=false;
 };
 // What shows the mode besides the taskbar indicator. The numbers are the ones saved in the registry.
 enum class StatusHint:unsigned long {Hidden=0,Bar=1,Brief=2};
@@ -24,5 +25,12 @@ inline std::wstring inputModeTooltip(const InputMode& mode){
 inline wchar_t fullWidthOf(wchar_t c){
     if(c==L' ')return 0x3000;
     return c>0x20 && c<0x7f?wchar_t(c+0xfee0):c;
+}
+// Only the first eligible character in a committed string is affected. Preedit is never passed here.
+inline bool widenFirstEligible(std::wstring& text){
+    for(auto& c:text){
+        if(c>=L' ' && c<=L'~'){c=fullWidthOf(c);return true;}
+    }
+    return false;
 }
 }

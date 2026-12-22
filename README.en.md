@@ -64,14 +64,14 @@ While setup runs, it shows when it is unpacking files, copying files and registe
 3. The text is inserted at the cursor and also copied to the clipboard.
 4. If a homophone came out wrong, press **Windows+Space** and switch to 聽字・注音與語音輸入法 (Tingzi Zhuyin and Voice Input). Delete the wrong character, type its Zhuyin in place, press **↓** to choose a character, then press **Enter**.
 
-If you'd rather hold a key while you talk and send on release, choose 按住說話，放開送出 (hold to talk, release to send) on the 一般 (General) settings page. The recording shortcut can be changed on the same page.
+If you'd rather hold a key while you talk and send on release, choose 按住說話，放開送出 (hold to talk, release to send) under 語音 → 錄音 (Voice → Recording). The recording shortcut can be changed on the same page. To record with Ctrl+Alt+E, turn off 用語音改寫選取的文字 (rewrite selected text by voice) first.
 
 ## Features
 
 ### First-run setup and updates
 
 - **First-run setup**: the first time you open Tingzi, the settings window walks you through choosing and testing a microphone, choosing a recognition method, and dictating one sentence in Notepad and fixing one character with Zhuyin. You can skip any step and start again later from the 關於 (About) page.
-- **Automatic updates (Windows)**: Tingzi checks for a new version at most once a day. When it finds one, it downloads and verifies the installer in the background and asks before installing; your settings and data are kept. You can turn this off on the 關於 (About) page and check manually instead.
+- **Automatic updates (Windows)**: Tingzi checks for a new version at most once a day. When it finds one, it downloads and verifies the installer in the background and asks before installing; your settings and data are kept. You can turn this off on the 關於 (About) page and check manually instead. The page shows 尚無更新檢查結果 (no result yet) until a check succeeds.
 
 ### Voice input
 
@@ -96,7 +96,7 @@ If you'd rather hold a key while you talk and send on release, choose 按住說�
 - **Whole-phrase conversion**: characters are chosen by how common each word is and which words usually follow each other, so 程式編輯 (program editing) doesn't become 城市編輯 (city editing).
 - **Fix one character mid-phrase**: while composing, move with ← → to the character you want to change. Tab forces a word break; while choosing, Tab shows near-sounding characters and suggestions for neighboring keys on the Daqian or ETen layout.
 - **Punctuation, symbols and templates**: Full-width symbol keys add symbols to the composition. Press Enter to commit them. On the Standard (Dachen) layout, press `=` for ＝ or Shift+`=` for ＋. Press Down after a symbol to see similar symbols. When the list is closed, press Space to replace the symbol with the second entry. Press Up after a symbol or press backtick (`` ` ``) to open the symbol table. Use Tab or Shift+Tab to move through its 25 categories, including punctuation, currency, and emoji. With local learning enabled, the 常用 (Common) category lists your recent symbol-table picks first. Save frequently used addresses or replies as templates.
-- **Full-width and half-width**: Press Shift+Space to switch. All programs share the choice, and it is kept after a restart. After you switch Chinese/English or full-width/half-width, a small hint such as 中 · 半 appears briefly next to the caret. In settings you can change it to a status bar that stays at the lower right of the screen (click its 中／英 and 全形／半形 buttons to switch) or hide it. Full-width is shown as a solid, reversed block. The input indicator on the taskbar also shows 中 or 英, drawn as a solid block when full-width is on.
+- **Full-width and half-width**: Half-width is the default. Press Shift+Space or click 半 on the status bar to widen the first eligible ASCII letter, digit, punctuation mark or space in the next successful commit. Preedit and Chinese-only commits do not spend it. Cancel or leave the field to return to half-width. After you switch Chinese/English or full-width/half-width, a small hint such as 中 · 半 appears briefly next to the caret. In settings you can change it to a status bar that stays at the lower right of the screen (click its 中／英, 全／半 and 繁／簡 buttons to switch) or hide it. 繁／簡 is the same choice as 輸出文字 (output script) in settings: it chooses Traditional or Simplified for both Zhuyin and voice, and does not affect the width. The input indicator on the taskbar also shows 中 or 英, drawn as a solid block when full-width is on.
 - **First-key recall**: type only the first Zhuyin symbol of each character and press Space to bring back a sentence you've typed before (requires local learning).
 
 The full key table and settings reference are in the [Windows manual](windows/README.md) (Chinese).
