@@ -183,8 +183,27 @@ pub fn write_confirmed_edit(
 /// macOS has no text box that can be written to from outside; text always goes through the pasteboard.
 pub fn write_to_text_box(_: &Spot, _: &str) -> Option<crate::deliver::ConfirmedWrite> { None }
 
-/// Hands the keyboard back to the program recording started from, and waits until it is in front.
-pub fn bring_forward(spot: &Spot) {
+/// The number `spot` gives this program when it is in front, since windows are not told apart here.
+pub fn window_id(_window: &tauri::WebviewWindow) -> isize {
+    std::process::id() as isize
+}
+
+/// Whether this very window, not another one of this program, has the keyboard.
+pub fn in_front(window: &tauri::WebviewWindow) -> bool {
+    frontmost() == Some(std::process::id()) && window.is_focused().unwrap_or(false)
+}
+
+/// Whether the keyboard can go back to this program: it is still running.
+pub fn can_return(spot: &Spot) -> bool {
+    autoreleasepool(|_| {
+        #[allow(unused_unsafe)]
+        let program = unsafe { NSRunningApplication::runningApplicationWithProcessIdentifier(spot.process as i32) };
+        spot.process != 0 && program.is_some()
+    })
+}
+
+/// Gives the keyboard to another program without waiting for it, so the window thread can call it.
+pub fn hand_over(spot: &Spot) {
     autoreleasepool(|_| {
         #[allow(unused_unsafe)]
         let program = unsafe { NSRunningApplication::runningApplicationWithProcessIdentifier(spot.process as i32) };
@@ -193,6 +212,11 @@ pub fn bring_forward(spot: &Spot) {
             let _ = unsafe { program.activateWithOptions(NSApplicationActivationOptions::empty()) };
         }
     });
+}
+
+/// Hands the keyboard back to the program recording started from, and waits until it is in front.
+pub fn bring_forward(spot: &Spot) {
+    hand_over(spot);
     for _ in 0..20 {
         if frontmost() == Some(spot.process) {
             break;

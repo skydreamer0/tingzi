@@ -296,12 +296,48 @@ fn replace_selection(
     done.0 != 0
 }
 
-/// Hands the keyboard back to the window recording started from.
-pub fn bring_forward(spot: &Spot) {
+/// The number `spot` gives this window when it is in front; 0 when there is none.
+pub fn window_id(window: &tauri::WebviewWindow) -> isize {
+    window.hwnd().map_or(0, |handle| handle.0 as isize)
+}
+
+/// Whether this very window, not another one of this program, has the keyboard.
+pub fn in_front(window: &tauri::WebviewWindow) -> bool {
+    let id = window_id(window);
+    id != 0 && spot().window == id
+}
+
+/// Whether the keyboard can go back to this window: it is still the same one, on screen and not minimised.
+/// The taskbar is only ever passed through, on the way to the tray menu or another program.
+pub fn can_return(spot: &Spot) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+    let window = handle(spot.window);
+    let mut process = 0u32;
+    let mut class = [0u16; 64];
+    // SAFETY: any handle value is accepted, and the results go into our own buffers.
+    let length = unsafe {
+        if spot.window == 0 || !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() { return false; }
+        GetWindowThreadProcessId(window, Some(&mut process));
+        GetClassNameW(window, &mut class)
+    };
+    process == spot.process && !is_taskbar(&String::from_utf16_lossy(&class[..length.max(0) as usize]))
+}
+
+fn is_taskbar(class: &str) -> bool {
+    ["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland"].contains(&class)
+}
+
+/// Gives the keyboard to another window without waiting for it, so the window thread can call it.
+pub fn hand_over(spot: &Spot) {
     // SAFETY: any handle value is accepted; failure only leaves focus where it is.
     unsafe {
         let _ = SetForegroundWindow(handle(spot.window));
     }
+}
+
+/// Hands the keyboard back to the window recording started from.
+pub fn bring_forward(spot: &Spot) {
+    hand_over(spot);
     std::thread::sleep(std::time::Duration::from_millis(80));
 }
 
@@ -1676,6 +1712,27 @@ mod tests {
             std::fs::remove_dir(root.path().join(folder)).unwrap();
         }
         assert_eq!(newest(root.path()), None, "only a development folder is left");
+    }
+
+    #[test]
+    fn the_keyboard_only_goes_back_to_a_window_on_screen() {
+        use windows::Win32::Foundation::HINSTANCE;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HMENU, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP};
+        // A one-pixel popup owned by this test, off screen and unable to take focus.
+        let class: Vec<u16> = "STATIC".encode_utf16().chain(std::iter::once(0)).collect();
+        let hwnd = unsafe {
+            CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, PCWSTR(class.as_ptr()), PCWSTR::null(),
+                WS_POPUP, -32000, -32000, 1, 1, HWND::default(), HMENU::default(), HINSTANCE::default(), None).unwrap()
+        };
+        let spot = Spot { window: hwnd.0 as isize, process: std::process::id(), focus: 0 };
+        assert!(!can_return(&spot), "a hidden window");
+        reveal_capsule(hwnd);
+        assert!(can_return(&spot));
+        assert!(!can_return(&Spot { process: spot.process.wrapping_add(1), ..spot }), "the handle now belongs to another program");
+        unsafe { DestroyWindow(hwnd).unwrap() };
+        assert!(!can_return(&spot), "a closed window");
+        assert!(!can_return(&Spot::default()));
+        assert!(is_taskbar("Shell_TrayWnd") && !is_taskbar("Notepad"));
     }
 
     #[test]

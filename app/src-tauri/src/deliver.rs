@@ -120,6 +120,8 @@ impl Spot {
 struct Watch {
     /// The last place the keyboard was outside this app.
     outside: Spot,
+    /// The last window worth handing the keyboard back to: any but the voice window, this app's settings included.
+    back: Spot,
     target: Option<Spot>,
     left: bool,
     field: Option<crate::sys::FieldIdentity>,
@@ -139,13 +141,18 @@ impl Watch {
     }
 }
 
-static WATCH: Mutex<Watch> = Mutex::new(Watch { outside: Spot { window: 0, process: 0, focus: 0 }, target: None, left: false, field: None, blocked: false, generation: 0 });
+static WATCH: Mutex<Watch> = Mutex::new(Watch { outside: Spot { window: 0, process: 0, focus: 0 }, back: Spot { window: 0, process: 0, focus: 0 }, target: None, left: false, field: None, blocked: false, generation: 0 });
 
-/// Follows the foreground window for the life of the app.
-pub fn watch() {
-    std::thread::spawn(|| loop {
+/// Follows the foreground window for the life of the app. `capsule` is the voice window, as `sys::window_id` names it.
+pub fn watch(capsule: isize) {
+    std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(100));
         let now = Spot::current();
+        if now.window != capsule && crate::sys::can_return(&now) {
+            if let Ok(mut watch) = WATCH.lock() {
+                watch.back = now;
+            }
+        }
         if now.window == 0 || now.ours() {
             continue;
         }
@@ -153,6 +160,25 @@ pub fn watch() {
             watch.observe(now);
         }
     });
+}
+
+/// Gives the keyboard back to where the user was before clicking the voice window. Call it before the window
+/// goes, while this program may still choose what is in front. Does nothing when the voice window does not
+/// have the keyboard, so a window the user has since moved to keeps it.
+pub fn hand_back(capsule: &tauri::WebviewWindow) {
+    if !crate::sys::in_front(capsule) { return; }
+    let (back, outside) = {
+        let watch = WATCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        (watch.back, watch.outside)
+    };
+    if let Some(spot) = way_back(back, outside, crate::sys::can_return) {
+        crate::sys::hand_over(&spot);
+    }
+}
+
+/// The window last used, or the last program outside this app when that window has closed, such as a file dialog.
+fn way_back(back: Spot, outside: Spot, usable: impl Fn(&Spot) -> bool) -> Option<Spot> {
+    [back, outside].into_iter().find(|spot| spot.window != 0 && usable(spot))
 }
 
 /// Remembers where the user is typing as recording starts. Clicking the app's own mic button moves
@@ -597,6 +623,16 @@ impl Desk for Desktop {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn the_keyboard_goes_back_to_a_window_that_is_still_there() {
+        let settings = Spot { window: 1, process: 2, focus: 3 };
+        let editor = Spot { window: 4, process: 5, focus: 6 };
+        assert_eq!(way_back(settings, editor, |_| true), Some(settings));
+        assert_eq!(way_back(settings, editor, |spot| *spot != settings), Some(editor));
+        assert_eq!(way_back(settings, editor, |_| false), None);
+        assert_eq!(way_back(Spot::default(), Spot::default(), |_| true), None);
+    }
 
     #[test]
     fn the_mic_button_restores_the_original_target_before_capturing_its_field() {
