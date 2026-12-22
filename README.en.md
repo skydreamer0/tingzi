@@ -64,14 +64,14 @@ While setup runs, it shows when it is unpacking files, copying files and registe
 3. The text is inserted at the cursor and also copied to the clipboard.
 4. If a homophone came out wrong, press **Windows+Space** and switch to 聽字・注音與語音輸入法 (Tingzi Zhuyin and Voice Input). Delete the wrong character, type its Zhuyin in place, press **↓** to choose a character, then press **Enter**.
 
-If you'd rather hold a key while you talk and send on release, choose 按住說話，放開送出 (hold to talk, release to send) on the 一般 (General) settings page. The recording shortcut can be changed on the same page.
+If you'd rather hold a key while you talk and send on release, choose 按住說話，放開送出 (hold to talk, release to send) under 語音 → 錄音 (Voice → Recording). The recording shortcut can be changed on the same page. To record with Ctrl+Alt+E, turn off 用語音改寫選取的文字 (rewrite selected text by voice) first.
 
 ## Features
 
 ### First-run setup and updates
 
 - **First-run setup**: the first time you open Tingzi, the settings window walks you through choosing and testing a microphone, choosing a recognition method, and dictating one sentence in Notepad and fixing one character with Zhuyin. You can skip any step and start again later from the 關於 (About) page.
-- **Automatic updates (Windows)**: Tingzi checks for a new version at most once a day. When it finds one, it downloads and verifies the installer in the background and asks before installing; your settings and data are kept. You can turn this off on the 關於 (About) page and check manually instead.
+- **Automatic updates (Windows)**: Tingzi checks for a new version at most once a day. When it finds one, it downloads and verifies the installer in the background and asks before installing; your settings and data are kept. You can turn this off on the 關於 (About) page and check manually instead. The page shows 尚無更新檢查結果 (no result yet) until a check succeeds.
 
 ### Voice input
 
