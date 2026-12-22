@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW, GetWindowThreadProcessId, IsWindow,
     IsWindowVisible, MessageBoxW, SendMessageTimeoutW, SetForegroundWindow, GUITHREADINFO, GWL_STYLE, IDOK, MB_DEFBUTTON2,
     MB_ICONQUESTION, MB_OKCANCEL, MB_TOPMOST, SMTO_ABORTIFHUNG, SW_SHOWNORMAL, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, WS_EX_TOPMOST,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, WS_EX_TOPMOST,
 };
 use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
@@ -1013,6 +1013,15 @@ pub fn keep_on_top(window: &tauri::WebviewWindow) -> bool {
         // Asynchronous, so a busy window thread never holds up the caller.
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS).is_ok()
     }
+}
+
+/// Moves and resizes the window in one step, in physical pixels, so no frame shows one without the other.
+/// The caller falls back to two steps when this returns false.
+pub fn set_frame(window: &tauri::WebviewWindow, at: (i32, i32), size: (i32, i32)) -> bool {
+    let Ok(hwnd) = window.hwnd() else { return false };
+    let hwnd = handle(hwnd.0 as isize);
+    // SAFETY: the handle belongs to a window of this program; the call only moves and resizes it.
+    unsafe { SetWindowPos(hwnd, HWND_TOPMOST, at.0, at.1, size.0, size.1, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER).is_ok() }
 }
 
 // ---- One running copy

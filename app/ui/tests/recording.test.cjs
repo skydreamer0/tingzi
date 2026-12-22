@@ -12,7 +12,7 @@ function page() {
       textContent: '', value: '', hidden: true, dataset: {}, attributes: new Set(),
       toggleAttribute(name, on) { if (on) this.attributes.add(name); else this.attributes.delete(name); },
       style: { setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } },
-      classList: { add() {}, remove() {} },
+      classList: { add() {}, remove() {}, contains: () => false },
       querySelector: () => node('key'), querySelectorAll: () => [],
       setAttribute() {}, getAttribute() { return ''; },
     });

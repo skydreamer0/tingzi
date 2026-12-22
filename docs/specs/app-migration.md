@@ -26,7 +26,7 @@
 | `app/src-tauri/src/deliver.rs` | 簡繁轉換、追蹤錄音開始時的視窗、複製與貼入的規則。 |
 | `app/src-tauri/src/words.rs` | 自訂詞與文字範本的讀寫，以及用自訂詞校正同音字。 |
 | `app/src-tauri/src/codex.rs` | 判斷鍵盤是否在 Codex 桌面版的訊息框，供 Ctrl＋Alt＋V 使用。 |
-| `app/src-tauri/src/layout.rs` | 浮窗的三種形狀（收合、橫條、編輯）與位置記憶。 |
+| `app/src-tauri/src/layout.rs` | 浮窗的形狀（待命短線、錄音時的長線與下方小框、橫條、編輯）與位置記憶。 |
 | `app/src-tauri/src/learn.rs` | 從改字學詞：比對最近的辨識紀錄與注音新學到的詞，同音不同字就記成之後口述要套用的詞。 |
 | `app/src-tauri/src/update.rs` | 自動更新：啟動後與之後每小時看一次是否已滿一天，滿了就向 GitHub Releases 查最新版（設定可關閉，關閉後只在使用者按「立即檢查」時連線）。有新版就在背景下載安裝程式、核對同一頁的 `.sha256`，不在錄音或辨識時以對話框詢問；同意後以 `/SILENT` 執行安裝程式。每次啟動最多問一次。macOS 還沒有安裝程式，改為提示到下載頁。 |
 | `app/src-tauri/src/report.rs` | 回報問題：在個人資料夾寫 `tingzi-log.txt` 操作記錄（辨識方式、耗時、失敗原因、貼入結果、更新與下載失敗、程式錯誤的位置；超過 256 KB 換成 `.old` 再開新檔），不記辨識文字、錄音或金鑰。「回報問題…」組出版本、系統、設定摘要與最新 200 行記錄（和注音輸入法 `windows/journal.h` 寫的 `tingzi-ime-log.txt` 依時間合併），去掉使用者資料夾名稱、電子郵件與像金鑰的字串，讓使用者預覽、刪改後複製、存檔或開啟預填的 GitHub issue 表單（網址上限 7000 字元，超過時只放最新的記錄）。 |

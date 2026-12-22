@@ -424,3 +424,107 @@ test('T01–T10 a hundred mixed rounds leave no timer running and no extra put-a
   await p.advance(ALERT_MS * 3);
   assert.equal(p.count('hide_capsule'), expected);
 });
+
+// The line and its panel.
+const peeks = p => JSON.parse(JSON.stringify(p.calls.filter(call => call.name === 'peek').map(call => call.args.on)));
+
+test('cancel in the panel only discards the round, and the line itself only stops it', async () => {
+  for (const state of ['recording', 'working']) {
+    const p = page();
+    await p.ready();
+    await p.voice({ state, recording_id: 1, capturing: state === 'recording' });
+    await p.layout('compact');
+    p.click('cancel');
+    assert.equal(p.count('discard_result'), 1);
+    assert.equal(p.count('toggle_recording'), 0);
+    p.click('mic');
+    assert.equal(p.count('discard_result'), 1);
+    assert.equal(p.count('toggle_recording'), 1);
+  }
+});
+
+test('the panel is asked for once while the pointer is on a dictation, and closed a moment after it leaves', async () => {
+  const p = page();
+  await p.ready();
+  p.pointer(true);
+  await p.advance(1000);
+  assert.deepEqual(peeks(p), [], 'the resting line has no panel');
+  // The recording starts under the pointer that clicked it.
+  await p.startRecording(1);
+  await p.advance(1000);
+  assert.deepEqual(peeks(p), [true]);
+  await p.emit('peek', true);
+  p.pointer(false);
+  await p.advance(100);
+  p.pointer(true);
+  await p.advance(1000);
+  assert.deepEqual(peeks(p), [true], 'brushing past the edge changes nothing');
+  p.pointer(false);
+  await p.advance(1000);
+  assert.deepEqual(peeks(p), [true, false]);
+});
+
+test('the words about a finished result are not closed by the page', async () => {
+  const p = page();
+  await p.ready();
+  await p.startRecording(1);
+  await p.voice({ state: 'sent', recording_id: 1, message: '已複製文字・可手動貼上' });
+  await p.emit('peek', true);
+  await p.layout('compact');
+  await p.advance(5000);
+  assert.deepEqual(peeks(p), []);
+  assert.equal(p.byId('note').textContent, '已複製');
+});
+
+test('a window hidden under the pointer does not open the panel when it comes back', async () => {
+  const p = page();
+  await p.ready();
+  p.pointer(true);
+  await p.emit('hidden');
+  await p.startRecording(1);
+  await p.advance(1000);
+  assert.deepEqual(peeks(p), []);
+});
+
+test('a problem names itself beside a retry button that starts again', async () => {
+  const p = page();
+  await p.ready();
+  await p.problem('retry', 1, '線上未回傳文字・點圖示改用本機辨識');
+  assert.equal(p.byId('note').textContent, '線上未回傳文字');
+  assert.equal(p.byId('again').getAttribute('aria-label'), '重試：改用本機辨識');
+  await p.problem('error', 1, '沒有辨識到文字，點圖示重新錄音');
+  assert.equal(p.byId('note').textContent, '沒有辨識到文字');
+  p.click('again');
+  assert.equal(p.count('toggle_recording'), 1);
+});
+
+// The two ends of what is drawn, from the path and the stroke's round ends.
+function span(p) {
+  const path = p.byId('line-ink').getAttribute('d');
+  const thick = parseFloat(p.byId('line-ink').style.strokeWidth);
+  const [, from, run] = path.match(/^M([\d.]+) 12h([\d.]+)$/).map(Number);
+  return [from - thick / 2, from + run + thick / 2].map(Math.round);
+}
+
+test('the line lengthens inwards from an end that stays at the screen edge', async () => {
+  const sides = {
+    right: [{ left: false, above: false, centre: false }, [78, 106], [42, 106], [10, 106]],
+    left: [{ left: true, above: false, centre: false }, [6, 34], [6, 70], [6, 102]],
+    centre: [{ left: false, above: false, centre: true }, [42, 70], [24, 88], [8, 104]],
+  };
+  for (const [name, [side, rest, dictating, problem]] of Object.entries(sides)) {
+    // Reduced motion draws each length at once.
+    const p = page({ reducedMotion: true });
+    await p.ready();
+    await p.emit('side', side);
+    await p.layout('docked');
+    assert.deepEqual(span(p), rest, name);
+    await p.startRecording(1);
+    await p.emit('level', { recording_id: 1, peak: 1 });
+    assert.deepEqual(span(p), dictating, `${name}, and still with reduced motion`);
+    await p.problem('error', 1, '找不到麥克風');
+    assert.deepEqual(span(p), problem, name);
+    await p.emit('hidden');
+    assert.equal(p.byId('line-ink').getAttribute('d'), '');
+  }
+});

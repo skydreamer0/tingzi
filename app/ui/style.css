@@ -1,8 +1,8 @@
 /* The voice window. Colours and shared pieces come from theme.css. */
 html, body { background: transparent; }
 
-/* The window is transparent. The keycap is the anchor: a pill grows from it towards the middle
-   of the screen, and the editor is a card beside the pill. data-side and data-above say which way. */
+/* The window is transparent. A short line is the anchor and the button; its panel, the bar and the editor
+   open from there. data-side, data-centre and data-above say which way. */
 .capsule {
   --pill: var(--tint);
   --pill-edge: color-mix(in srgb, var(--accent) 30%, var(--surface));
@@ -23,7 +23,7 @@ html, body { background: transparent; }
   padding: 0 18px 0 2px;
 }
 [data-side="right"] .bar { flex-direction: row-reverse; padding: 0 2px 0 18px; }
-/* The pill sits a little inside the keycap's row, so the keycap stands proud of it. */
+/* The outline sits a little inside the row. */
 .bar::before {
   content: "";
   position: absolute;
@@ -34,7 +34,7 @@ html, body { background: transparent; }
   background: var(--pill);
 }
 
-/* The button is the product mark, a keycap; the mark itself shows the state. */
+/* In the bar the button is the product mark, which shows the state itself. */
 .mic {
   position: relative;
   flex: none;
@@ -94,31 +94,6 @@ html, body { background: transparent; }
 /* Something went wrong: tint the base, no motion. */
 [data-state="error"] .key, [data-state="retry"] .key { --key-base: color-mix(in srgb, var(--recording) 60%, var(--key-ink)); }
 
-/* Docked has no text line, so a finished result shows as a brief check on the button's corner. */
-.done-badge {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--on-accent);
-  box-shadow: 0 0 0 2px var(--surface);
-  display: none;
-  place-items: center;
-  pointer-events: none;
-  opacity: 0;
-}
-.done-badge .glyph { width: 14px; height: 14px; stroke-width: 2.6; }
-[data-layout="docked"][data-state="done"] .done-badge { display: grid; animation: badge var(--motion-linger) ease forwards; }
-@keyframes badge {
-  0% { opacity: 0; transform: scale(0.6); }
-  10% { opacity: 1; transform: scale(1); }
-  83% { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1); }
-}
-
 .body { flex: 1; min-width: 0; }
 .detail {
   margin: 0;
@@ -163,7 +138,7 @@ html, body { background: transparent; }
   transform-origin: left;
   transition: transform var(--motion-meter) linear;
 }
-/* It fills from the keycap's side, the way the pill grows. */
+/* It fills from the mark's side. */
 [data-side="right"] #level { transform-origin: right; }
 
 /* Tools wait until the pointer is on the pill; a result's own tools show straight away. */
@@ -182,7 +157,7 @@ html, body { background: transparent; }
   cursor: pointer;
 }
 .tool:hover { background: var(--input); color: var(--text); }
-/* Tools fade in and slide a little away from the keycap, the way the pill grows, rather than pop up.
+/* Tools fade in and slide a little away from the mark, rather than pop up.
    They go at once, so they never linger after the pointer. --out is the pill's direction: 1 rightwards, -1 leftwards. */
 .capsule { --out: 1; }
 .capsule[data-side="right"] { --out: -1; }
@@ -266,12 +241,6 @@ html, body { background: transparent; }
 .plain { border: 1px solid var(--border); background: transparent; }
 .plain:hover { background: var(--input); }
 
-/* Docked: the keycap alone, with no pill and no disc, at the edge of the screen. */
-[data-layout="docked"] .bar { padding: 0 2px; gap: 0; }
-[data-layout="docked"] .bar::before { display: none; }
-/* Without a pill, the badge needs its own edge against whatever is behind the window. */
-[data-layout="docked"] .done-badge { right: 2px; bottom: 4px; box-shadow: 0 0 0 2px var(--keycap-face); }
-[data-layout="docked"] .body, [data-layout="docked"] .tools { display: none; }
 [data-side="right"] .body { text-align: right; }
 
 /* Reduced motion: no travel, no wave, static bars; colour still tells the state. */
@@ -280,69 +249,87 @@ html, body { background: transparent; }
   .tools .tool { transform: none; }
   .mic:hover .key-face, .mic:active .key-face, .mic.tap .key-face { transform: none; }
   [data-state] .key-bar { transform: none; animation: none; }
-  [data-layout="docked"][data-state="done"] .done-badge { animation-name: badge-fade; }
-}
-@keyframes badge-fade {
-  0%, 83% { opacity: 1; }
-  100% { opacity: 0; }
 }
 
-/* The small window: one rounded outline holds the mark and its words. The mark drops its own keycap
-   (base and face) and keeps its strokes, which still follow the voice. Captions open the same outline. */
-.capsule[data-layout="compact"] {
-  gap: 0;
-  border: 1px solid var(--pill-edge);
-  border-radius: 15px;
-  background: var(--pill);
-  overflow: hidden;
-}
-.capsule[data-layout="compact"] .bar {
+/* The line, at rest (docked) and during a dictation (compact). There is no outline or button around it: the
+   whole row of the window takes the click, so the row is taller than the line. layout.rs has the same sizes. */
+.line { display: none; }
+.capsule:is([data-layout="docked"], [data-layout="compact"]) { gap: 0; }
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .bar { height: 24px; padding: 0; gap: 0; }
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .bar::before,
+.capsule:is([data-layout="docked"], [data-layout="compact"]) :is(.key, .body, .tools) { display: none; }
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .mic { width: 100%; height: 24px; border-radius: var(--radius-sm); overflow: hidden; }
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .mic:focus-visible { outline-offset: -2px; }
+.capsule:is([data-layout="docked"], [data-layout="compact"]) .line { display: block; position: absolute; top: 0; left: 0; pointer-events: none; }
+.capsule[data-side="right"] .line { left: auto; right: 0; }
+.capsule[data-centre="true"] .line { left: 50%; right: auto; transform: translateX(-50%); }
+.line path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+/* A thin edge in the other tone keeps the line visible on any desktop. */
+#line-halo { stroke: var(--surface); }
+#line-ink, #line-glint { stroke: var(--accent-text); transition: stroke var(--motion-fast) ease; }
+[data-edge="recording"] #line-ink { stroke: var(--recording); }
+[data-edge="attention"] #line-ink { stroke: var(--edge-attention); }
+[data-state="working"] #line-ink { stroke: color-mix(in srgb, var(--accent-text) 35%, var(--surface)); }
+
+/* A wider window than the line needs (a panel or captions) takes clicks on the line only near it. */
+.capsule[data-layout="compact"]:is([data-peek], [data-alert], [data-captions]) .mic { width: 112px; max-width: 100%; }
+.capsule[data-centre="true"][data-layout="compact"] .bar { justify-content: center; }
+
+/* The panel under the line: the time and cancel while the pointer is on it, a few words about a result, or a
+   problem with its retry button. It is in a row of its own, and cancel is at its end away from the screen edge,
+   so clicking the line twice can never cancel. */
+.panel {
+  flex: none;
   height: 28px;
-  flex-direction: row;
-  padding: 0 10px 0 6px;
-  gap: 5px;
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px 0 2px;
+  border: 1px solid var(--pill-edge);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--font-xs);
+  font-variant-numeric: tabular-nums;
 }
-.capsule[data-layout="compact"] .bar::before { display: none; }
-.capsule[data-layout="compact"] .mic { width: 24px; height: 24px; border-radius: var(--radius-md); }
-/* Without its keycap the strokes fill less of the box, so the box is drawn larger than the button. */
-.capsule[data-layout="compact"] .key { width: 30px; height: 30px; margin: -2px 0 0 -2px; }
-.capsule:is([data-layout="compact"], [data-layout="docked"]) :is(.key-base, .key-top) { display: none; }
-.capsule[data-layout="compact"] .status { font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
-.capsule[data-layout="compact"] :is(.tools, .detail, .meter, .streaming-preview, .editor) { display: none; }
-/* The words sit beside the mark, whichever edge the window was dragged to. */
-.capsule[data-layout="compact"] .body { text-align: left; }
-.capsule[data-layout="compact"]:is([data-state="done"], [data-state="sent"]) .status { color: var(--accent-text); }
-.capsule[data-layout="compact"][data-captions] .streaming-preview:not([hidden]) {
-  display: block;
-  margin: 0;
-  padding: 2px 12px 10px;
+.capsule[data-layout="compact"]:is([data-peek], [data-alert]):not(.fade-out) .panel { display: flex; }
+.capsule[data-side="left"][data-centre="false"] .panel { flex-direction: row-reverse; padding: 0 2px 0 8px; }
+/* A result's few words stand alone. */
+.capsule:is([data-state="done"], [data-state="sent"]) .panel { justify-content: center; padding: 0 8px; }
+.capsule[data-alert][data-layout="compact"] .panel { flex-direction: row; height: 48px; padding: 0 6px 0 12px; }
+.note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.word {
+  flex: none;
+  display: none;
+  height: 24px;
+  padding: 0 8px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
-  animation: fade-in var(--motion-fast) ease-out;
+  color: var(--accent-text);
+  font-size: var(--font-xs);
+  font-weight: 600;
+  cursor: pointer;
 }
-.capsule[data-layout="compact"][data-above="true"] .streaming-preview { padding: 10px 12px 2px; }
-/* A finished insertion marks the mark with a small check. */
-.capsule[data-layout="compact"] .done-badge {
-  right: -2px;
-  bottom: -1px;
-  width: 11px;
-  height: 11px;
-  box-shadow: 0 0 0 1px var(--pill);
-}
-.capsule[data-layout="compact"] .done-badge .glyph { width: 8px; height: 8px; stroke-width: 3.2; }
-.capsule[data-layout="compact"]:is([data-state="done"], [data-state="sent"]) .done-badge { display: grid; opacity: 1; animation: none; }
+.word:hover { background: var(--input); }
+.word:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.capsule:is([data-state="recording"], [data-state="working"]) #cancel { display: block; }
+.capsule[data-alert]:is([data-state="error"], [data-state="retry"]) #again { display: block; }
+.capsule[data-alert] .note { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.35; }
 
-/* The mark alone sits in the middle of the same kind of outline. */
-[data-layout="docked"] .bar { justify-content: center; }
-[data-layout="docked"] .bar::before { display: block; inset: 10px; border-radius: 50%; }
-[data-layout="docked"] .key { width: 52px; height: 52px; margin-left: 4px; }
-[data-layout="docked"] .done-badge { right: 10px; bottom: 10px; box-shadow: 0 0 0 2px var(--pill); }
+/* With captions the words get the room below the line, and the panel sits beside it. */
+.capsule[data-layout="compact"][data-captions] .streaming-preview:not([hidden]) { display: block; margin: 0; }
+.capsule[data-layout="compact"][data-captions][data-peek] .panel { position: absolute; top: 0; right: 112px; width: 104px; height: 24px; }
+.capsule[data-layout="compact"][data-captions][data-peek][data-above="true"] .panel { top: auto; bottom: 0; }
+.capsule[data-layout="compact"][data-captions][data-peek][data-side="left"] .panel { right: auto; left: 112px; }
+.capsule[data-layout="compact"][data-captions][data-peek][data-centre="true"] .panel { right: auto; left: calc(50% + 56px); }
+.capsule[data-layout="compact"][data-captions] .word { height: 22px; }
 
-/* The only motion of the window's shapes: each fades in when it appears and fades out before it goes
-   (layout.rs waits the same time). The mark's strokes still follow the voice while recording. */
-.capsule.fade-in { animation: fade-in var(--motion-fast) ease-out; }
-.capsule.fade-out { animation: fade-out var(--motion-fast) ease-in forwards; }
+/* The bar and the editor fade in when they appear and out before they go (layout.rs waits the same time).
+   The line never fades; app.js lengthens and shortens it. */
+.capsule:is([data-layout="bar"], [data-layout="editor"]).fade-in { animation: fade-in var(--motion-fast) ease-out; }
+.capsule:is([data-layout="bar"], [data-layout="editor"]).fade-out { animation: fade-out var(--motion-fast) ease-in forwards; }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes fade-out { from { opacity: 1; } to { opacity: 0; } }
 /* Hidden, the page holds an empty frame, so the next appearance never flashes the last one first. */
@@ -358,16 +345,7 @@ html, body { background: transparent; }
 .mic:hover .key-face { transform: none; }
 .mic:active .key-face, .mic.tap .key-face { transform: translateY(1px); }
 
-/* A problem in the slim outline: two short lines, with the discard button for a recording that can be retried. */
-.capsule[data-layout="compact"][data-alert] .bar { height: 46px; }
-.capsule[data-layout="compact"][data-alert] .status { white-space: normal; -webkit-line-clamp: 2; line-height: 1.3; font-size: var(--font-xs); }
-.capsule[data-layout="compact"][data-alert][data-state="retry"] .tools { display: flex; }
-.capsule[data-layout="compact"][data-alert][data-state="retry"] .tools .tool:not(#discard) { display: none; }
-.capsule[data-layout="compact"][data-alert][data-state="retry"] .tools #discard { display: grid; width: 26px; height: 26px; }
-.capsule[data-layout="compact"][data-alert] .tools #discard .glyph { width: 16px; height: 16px; }
-
-/* The pill and the editor: the same single rounded outline as the slim pill, holding the mark, the words,
-   the tools and, below or above them, the editor or the captions. */
+/* The bar and the editor: a single rounded outline holding the mark, the words, the tools and, below or above them, the editor or the captions. */
 .capsule:is([data-layout="bar"], [data-layout="editor"]) {
   gap: 0;
   border: 1px solid var(--pill-edge);
@@ -395,9 +373,9 @@ html, body { background: transparent; }
 
 /* Reduced motion: shapes appear and go at once, without the fade. */
 @media (prefers-reduced-motion: reduce) {
-  .capsule.fade-in, .capsule.fade-out,
-  .capsule.card-opening .editor, .capsule.card-closing .editor,
-  .capsule[data-layout="compact"][data-captions] .streaming-preview:not([hidden]) { animation: none; }
+  .capsule:is([data-layout="bar"], [data-layout="editor"]):is(.fade-in, .fade-out),
+  .capsule.card-opening .editor, .capsule.card-closing .editor { animation: none; }
+  #line-ink, #line-glint { transition: none; }
   .mic:active .key-face, .mic.tap .key-face { transform: none; }
 }
 
@@ -414,5 +392,3 @@ html, body { background: transparent; }
 @media (prefers-reduced-motion: reduce) {
   .capsule, .bar::before { transition: none; }
 }
-/* Text that was not typed in is not a success, so it never gets the finished check. */
-.capsule[data-edge="attention"] .done-badge { display: none !important; }

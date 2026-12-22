@@ -485,13 +485,13 @@ fn show(app: &AppHandle, state: Phase, message: impl Into<String>, text: impl In
     layout::shorten(app, state.active());
     let now = layout::current(app);
     match state {
-        Phase::Idle | Phase::Sent => { layout::rest(app); return; }
+        Phase::Idle | Phase::Sent => { layout::fold(app); return; }
         Phase::Done => layout::reshape(app, Layout::Editor),
-        // A dictation started from the keycap opens the pill for as long as it runs.
+        // A dictation lengthens the line for as long as it runs.
         Phase::Recording | Phase::Working if now != Layout::Editor => layout::open_for_work(app),
         // The editor rolls up into the short pill first; the window shrinks once that has played.
         Phase::Recording | Phase::Working if layout::shrinking() => {}
-        // A problem stays in the slim outline, grown to two lines, until the user deals with it.
+        // A problem opens a panel under the line, until the user deals with it.
         Phase::Error | Phase::Retry => {
             layout::alert(app);
             expire_unseen_alert(app);
@@ -510,7 +510,7 @@ static ALERT_SHOWN: AtomicU64 = AtomicU64::new(0);
 /// A problem the window is not showing, because the window is hidden by the user's choice or was put out of
 /// sight, must not keep a recording for a retry nobody can see. The page puts away an alert it shows; this puts
 /// away, from Rust, one it does not, so it does not depend on a hidden page's timers. While the window is in
-/// sight the check waits, so the alert, and clicking the mark to retry, stay the page's and the user's.
+/// sight the check waits, so the alert, and clicking to retry, stay the page's and the user's.
 fn expire_unseen_alert(app: &AppHandle) {
     let session = app.state::<Session>();
     let mine = ALERT_SHOWN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -571,15 +571,19 @@ fn show_voice_terminal(app: &AppHandle, state: Phase, message: String, text: Str
         show(app, state, message, text, expand);
         return;
     }
-    // The page shortens this to fit the slim pill and keeps the whole sentence for its tooltip and screen readers.
+    // The page shortens this to fit the small panel and keeps the whole sentence for screen readers.
+    let speaks_for_itself = typed_in(&message);
     announce(app, Phase::Sent, if message.is_empty() { "已輸入".to_string() } else { message }, text);
     layout::shorten(app, false);
-    if !Settings::load().result_notice {
-        layout::rest(app);
-        return;
-    }
-    layout::reshape(app, Layout::Compact);
-    layout::hide_after_insert(app);
+    // Text that appeared where the user was typing needs no words; text only on the clipboard does.
+    if speaks_for_itself || !Settings::load().result_notice { layout::fold(app); } else { layout::notice(app); }
+}
+
+/// Whether a finished round's message says no more than that the text was typed in, which the user can see.
+fn typed_in(message: &str) -> bool {
+    let after = message.strip_prefix('已').map(|rest| rest.strip_prefix("逐句").or_else(|| rest.strip_prefix("即時")).unwrap_or(rest));
+    message.is_empty() || (after.is_some_and(|rest| rest.starts_with("插入") || rest.starts_with("輸入"))
+        && !["無法確認", "預覽", "取回", "留在"].iter().any(|more| message.contains(more)))
 }
 
 /// Dismisses alerts and marks preview text as dealt with, keeping the text for the paste shortcut.
@@ -1666,6 +1670,12 @@ fn discard_result(app: AppHandle) {
     discard(&app);
 }
 
+/// The pointer came to or left the line of a dictation: opens or closes the panel with the time and cancel.
+#[tauri::command]
+fn peek(app: AppHandle, on: bool) {
+    layout::peek(&app, on);
+}
+
 #[tauri::command]
 fn arrange(app: AppHandle, shape: Layout) {
     if shape == Layout::Docked && !busy(&app) {
@@ -1876,7 +1886,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             &item("learn-off", "關閉本機學習")?,
         ])?;
     }
-    menu.append_items(&[&line()?, &item("dock", "收合成圖示")?, &item("quit", "結束聽字")?])?;
+    menu.append_items(&[&line()?, &item("dock", "收合成短線")?, &item("quit", "結束聽字")?])?;
     // A click on a menu bar icon opens its menu on macOS; on Windows it opens the settings.
     let menu_on_click = cfg!(target_os = "macos");
     let current = *app.state::<Session>().state.lock().unwrap();
@@ -2058,6 +2068,7 @@ fn main() {
             convert_clipboard_script,
             arrange,
             hide_capsule,
+            peek,
             facts,
             panel::open_settings,
             panel::take_welcome,
@@ -2134,7 +2145,7 @@ fn main() {
             // Another program may already hold the shortcut; the mic button still works.
             if !app.state::<Keys>().rebind(app.handle(), &Settings::load()) {
                 report::note("錄音快捷鍵被其他程式占用");
-                show(app.handle(), Phase::Error, "錄音快捷鍵被其他程式占用，請點圖示錄音或到設定更換", "", false);
+                show(app.handle(), Phase::Error, "錄音快捷鍵被其他程式占用，請點短線錄音或到設定更換", "", false);
             }
             // Another program may hold this one; pasting the last dictation is then only in the window.
             let _ = app.global_shortcut().register(last_keys());
@@ -2184,6 +2195,16 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_text_the_user_can_see_being_typed_finishes_without_words() {
+        for message in ["", "已輸入文字", "已逐句插入文字", "已即時輸入文字", "已插入並複製文字"] {
+            assert!(typed_in(message), "{message}");
+        }
+        for message in ["已複製文字・可手動貼上", "已插入・剪貼簿忙碌，結果可取回", "已插入・剪貼簿已變更，結果保留預覽", "已送出貼上鍵", "無法確認已完整輸入", "辨識完成"] {
+            assert!(!typed_in(message), "{message}");
+        }
+    }
+
     #[test]
     fn the_draft_shortcut_is_held_only_while_text_waits() {
         use super::{wants_draft_keys, Phase};
