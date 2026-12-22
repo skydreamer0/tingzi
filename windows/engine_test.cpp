@@ -761,5 +761,54 @@ int wmain(int argc,wchar_t** argv) {
         expect(custom.preview()==L"這支" && custom.doubts().empty(),"what the user taught is not marked");
         custom.clear();
     }
+    {
+        // Dealing with one stretch in doubt leaves the rest of the sentence and the other marks alone.
+        // Which words go together matters here, so the word pairs are loaded as they are when typing.
+        Dictionary full;full.load(Text(argv[1])+L"\\");full.loadPairs(Text(argv[1])+L"\\"+L"pairs.txt");
+        const WPARAM jump=shiftKey|VK_TAB;
+        auto typed=[&](Segmenter mode,const char* keys,bool shorter){
+            Input made(full);made.setSegmenter(mode);made.setLayout(KeyLayout::Standard);made.setSimplifiedOutput(false);
+            for(const char* k=keys;*k;++k)made.press(*k==';'?VK_OEM_1:*k=='/'?VK_OEM_2:WPARAM(*k));
+            if(shorter)made.press(VK_TAB);
+            return made;
+        };
+        const std::pair<const char*,const wchar_t*> sentences[]={
+            {"EJ35K62K72U4Z; UL4M/4G6EL EJ42U/4",L"骨折的地方要用石膏固定"},
+            {"FU65J/ DL3DJ942L4XK7",L"期中考快到了"},
+        };
+        for(const Segmenter mode:{Segmenter::Path,Segmenter::Staged})for(const auto& [keys,text]:sentences)for(const bool shorter:{false,true}){
+            const Input start=typed(mode,keys,shorter);
+            const Text sentence=start.preview();
+            const auto marks=start.doubts();
+            if(mode==Segmenter::Path)expect(!marks.empty() && (sentence==text)==!shorter,"the sentence has something in doubt, and Tab changes its first word");
+            for(size_t i=0;i<marks.size();++i){
+                Input open=start;
+                for(size_t n=0;n<=i;++n)open.press(jump);
+                const auto shown=open.displayRuns();
+                expect(shown.before+shown.active+shown.after==sentence,"opening the list changes nothing in the sentence");
+                Input kept=open,changed=open,near=open,back=open;
+                kept.press('1');
+                expect(kept.preview()==sentence,"keeping the text shown changes nothing in the sentence");
+                const auto left=kept.doubts();
+                bool others=left.size()+1==marks.size();
+                for(size_t n=0,m=0;others && n<marks.size();++n)if(n!=i){others=left[m].at==marks[n].at && left[m].text==marks[n].text && left[m].other==marks[n].other;++m;}
+                expect(others,"the other marks stay as they were");
+                changed.press('2');
+                Text wanted=sentence;wanted.replace(marks[i].at,marks[i].count,marks[i].other);
+                expect(changed.preview()==wanted,"the runner-up replaces only the text it was offered for");
+                near.press(VK_TAB);near.press('1');
+                expect(near.preview().substr(0,marks[i].at)==sentence.substr(0,marks[i].at) && near.preview().substr(marks[i].at+1)==sentence.substr(marks[i].at+1),"a near-sounding character replaces only one");
+                back.press('1');back.press(VK_BACK);
+                if(marks[i].at+marks[i].count<sentence.size())expect(back.preview().size()+1==sentence.size(),"Backspace still deletes the last character at once");
+            }
+        }
+        // The caret between two characters in doubt together splits their line.
+        Input split(full);split.setSegmenter(Segmenter::Path);split.setLayout(KeyLayout::Standard);
+        for(const char* k="2K7RU,3RU,3";*k;++k)split.press(*k==','?VK_OEM_COMMA:WPARAM(*k));
+        split.press(VK_LEFT);
+        const auto halves=split.displayRuns();
+        using Marks=std::vector<std::pair<size_t,size_t>>;
+        expect(halves.doubtsBefore==Marks{{1,1}} && halves.doubtsAfter==Marks{{0,1}},"the caret inside a stretch leaves its line on both sides");
+    }
     return 0;
 }

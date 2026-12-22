@@ -507,7 +507,10 @@ inline Text punctuation(WPARAM key,bool shifted,KeyLayout layout) {
 class Input {
     // A stretch of the sentence the user has settled: `count` syllables from `at`, shown as `text`.
     // Settled stretches may sit anywhere; everything between them is converted automatically.
-    struct Segment { size_t at; Text text; size_t count; std::optional<Correction> correction; bool picked=false; };
+    struct Segment { size_t at; Text text; size_t count; std::optional<Correction> correction; bool picked=false;
+        // `held` keeps text the user did not choose from changing when a stretch in doubt is dealt with.
+        // When that text is in doubt itself it stays so, and `rival` is its runner-up.
+        bool held=false; Text rival; };
 public:
     // `count` syllables from `at` shown as `text`, where `other` is nearly as likely.
     struct Doubt { size_t at, count; Text text, other; };
@@ -640,7 +643,7 @@ private:
         size_t pos=0;
         while(pos<syllables.size()){
             if(letter(syllables[pos]))++pos;
-            else if(const Segment* seg=owner(pos))pos+=seg->count;
+            else if(const Segment* seg=owner(pos);seg && !seg->held)pos+=seg->count;
             else break;
         }
         return pos;
@@ -662,7 +665,7 @@ private:
         const Segment whole=*it;
         settled.erase(it);
         if(whole.text.size()!=whole.count)return;
-        for(size_t i=0;i<whole.count;++i)place({whole.at+i,whole.text.substr(i,1),1,{},whole.picked});
+        for(size_t i=0;i<whole.count;++i)place({whole.at+i,whole.text.substr(i,1),1,{},whole.picked,whole.held});
     }
     void insertSyllable(Text syllable){
         const size_t at=caret.value_or(syllables.size());
@@ -1021,6 +1024,37 @@ private:
             pos=end;
         }
     }
+    // After `count` syllables at `at` were chosen from the list of doubts: holds whatever else would now
+    // read differently from `was`, the sentence shown before, and keeps `others` in doubt.
+    void holdRest(const std::vector<Span>& was,const std::vector<Doubt>& others,size_t at,size_t count){
+        for(const auto& d:others)place({d.at,d.text,d.count,{},false,true,d.other});
+        // A piece that is not one character per syllable is held whole, under its first syllable.
+        auto pieces=[&](const std::vector<Span>& spans){
+            std::vector<Span> each;
+            for(const auto& span:spans)for(size_t i=0;i<span.count;++i){
+                if(span.text.size()==span.count)each.push_back({span.text.substr(i,1),1});
+                else each.push_back(i?Span{Text(),0}:span);
+            }
+            return each;
+        };
+        const auto before=pieces(was);
+        auto hold=[&](size_t i){
+            if((i<at || i>=at+count) && before[i].count && !owner(i))place({i,before[i].text,before[i].count,{},false,true});
+        };
+        // The rest of a word the choice broke into stays as it was, and is not in doubt for being alone.
+        size_t start=0;
+        for(const auto& span:was){
+            const size_t end=start+span.count;
+            if(start<at+count && at<end)for(size_t i=start;i<end;++i)hold(i);
+            start=end;
+        }
+        for(bool changed=true;changed;){
+            changed=false;
+            const auto now=pieces(convert(0));
+            for(size_t i=0;i<before.size();++i)
+                if((now[i].text!=before[i].text || now[i].count!=before[i].count) && (i<at || i>=at+count) && before[i].count && !owner(i)){hold(i);changed=true;}
+        }
+    }
     void openList(size_t pos,bool byCaret){
         if(letter(syllables[pos]))return;
         split(pos);
@@ -1039,8 +1073,7 @@ private:
         }
         const Doubt found=*next;
         leavePicking();
-        openList(found.at,true);
-        doubt=found;
+        target=found.at;targetByCaret=true;picking=true;doubt=found;
     }
 public:
     explicit Input(const Dictionary& d):dict(d){}
@@ -1098,9 +1131,11 @@ public:
         const size_t tail=sentence.size()-(std::min)(sentence.size(),runs.after.size());
         const bool same=sentence.compare(tail,Text::npos,runs.after)==0;
         for(const auto& d:all){
+            // A caret inside a stretch leaves a part of its line on either side.
             const size_t from=starts[d.at],end=from+d.count;
-            if(head && end<=runs.before.size())runs.doubtsBefore.push_back({from,d.count});
-            else if(same && from>=tail)runs.doubtsAfter.push_back({from-tail,d.count});
+            const size_t left=(std::min)(end,runs.before.size()),right=(std::max)(from,tail);
+            if(head && from<left)runs.doubtsBefore.push_back({from,left-from});
+            if(same && right<end)runs.doubtsAfter.push_back({right-tail,end-right});
         }
         return runs;
     }
@@ -1116,6 +1151,7 @@ private:
             if(highlighted<list.size()) {
                 const auto& choice=list[highlighted];
                 const size_t next=target+choice.count;
+                if(doubt)return {leftOf(target),choice.text,cut(next,true)};
                 const Segment* seg=next<syllables.size()?owner(next):nullptr;
                 return {leftOf(target),choice.text,(seg && seg->at!=next)?cut(next,true):best(next)};
             }
@@ -1164,6 +1200,8 @@ public:
             found.push_back({at,end-at,shown.substr(at,end-at),edge.text.substr(at-edge.at,end-at)});
             at=end-1;
         }
+        for(const auto& seg:settled)if(!seg.rival.empty())found.push_back({seg.at,seg.count,seg.text,seg.rival});
+        std::sort(found.begin(),found.end(),[](const Doubt& a,const Doubt& b){return a.at<b.at;});
         return found;
     }
     std::vector<Choice> choices() const {return choices(true);}
@@ -1220,6 +1258,19 @@ public:
             std::stable_sort(result.begin(),result.end(),[](const Choice& a,const Choice& b){return a.score>b.score;});
             return result;
         }
+        if(doubt){
+            // The text shown first, so that 1 keeps it, then the runner-up; the rest of the sentence stays out of it.
+            result.push_back({doubt->text,doubt->count});
+            result.push_back({doubt->other,doubt->count});
+            auto options=words(pos);
+            const size_t room=nextSettled(pos+doubt->count)-pos;
+            options.erase(std::remove_if(options.begin(),options.end(),[&](const Choice& word){return word.count>room;}),options.end());
+            std::stable_sort(options.begin(),options.end(),[](const Choice& a,const Choice& b){return a.count>b.count;});
+            for(const auto& word:options)
+                if(std::none_of(result.begin(),result.end(),[&](const Choice& item){return item.count==word.count && item.text==word.text;}))result.push_back(word);
+            if(favoredFirst)favor(result,pos,doubt->count==1?1:2);
+            return result;
+        }
         if(owner(pos)){
             // A settled character: offer the other characters with the same sound, the current one first.
             const Text current=owner(pos)->text;
@@ -1227,17 +1278,6 @@ public:
             for(const auto& word:words(pos))
                 if(word.count==1 && word.text!=current)result.push_back(word);
             if(favoredFirst)favor(result,pos,1);
-            return result;
-        }
-        if(doubt){
-            // The text shown first, so that 1 keeps it, then the runner-up; the rest of the sentence stays out of it.
-            result.push_back({doubt->text,doubt->count});
-            result.push_back({doubt->other,doubt->count});
-            auto options=wordsFor(pos);
-            std::stable_sort(options.begin(),options.end(),[](const Choice& a,const Choice& b){return a.count>b.count;});
-            for(const auto& word:options)
-                if(std::none_of(result.begin(),result.end(),[&](const Choice& item){return item.count==word.count && item.text==word.text;}))result.push_back(word);
-            if(favoredFirst)favor(result,pos,doubt->count==1?1:2);
             return result;
         }
         // Everything up to the next settled stretch can be taken at once.
@@ -1415,9 +1455,19 @@ public:
                     if(syllables.size()<128)insertSyllable(Text(1,symbolMark)+picked.text);
                     return {};
                 }
-                const bool wasSettled=owner(target)!=nullptr;
-                if(targetByCaret && !wasSettled)anchorAround(target,picked.count);
-                if(nearMode){place({target,picked.text,1,{},false});leavePicking();firstLimit=0;return {};}
+                const bool wasSettled=!doubt && owner(target)!=nullptr;
+                std::vector<Span> was;std::vector<Doubt> others;
+                if(doubt){
+                    was=convert(0);
+                    for(const auto& d:doubts())if(d.at>=target+picked.count || d.at+d.count<=target)others.push_back(d);
+                }
+                auto settle=[&](Segment seg){
+                    const size_t at=seg.at,count=seg.count;
+                    place(std::move(seg));leavePicking();firstLimit=0;
+                    if(!was.empty())holdRest(was,others,at,count);
+                };
+                if(targetByCaret && !wasSettled && !doubt)anchorAround(target,picked.count);
+                if(nearMode){settle({target,picked.text,1,{},false});return {};}
                 std::optional<Correction> edit;
                 const Text before=leftOf(target);
                 auto left=place(before);
@@ -1443,7 +1493,8 @@ public:
                         }
                     }
                 }
-                place({target,picked.text,picked.count,edit,true});leavePicking();firstLimit=0;
+                // Keeping text that was in doubt is not picking it, so it does not count towards a new word.
+                settle({target,picked.text,picked.count,edit,!doubt || picked.text!=doubt->text});
             }
             return {};
         }
@@ -1498,7 +1549,8 @@ public:
             else if(!syllables.empty()){
                 // A settled last stretch is released first; another press removes the syllable.
                 const Segment* last=owner(syllables.size()-1);
-                if(last){const size_t at=last->at;settled.erase(std::remove_if(settled.begin(),settled.end(),[&](const Segment& seg){return seg.at==at;}),settled.end());}
+                if(last && last->held)removeSyllable(syllables.size()-1);
+                else if(last){const size_t at=last->at;settled.erase(std::remove_if(settled.begin(),settled.end(),[&](const Segment& seg){return seg.at==at;}),settled.end());}
                 else syllables.pop_back();
             }
             return {};
