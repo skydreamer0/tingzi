@@ -1,4 +1,4 @@
-// Node 20+: node app/qa/settings-navigation-smoke.mjs <Chromium executable>
+// Node 20+: node app/tests/ui/settings-navigation-smoke.mjs <Chromium executable>
 // Real settings document in narrow CSS viewports. Local fixture IPC, never a native IME/service.
 import { runDomSmoke } from './run-dom-smoke.mjs';
 

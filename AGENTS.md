@@ -11,7 +11,7 @@
 | 注音輸入法（Windows TSF 文字服務、引擎、安裝與升級工具） | `windows/` | C++ | 只有 Windows |
 | 語音浮窗與設定頁（錄音、辨識、貼入、AI 潤稿、系統匣） | `app/src-tauri/`（Rust，Tauri 2）、`app/ui/`（HTML／CSS／JS） | Rust、網頁 | Windows 與 macOS 共用 |
 
-macOS 版只有語音浮窗，沒有注音輸入法。各檔案的職責見 `docs/development/README.md` 的原始碼地圖與 `docs/specs/app-migration.md` 的架構表。
+macOS 版只有語音浮窗，沒有注音輸入法。各檔案的職責見 `docs/development/README.md` 的原始碼地圖與 `docs/development/architecture.md` 的架構表。
 
 ## 本機工作目錄
 
@@ -31,11 +31,12 @@ macOS 版只有語音浮窗，沒有注音輸入法。各檔案的職責見 `doc
 
 **雲端容器（Linux）編譯不了這個程式。** `sys/` 只有 Windows 與 macOS 的實作，Linux 也缺 Tauri 需要的 GTK 套件，`cargo check` 會在 `gdk-sys` 失敗。在雲端工作時：
 
-- 能在本機跑的檢查：`python assets/design/build_tokens.py --check`、`git diff --check`，以及 Python 腳本本身的語法。
+- 能在本機跑的檢查：`python assets/design/build_tokens.py --check`、`node --test "app/tests/ui/*.test.cjs"`、`git diff --check`，以及 Python 腳本本身的語法。
 - Rust 與 C++ 的編譯和測試靠 GitHub Actions。推送分支、開 PR 後讀 CI 結果，不要說「測試通過」除非看到 CI 是綠的。
 
-GitHub Actions（只在 `app/**`、`macos/**`、`windows/**` 或工作流程檔有變動時觸發；只改文件的 PR 不會跑 CI）：
+GitHub Actions（只在 `app/**`、`macos/**`、`windows/**`、`assets/**` 或工作流程檔有變動時觸發；只改文件的 PR 不會跑 CI）：
 
+- `.github/workflows/ui.yml`：檢查 `tokens.css` 與 `palette.h` 和 `tokens.json` 一致、頁面邏輯測試，並在 Chrome 裡用模擬的程式回應操作浮窗與設定頁。改了介面的文字、按鈕或顯示規則，要一起更新 `app/tests/ui/`。
 - `.github/workflows/macos.yml`：在 Mac 上 `cargo test --locked` 與 `bash macos/build.sh`，產物是 `Tingzi.app` 的 ZIP。
 - `.github/workflows/windows.yml`：在 Windows 上 `cargo test --locked`、`windows\test_engine.cmd`（引擎測試與選字基準）、`windows\build.cmd`、打包 ZIP 再做成單一安裝程式，並實際安裝、升級、移除一次。
 - `.github/workflows/release.yml`：推送 `v*` 標籤時觸發，建置並檢查安裝程式，只把 `Tingzi-Setup-<版本>-x64.exe` 與 `.sha256` 附到該標籤的**草稿** release。見下方「發行」。

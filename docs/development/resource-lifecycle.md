@@ -1,6 +1,6 @@
 # 資源生命週期與開發路線
 
-本文件是開發與驗收約定，不是版本發布公告。`0.11.0-rc.1` 的工件、環境和未驗項目見[候選證據](release-evidence-0.11.md)；早期核心量測不是此候選完整的 GUI、CPU 或 GPU 結果。第一批以 main `12de83c` 與 B2 草稿 [#111](https://github.com/skydreamer0/tingzi/pull/111) `fd63012` 分線處理；跨線共用修正先在原主線審查，再按差異整合至候選，不維護兩套規則。
+本文件是開發與驗收約定，不是版本發布公告。`0.11.0-rc.1` 的工件、環境和未驗項目見[候選證據](../archive/release-evidence-0.11.md)；早期核心量測不是此候選完整的 GUI、CPU 或 GPU 結果。第一批以 main `12de83c` 與 B2 草稿 [#111](https://github.com/skydreamer0/tingzi/pull/111) `fd63012` 分線處理；跨線共用修正先在原主線審查，再按差異整合至候選，不維護兩套規則。
 
 ## 誰持有資源
 

@@ -1,20 +1,10 @@
-# 語音浮窗遷移到 Tauri
+# 語音浮窗架構
 
-文件版號 `0.3.0`。本文件說明語音浮窗從 .NET WinForms 遷移到 Tauri 2（Rust 後端加網頁介面）的範圍、階段與完成條件。新程式放在 `app/`；自 0.7.0 起安裝包改帶新程式，原本的 `windows/float/` 已移除。
+語音浮窗是 Tauri 2 程式：Rust 後端在 `app/src-tauri/`，網頁介面在 `app/ui/`，Windows 與 macOS 共用。注音輸入法是另外的 C++ 程式，見[開發者入口](README.md)的原始碼地圖。新增、改名或移除模組時，在同一個 PR 更新下表。
 
-## 為什麼遷移
+## 各檔案的職責
 
-- **Codex 辨識內建**：0.6 的浮窗每次辨識都啟動一個外部的 `codex-asr.exe`，每次都重新建立連線。`codex-asr` 本身是 Rust 函式庫，新程式直接把它編進來，整個執行期間共用一條連線。同一段 5 秒錄音實測：外部執行檔每次約 1.0 到 1.7 秒；內建後第一次約 1.0 秒，之後約 0.7 到 0.8 秒。
-- **介面**：設定與浮窗改用網頁技術排版，深淺色、圓角、動畫都由 CSS 處理，不必自己繪製每個控制項。
-- **執行環境**：不再需要使用者另外安裝 .NET 8 桌面執行環境；Windows 11 已內建 WebView2。
-
-## 不遷移的部分
-
-注音輸入法是 Windows 文字服務（TSF），必須是載入到各應用程式裡的原生 DLL，維持 C++，不在這次遷移範圍。鍵盤切換與學習工具也維持原樣，新程式透過安裝資料夾裡的執行檔呼叫它們。
-
-## 架構
-
-資源的持有、交接和退出責任，見[資源生命週期與開發路線](../development/resource-lifecycle.md)。
+資源的持有、交接和退出責任，見[資源生命週期與開發路線](resource-lifecycle.md)。
 
 | 位置 | 職責 |
 | --- | --- |
@@ -35,8 +25,21 @@
 | `app/src-tauri/src/settings.rs` | 偏好檔 `voice-settings.json`，格式與現有浮窗相同。 |
 | `app/src-tauri/src/instance.rs` | 單一執行個體，以及第二次啟動或注音服務傳來的要求。 |
 | `app/src-tauri/src/dialogs.rs`、`paths.rs` | 選檔與確認對話框；安裝資料夾與個人資料夾的位置。 |
-| `app/src-tauri/src/sys/` | 各模組用到的系統呼叫，Windows 與 macOS 各一個檔，提供同一組函式。 |
+| `app/src-tauri/src/apps.rs` | 依程式設定：依執行檔名套用不同的輸出規則，沒寫到的沿用主要設定。 |
+| `app/src-tauri/src/replace.rs`、`tidy.rs` | 使用者的取代規則；整理口語（去掉猶豫音、修正標點與重複）。 |
+| `app/src-tauri/src/history.rs` | 最近的辨識紀錄，只存在這台電腦。 |
+| `app/src-tauri/src/secret.rs` | 自選線上服務與 AI 潤稿的金鑰，存在 Windows 認證管理員或 macOS 鑰匙圈。 |
+| `app/src-tauri/src/api.rs` | 自選線上服務：以 OpenAI 格式的 `/audio/transcriptions` 送出錄音。 |
+| `app/src-tauri/src/streaming_asr.rs`、`live.rs`、`streaming_preview.rs` | Codex 逐句辨識：排隊送出每一句並組成定稿、邊講邊打進原欄位、把暫定文字交給浮窗預覽。設計見[邊講邊出字規格](../specs/streaming-asr.md)。 |
+| `app/src-tauri/src/record_gesture.rs` | 錄音鍵的手勢：短按一次開始、再按停止；按住則放開就停止。 |
+| `app/src-tauri/src/runtime_identity.rs` | 向 Windows 啟動器證明目前執行的是哪一份程式；只提供資料，不接受命令。 |
+| `app/src-tauri/src/audio/` | 錄音的細部：`denoise.rs` 降噪、`meter_lease.rs` 麥克風測試的釋放順序、`pcm.rs` 取樣率轉換、`segments.rs` 切句。`b2.rs` 與 `b2/` 屬於下方的保留實作。 |
+| `app/src-tauri/src/recognise/whisper_job.rs` | 本機 Whisper 子程序與暫存錄音的生命週期。 |
+| `app/src-tauri/src/paths/storage.rs` | 本機資料檔的讀寫；讀取失敗時不覆寫原檔。 |
+| `claude_live.rs`、`claudio_check.rs`、`claudio_hotkey.rs`、`claudio_trigger.rs`、`live_diff.rs`、`native_draft.rs`，以及 `recognise/` 其餘檔案 | Claude 語音（B2）的保留實作，正式版未開放。分工見[B2 與既有語音核心](b2-core-alignment.md)，評估見[Claude 語音接入評估](../specs/claude-service-access.md)。 |
+| `app/src-tauri/src/sys/` | 各模組用到的系統呼叫，Windows（`win.rs`、`win/`）與 macOS（`mac.rs`、`mac/`）提供同一組函式。 |
 | `app/ui/` | 浮窗（`index.html`）與設定頁（`settings.html`），只顯示狀態與收集選擇。 |
+| `app/tests/ui/` | 網頁介面的測試：`*.test.cjs` 驗頁面邏輯，`*-smoke.mjs` 在真正的瀏覽器裡操作頁面。放在 `app/ui/` 之外，因為 Tauri 會把 `app/ui/` 的每個檔案都嵌進程式。 |
 
 ## 辨識前的音訊處理
 
@@ -53,40 +56,6 @@
 - 目標是標準 Windows 文字方塊（例如記事本）時直接寫入該控制項，不經剪貼簿；其餘程式用剪貼簿加 Ctrl＋V。
 - 貼入前確認剪貼簿仍是剛寫入的文字；被其他程式改過就不貼。
 - 已知限制：瀏覽器和 Electron 程式整個視窗只有一個控制項，同一視窗內換欄位無法偵測，文字會貼到目前游標所在的欄位。
-
-## 階段
-
-**階段 0：第一條流程（已完成）**
-
-- 按快捷鍵或麥克風開始錄音，再按一次停止；用內建的 Codex 辨識，依設定轉成繁體或簡體，貼到原本的視窗。
-
-**階段 1：與現有浮窗對等（已完成）**
-
-- 上述貼入規則；辨識中點麥克風可取消。
-- 系統匣選單：設定、找回浮窗、錄音、辨識音檔、編輯與複製辨識文字、剪貼簿簡繁轉換、切換到注音、本機學習開關、收合、結束。
-- 語音結果套用自訂詞。
-- 收合成螢幕右緣的麥克風（右鍵展開）、拖曳後記住位置、位置落在不存在的螢幕時拉回畫面內。
-- 有辨識文字待處理時，在 Codex 訊息框按 Ctrl＋Alt＋V 貼入；文字已送出或沒有待處理的文字時，聽字不佔用這組鍵。
-- 現有 `VoiceDelivery` 測試的每個送字情境，在 `deliver.rs` 都有對應測試。
-
-**階段 2：設定頁（已完成）**
-
-- 四個分頁（語音輸入、注音與工具、外觀與啟動、關於）；色系、強調色、登入啟動、麥克風選擇與測試。
-- 自訂詞與文字範本的新增、刪除、匯入、匯出；學習資料的開關、匯入、匯出、清除。
-- 儲存後浮窗立即套用新的快捷鍵、色系與字級。
-
-**階段 3：本機辨識（部分完成）**
-
-- 已完成：切掉錄音前後的靜音。線上辨識失敗且本機引擎可用時，可在重試提示顯示期間點麥克風改用本機辨識。提示收起時會捨棄錄音。設定可選只用本機辨識，不上傳錄音。
-- 未做：模型常駐記憶體與顯示卡加速。目前每次辨識仍啟動一次 Whisper 程式。
-
-**階段 4：取代現有浮窗（已完成，0.7.0）**
-
-- 安裝包改帶新程式，沿用 `TingziFloat\TingziFloat.exe` 的位置與名稱，注音服務與開始功能表捷徑不必改。
-- 移除 `windows/float/`、`windows/tests/` 與 .NET 執行環境的需求。
-- 浮窗靜止時的按鈕改用產品標誌；錄音與辨識時才換成狀態圖示。
-- 建置時重新對應原始碼路徑，執行檔不含建置電腦的資料夾名稱；打包時收錄每個 Rust 相依套件的授權檔，沒附授權檔的套件改附標準授權全文（`windows/licenses/`）。
-- 升級後登入啟動會改指向新版本的資料夾；設定、自訂詞、範本與學習資料都保留。
 
 ## 開發與測試
 

@@ -1,6 +1,6 @@
 # 辨識引擎共用行為與整套候選驗收
 
-規格 v1，準備實作。以 [PR #111](https://github.com/skydreamer0/tingzi/pull/111) 作為產品基準。本次查核固定在 `64fedda5b576d382dda48f61fb8b5a038c970557`。實作開始與交付前各核對一次 PR head；如有變動，在實作紀錄列出新基線，重跑受影響的測試。
+規格 v1。第一階段的錄音回饋已由 [PR #119](https://github.com/skydreamer0/tingzi/pull/119) 併入，隨 0.11.0 發佈；下方勾選清單沒有逐項回填，沿用前先對照現行程式。寫作時以 [PR #111](https://github.com/skydreamer0/tingzi/pull/111) 作為產品基準。本次查核固定在 `64fedda5b576d382dda48f61fb8b5a038c970557`。實作開始與交付前各核對一次 PR head；如有變動，在實作紀錄列出新基線，重跑受影響的測試。
 
 ## 交付目標與責任
 
@@ -44,4 +44,4 @@
 
 第一階段由程式實作者從 #111 新開產品工作分支。第二階段可先準備測試資料，最終在包含第一階段的同一套工件驗收。每份證據標明來源提交、OS、引擎、案例如實觀測的結果，以及未覆蓋項目。任何 EXE／DLL 或資料來源不符，該安裝組合保留為部分驗收；只有完整工件、支援引擎矩陣及產品限制均通過，才可標記候選驗收完成。
 
-串流核心案例沿用 [#91](https://github.com/skydreamer0/tingzi/issues/91)，實機結果歸入 [#6](https://github.com/skydreamer0/tingzi/issues/6)，Claude 服務可用性由 [#98](https://github.com/skydreamer0/tingzi/issues/98) 追蹤。既有設計見[核心分工](../development/b2-core-alignment.md)與 [Windows 啟動及輸入法生命週期](../development/windows-lifecycle.md)。
+串流核心案例沿用 [#91](https://github.com/skydreamer0/tingzi/issues/91)，實機結果歸入 [#156](https://github.com/skydreamer0/tingzi/issues/156)，Claude 服務可用性由 [#98](https://github.com/skydreamer0/tingzi/issues/98) 追蹤。既有設計見[核心分工](../development/b2-core-alignment.md)與 [Windows 啟動及輸入法生命週期](../development/windows-lifecycle.md)。

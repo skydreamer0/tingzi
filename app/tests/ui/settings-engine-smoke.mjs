@@ -1,4 +1,4 @@
-// Run with Node 20+: node app/qa/settings-engine-smoke.mjs <Chrome or Edge executable>
+// Run with Node 20+: node app/tests/ui/settings-engine-smoke.mjs <Chrome or Edge executable>
 // This is a real settings-page DOM test with fake Tauri IPC, not audio or live service testing.
 import { runDomSmoke } from './run-dom-smoke.mjs';
 
@@ -69,7 +69,7 @@ const verify = injected`
     check(node('claude-badge').textContent === '未開放' && engine('claude').disabled, 'blocked Claude label and affordance');
     engine('claude').click();
     check(choose().length === 0 && active('local') && !node('local-model-row').hidden, 'blocked click must not invoke IPC or change engine');
-    check(visible('claude-reason') && node('claude-reason').textContent.includes(seed.claude_problem) && engine('claude').title === seed.claude_problem && node('claude-preferences-row').hidden, 'blocked choice keeps its reason without showing a second engine panel');
+    check(!visible('claude-reason') && node('claude-reason').textContent.includes(seed.claude_problem) && engine('claude').title === seed.claude_problem && node('claude-preferences-row').hidden, 'blocked choice keeps its reason without showing a second engine panel');
     check(!node('claude-preferences').open, 'Claude preferences do not expand the ordinary engine picker');
     node('claude-preferences').open = true;
     node('claude-language').value = 'zh-TW';
@@ -104,7 +104,7 @@ const verify = injected`
     delete panel.claude_product_available;
     panel.claude_problem = null;
     renderEngineChoice();
-    check(engine('claude').disabled && visible('claude-reason') && node('claude-reason').textContent.includes('其他辨識方式'), 'missing product gate must fail closed even with no diagnostic');
+    check(engine('claude').disabled && !visible('claude-reason') && engine('claude').title.includes('其他辨識方式'), 'missing product gate must fail closed even with no diagnostic');
     panel.prefs = { ...panel.prefs, Engine: 'claude' };
     node('engine').value = 'claude';
     showEngine();
@@ -113,7 +113,7 @@ const verify = injected`
     engine('codex').click();
     await flush();
     check(active('codex') && node('streaming-asr').checked && !node('streaming-asr').disabled, 'Codex and its streaming preference preserved');
-    check(node('claude-preferences-row').hidden && visible('claude-reason') && !node('codex-streaming-row').hidden, 'Codex shows only Codex controls');
+    check(node('claude-preferences-row').hidden && !visible('claude-reason') && !node('codex-streaming-row').hidden, 'Codex shows only Codex controls');
     voice.voice('recording');
     check(engineButtons.every(b => b.disabled), 'all switching disabled during recording');
     voice.voice('working');

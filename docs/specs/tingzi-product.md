@@ -18,7 +18,7 @@
 | 使用者資料 | `%LOCALAPPDATA%\Tingzi`（`voice-settings.json`、學習資料庫） |
 | 使用者登錄機碼 | `HKCU\Software\Tingzi` |
 | 開始功能表資料夾 | `聽字・注音與語音輸入法` |
-| 獨立注音測試版 | 使用另一組 CLSID／GUID 與 `TingziStandaloneRC` 目錄，可與主產品並存 |
+| 測試專用識別 | 以 `TINGZI_STANDALONE` 編譯時使用另一組 CLSID／GUID 與 `TingziStandaloneRC` 名稱，只供 CI 的輸入法啟動測試，不發行 |
 
 更換 CLSID 或設定檔 GUID 會讓 Windows 視為另一個輸入法，除非有意為之，否則不要更動。
 

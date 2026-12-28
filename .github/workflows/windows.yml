@@ -49,7 +49,7 @@ jobs:
       - name: Report voice lifecycle release times
         run: cargo test --locked --manifest-path app/src-tauri/Cargo.toml lifecycle -- --nocapture
       - name: Test recording feedback, the voice lifecycle and settings saves at the overlay event boundary
-        run: node --test "app/ui/tests/*.test.cjs"
+        run: node --test "app/tests/ui/*.test.cjs"
       - name: Test component identity and mixed staging rejection
         run: python windows/test_artifact_identity.py
       - name: Verify launcher runtime identity on a native pipe
