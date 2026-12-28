@@ -232,7 +232,7 @@ AI 潤稿把辨識出的文字交給一個語言模型整理，再套用使用�
 - `README.md`：功能列表加一項；「錄音會送去哪裡？」補一句文字的去向。
 - `windows/README.md` 與 `macos/README.md`：使用方式與資料去向。
 - 設定頁「隱私」頁的說明文字補上潤稿。
-- `docs/specs/app-migration.md` 的架構表加上 `refine.rs`。
+- `docs/development/architecture.md` 的職責表加上 `refine.rs`。
 - `docs/README.md` 的文件索引加上本文件。
 
 ## 評測句
@@ -258,4 +258,4 @@ AI 潤稿把辨識出的文字交給一個語言模型整理，再套用使用�
 ## 相關文件
 
 - [一般用戶體驗規格](general-user-experience.md)：隱私與設定頁的要求。
-- [遷移規格](app-migration.md)：各檔案的職責。
+- [語音浮窗架構](../development/architecture.md)：各檔案的職責。

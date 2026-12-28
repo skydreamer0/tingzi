@@ -7,7 +7,7 @@ const path = require('node:path');
 // Runs the settings page's collect() and store() against a stand-in page and a stand-in registry,
 // where the taskbar indicator can change the status hint while the page stays open.
 function page(registry) {
-  const source = fs.readFileSync(path.join(__dirname, '../settings.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../../ui/settings.js'), 'utf8');
   const slice = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const nodes = new Map();
   const byId = id => {
@@ -94,7 +94,7 @@ test('a stored value the page has no option for shows as the status bar, as the 
 });
 
 test('the update panel distinguishes no result, a previous check and a new release', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../settings.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../../ui/settings.js'), 'utf8');
   const nodes = new Map();
   function byId(id) {
     if (!nodes.has(id)) nodes.set(id, {});
@@ -116,7 +116,7 @@ test('the update panel distinguishes no result, a previous check and a new relea
 });
 
 test('a refused shortcut change leaves the settings page out of key capture', async () => {
-  const source = fs.readFileSync(path.join(__dirname, '../settings.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../../ui/settings.js'), 'utf8');
   let action, message;
   const control = { addEventListener: (_, callback) => { action = callback; } };
   const context = vm.createContext({
@@ -131,7 +131,7 @@ test('a refused shortcut change leaves the settings page out of key capture', as
 });
 
 test('disabling a shortcut while choosing it ends capture before another key can be saved', async () => {
-  const source = fs.readFileSync(path.join(__dirname, '../settings.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../../ui/settings.js'), 'utf8');
   const calls = [];
   let click;
   const context = vm.createContext({

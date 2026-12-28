@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 export function runDomSmoke(file, label, preload, verify) {
   const [browser] = process.argv.slice(2);
   if (!browser) throw Error('Supply a Chromium-based browser executable.');
-  const base = new URL('../ui/', import.meta.url);
+  const base = new URL('../../ui/', import.meta.url);
   const actual = readFileSync(new URL(file, base), 'utf8');
   const scratch = mkdtempSync(join(tmpdir(), 'tingzi-dom-'));
   const page = join(scratch, 'fixture.html');

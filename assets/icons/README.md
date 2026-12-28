@@ -34,6 +34,6 @@
 ## 新增或修改圖示
 
 - 維持 `viewBox="0 0 24 24"`、線寬 2、圓頭圓角，四周留 3 px 邊界。
-- 程式內建的繪製器只支援 `path`（`M L H V C Z` 指令，大小寫皆可）、`circle`、`rect`（可帶 `rx`）和 `line`。不要使用圓弧指令、`transform`、漸層或文字。
+- 只用 `path`、`circle`、`rect` 和 `line`，不要使用 `transform`、漸層或文字，讓圖示在小尺寸下保持清楚。
 - 需要實心的部分在該元素加 `fill="currentColor"`。
-- 檔案會嵌入語音浮窗程式；改完重新建置即可。
+- 這裡的檔案是原稿，建置時不會自動帶入。介面用到的圖示寫在 `app/ui/index.html` 與 `settings.html` 開頭的 `<symbol>`；改了原稿，要把同樣的圖形同步過去。

@@ -1,4 +1,4 @@
-// Run with Node 20+: node app/qa/overlay-startup-smoke.mjs <Chrome or Edge executable>
+// Run with Node 20+: node app/tests/ui/overlay-startup-smoke.mjs <Chrome or Edge executable>
 // Production overlay markup and code; synthetic IPC only, no Tauri process, microphone or paste.
 import { runDomSmoke } from './run-dom-smoke.mjs';
 
@@ -99,8 +99,10 @@ const verify = String.raw`
         'misstated terminal outcome in compact: ' + current());
     }
     show('sent', '已複製文字・可手動貼上', original);
-    check(current() === '已複製' && getComputedStyle(document.querySelector('.done-badge')).display === 'grid',
-      'a result that was dealt with shows its short outcome and check in the slim pill');
+    emit('alert', true);
+    check(current() === '已複製' && byId('note').textContent === '已複製' && byId('note').checkVisibility(),
+      'a result that was dealt with shows its short outcome in the panel under the mark');
+    emit('alert', false);
     show('done', '', original);
     check(current() === '辨識完成', 'an unclassified result must not claim delivery');
     show('recording', '準備中…');
@@ -108,7 +110,7 @@ const verify = String.raw`
     show('recording', 'Claude 可以說話');
     check(current() === 'Claude 可以說話', 'ready cue lost');
     emit('voice', { state: 'recording', capturing: true, message: '錄音中，再按一次停止', text: '' });
-    check(current().startsWith('錄音 00:') && byId('announcement').textContent === '錄音中，再按一次停止', 'timer must not chatter into the live region');
+    check(/^00:/.test(current()) && byId('announcement').textContent === '錄音中，再按一次停止', 'timer must not chatter into the live region');
     const before = mic.getBoundingClientRect();
     emit('voice-preview', preview(7, 3, ['合成字幕']));
     check(getComputedStyle(list).display === 'none' && mic.getBoundingClientRect().x === before.x, 'compact caption update changed geometry');
@@ -118,12 +120,13 @@ const verify = String.raw`
     check(getComputedStyle(list).display === 'none', 'the next dictation starts slim');
     emit('alert', true);
     show('retry', '連線逾時・點圖示改用本機辨識');
-    check(getComputedStyle(byId('discard')).display === 'grid' && getComputedStyle(byId('settings')).display === 'none',
-      'a retry in the slim outline keeps only its discard button');
+    check(byId('again').checkVisibility() && !byId('cancel').checkVisibility() && !byId('settings').checkVisibility(),
+      'a retry under the mark offers only its retry button');
     check(getComputedStyle(document.querySelector('.key-base')).display === 'none', 'the mark drops its keycap');
     emit('alert', false);
     show('working', '辨識中・可按「取消」');
-    check(current() === '辨識中' && mic.getAttribute('aria-label') === '取消辨識', 'working phase or accessible action lost');
+    check(byId('note').textContent === '辨識中' && mic.getAttribute('aria-disabled') === 'true' &&
+      byId('cancel').getAttribute('aria-label') === '取消辨識', 'working phase or accessible action lost');
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
       check(getComputedStyle(document.querySelector('.key-bar')).animationName === 'none', 'reduced motion still animates the key');
     }

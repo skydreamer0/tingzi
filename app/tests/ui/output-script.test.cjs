@@ -7,7 +7,7 @@ const path = require('node:path');
 // Runs the settings page's collect(), store() and followScript() against a stand-in page and a stand-in
 // registry, where the Zhuyin status bar can change 輸出文字 while the page stays open.
 function page(registry) {
-  const source = fs.readFileSync(path.join(__dirname, '../settings.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../../ui/settings.js'), 'utf8');
   const slice = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const nodes = new Map();
   const byId = id => {

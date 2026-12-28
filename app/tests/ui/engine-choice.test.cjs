@@ -7,7 +7,7 @@ const path = require('node:path');
 // Runs the settings page's engine choice against a stand-in page: the reason Claude cannot be
 // used is shown only while Claude is the chosen or saved engine.
 function render({ saved, chosen, available = false, problem = null, optedIn = false }) {
-  const source = fs.readFileSync(path.join(__dirname, '../settings.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../../ui/settings.js'), 'utf8');
   const start = source.indexOf('// A missing product gate');
   const code = source.slice(start, source.indexOf('// Describe the saved common shortcut', start));
   const nodes = new Map();
@@ -49,7 +49,7 @@ test('nothing is shown when Claude is ready', () => {
 });
 
 test('caption guidance follows the saved engine and never turns on streaming', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../settings.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../../ui/settings.js'), 'utf8');
   const nodes = new Map();
   const byId = id => {
     if (!nodes.has(id)) nodes.set(id, { textContent: '', hidden: false });

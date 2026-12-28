@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 
 function page() {
-  const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../../ui/app.js'), 'utf8');
   const nodes = new Map();
   const node = id => {
     if (!nodes.has(id)) nodes.set(id, {
@@ -144,7 +144,7 @@ test('an older round cannot bring back its colour or restart the timer', () => {
 // The whole page with a fake clock, to follow the alert and put-away timers across rounds. Every call to Rust
 // is recorded; hide_capsule answers as Rust would (true unless a test says otherwise).
 function wholePage() {
-  const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../../ui/app.js'), 'utf8');
   const nodes = new Map();
   const node = id => {
     if (!nodes.has(id)) {

@@ -1,0 +1,32 @@
+name: Interface
+
+# Quick checks that need neither Windows nor a Mac: the generated colours match their source, and the
+# voice window and settings pages behave in a real browser with fake app calls. No microphone or service.
+on:
+  push:
+    branches: [main]
+    paths: ['app/ui/**', 'app/tests/**', 'assets/**', 'windows/palette.h', '.github/workflows/ui.yml']
+  pull_request:
+    paths: ['app/ui/**', 'app/tests/**', 'assets/**', 'windows/palette.h', '.github/workflows/ui.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check that the generated colours match assets/design/tokens.json
+        run: python3 assets/design/build_tokens.py --check
+      - name: Test the page logic
+        run: node --test "app/tests/ui/*.test.cjs"
+      - name: Test the voice window in a browser
+        run: node app/tests/ui/overlay-startup-smoke.mjs "$(command -v google-chrome)"
+      - name: Test choosing an engine in a browser
+        run: node app/tests/ui/settings-engine-smoke.mjs "$(command -v google-chrome)"
+      - name: Test moving around the settings in a browser
+        run: node app/tests/ui/settings-navigation-smoke.mjs "$(command -v google-chrome)"

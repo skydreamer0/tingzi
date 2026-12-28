@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-const SOURCE = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
+const SOURCE = fs.readFileSync(path.join(__dirname, '../../ui/app.js'), 'utf8');
 const ALERT_MS = 4000;
 const CARD_MS = 140;
 

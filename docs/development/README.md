@@ -10,13 +10,13 @@
 | `windows/journal.h` | 注音輸入法的操作記錄 `tingzi-ime-log.txt`：在哪個程式啟用、哪一步失敗、哪些按鍵沒能交給輸入法；只記事件，不記按鍵與文字。設定頁的「回報問題…」會和語音浮窗的記錄依時間合併。 |
 | `windows/setup.cpp`、`upgrade.cpp`、`InstallTingzi.cmd`、`RemoveTingzi.cmd` | 註冊、升級與移除。 |
 | `windows/keyboard.cpp`、`learning_cli.cpp` | 切換輸入法與學習工具。 |
-| `windows/editor.cpp` | 開發用的注音測試視窗；預設建置已不再編譯，也不隨安裝包發行。 |
-| `app/src-tauri/` | 語音浮窗與設定頁的 Rust 後端（Tauri 2）：錄音、辨識（內建 codex-asr 與本機 Whisper）、貼入規則、設定、系統匣與單一執行個體。各檔案的職責見[遷移規格](../specs/app-migration.md)的架構表；Codex 逐句辨識與 Claude B2 候選的 Provider 邊界見[語音串流](../specs/streaming-asr.md#claude-b2產品呼叫與-provider-擴充)。 |
+| `app/src-tauri/` | 語音浮窗與設定頁的 Rust 後端（Tauri 2）：錄音、辨識（內建 codex-asr 與本機 Whisper）、貼入規則、設定、系統匣與單一執行個體。各檔案的職責見[語音浮窗架構](architecture.md)的架構表；Codex 逐句辨識與 Claude B2 候選的 Provider 邊界見[語音串流](../specs/streaming-asr.md#claude-b2產品呼叫與-provider-擴充)。 |
 | `app/src-tauri/src/sys/` | 向作業系統要求的每一件事，一個系統一個檔：`win.rs`（Win32、登錄檔、認證管理員）與 `mac.rs`（AppKit、Quartz 按鍵事件、鑰匙圈）。兩個檔提供同一組函式，其他模組只呼叫 `sys::`，不直接使用系統 API。 |
 | `app/src-tauri/dev-run.cmd` | 開發用啟動腳本：以 `cargo build` 的 debug 版在本機開浮窗，並給它自己的 `TINGZI_RECORD_KEY`，不會把要求轉給已安裝的版本後結束。 |
 | `macos/build.sh`、`notices.py`、`README.md` | macOS 版的建置腳本（組出同時支援 Apple 晶片與 Intel 的 `Tingzi.app` 與磁碟映像檔）、磁碟映像檔的檢查腳本 `check_dmg.sh`、第三方聲明產生器與使用說明。macOS 版只有語音浮窗，沒有注音輸入法。 |
 | `.github/workflows/windows.yml` | 在 GitHub 的 Windows 電腦上執行 `cargo test`、`windows/test_engine.cmd`、`windows/build.cmd`、打包 ZIP 與安裝程式，再在那台用完即丟的電腦上以 `windows/test_installer.ps1` 安裝、升級與移除一次，並存成工作流程的產物。 |
 | `.github/workflows/macos.yml` | 在 GitHub 的 Mac 上執行 `cargo test` 與 `macos/build.sh`，檢查磁碟映像檔，並把 `.dmg` 與 `.sha256` 存成工作流程的產物。發行時由 `release.yml` 的 macOS 工作附到草稿 release。 |
+| `app/tests/ui/`、`.github/workflows/ui.yml` | 網頁介面的測試，以及在 GitHub 上執行它們和色票檢查的工作流程。瀏覽器測試可在本機執行 `node app/tests/ui/overlay-startup-smoke.mjs <Chrome 或 Edge 的路徑>`。 |
 | `app/ui/` | 浮窗（`index.html`）與設定頁（`settings.html`）的網頁介面，只顯示狀態與收集選擇。 |
 | `windows/engine_test.cpp`、`learning_test.cpp`、`test_engine.cmd` | 自有引擎與學習的測試。`test_engine.cmd` 編譯並執行它們和選字基準測試，Windows 工作流程每次都會跑。 |
 | `windows/tsf_contract_test.cpp`、`tsf_keys.tsv`、`test_tsf_contract.cmd` | 把正式的按鍵處理原始碼編成 x86 與 x64 兩個測試程式，在同一程序的測試環境裡照 `tsf_keys.tsv` 的按鍵順序檢查大千、倚天、選字、全形標點、取消與自訂詞，另驗 Ctrl 放行、宿主拒絕同步編輯時不留下組字、Enter 不重複送出。不安裝或切換輸入法，不能取代實機驗收。Windows 工作流程每次都會跑。 |
@@ -31,7 +31,7 @@
 | `assets/design/tokens.json`、`build_tokens.py` | 所有視窗共用的顏色、圓角、字級與動畫時間。改 `tokens.json` 後執行 `python assets/design/build_tokens.py`，會重寫浮窗與設定頁用的 `app/ui/tokens.css`，以及候選窗與輸入行用的 `windows/palette.h`；加 `--check` 只檢查兩個檔是否最新。CSS 與 `app.js` 的動畫時間一律用 `--motion-*`，不要寫死毫秒數；`layout.rs` 的 `CARD_MS` 有測試確認等於 `motion.fast`。 |
 | `docs/specs/` | 產品識別與待實作規格。 |
 
-目前沒有根目錄 `source/`、`tests/` 或 `tools/` 的統一建置架構。重整須先依規格確認相對路徑和發行依賴。
+目前沒有根目錄 `source/`、`tests/` 或 `tools/` 的統一建置架構；過去版本的一次性紀錄放在 `docs/archive/`。重整須先依規格確認相對路徑和發行依賴。
 
 ## 固定版本的浮窗實機驗收
 
@@ -70,7 +70,7 @@ dev-run.cmd
 set "TINGZI_RECORD_KEY="
 ```
 
-要手動啟動剛建置的浮窗，執行建置輸出裡的 `Tingzi.exe`。已安裝的浮窗與開發版共用單一執行個體識別；先把環境變數 `TINGZI_RECORD_KEY` 設為一個字母（例如 `T`）再啟動，開發版會改用該字母當錄音鍵並使用另一組執行個體名稱，可以和已安裝的版本同時執行。`--show`、`--settings`、`--edit`、`--open-wav` 與 `--transcribe` 等啟動參數見[遷移規格](../specs/app-migration.md)的「開發與測試」。
+要手動啟動剛建置的浮窗，執行建置輸出裡的 `Tingzi.exe`。已安裝的浮窗與開發版共用單一執行個體識別；先把環境變數 `TINGZI_RECORD_KEY` 設為一個字母（例如 `T`）再啟動，開發版會改用該字母當錄音鍵並使用另一組執行個體名稱，可以和已安裝的版本同時執行。`--show`、`--settings`、`--edit`、`--open-wav` 與 `--transcribe` 等啟動參數見[語音浮窗架構](architecture.md)的「開發與測試」。
 
 AI 潤稿的評測句在 `app/src-tauri/refine-cases/cases.json`。`cargo test` 只確認回應的檢查不會擋掉合格的潤稿；要看真實模型處理口頭禪、改口與數字的表現，在填好潤稿服務的電腦上執行 `python app/src-tauri/refine-cases/try_refine.py <Tingzi.exe 的路徑>`，每一句會用到一次服務的額度。說明見 [AI 潤稿規格](../specs/ai-refine.md)的「評測句」。
 
@@ -125,7 +125,7 @@ python windows/package_release.py <package-directory> <new-output.zip> --cargo-m
 
 主分支的浮窗專案（`app/src-tauri`）、升級目錄與打包器均標記程式版本 `0.14.0`。
 
-浮窗內建第三方 codex-asr 0.1.2。打包器把它與其他 Rust 相依套件的名稱、版本與授權記錄在套件的 `notices/rust-dependencies.json` 與 `THIRD-PARTY-NOTICES.txt`。專案以 MIT 授權公開（見 [LICENSE](../../LICENSE)）。發行檔不做程式碼簽章（不購買簽章憑證，見 [#8](https://github.com/skydreamer0/tingzi/issues/8)）；可重現建置尚未確認，實機驗收的進度記在 [#6](https://github.com/skydreamer0/tingzi/issues/6)。
+浮窗內建第三方 codex-asr 0.1.2。打包器把它與其他 Rust 相依套件的名稱、版本與授權記錄在套件的 `notices/rust-dependencies.json` 與 `THIRD-PARTY-NOTICES.txt`。專案以 MIT 授權公開（見 [LICENSE](../../LICENSE)）。發行檔不做程式碼簽章（不購買簽章憑證，見 [#8](https://github.com/skydreamer0/tingzi/issues/8)）；可重現建置尚未確認，實機驗收的進度記在 [#156](https://github.com/skydreamer0/tingzi/issues/156)。
 
 可用 `git ls-files app windows docs assets` 重新列出受版控的檔案。`target/`、`.build/`、錄音、私人詞庫、模型與本機資料不屬於來源地圖。
 
