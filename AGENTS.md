@@ -37,9 +37,9 @@ macOS 版只有語音浮窗，沒有注音輸入法。各檔案的職責見 `doc
 GitHub Actions（只在 `app/**`、`macos/**`、`windows/**`、`assets/**` 或工作流程檔有變動時觸發；只改文件的 PR 不會跑 CI）：
 
 - `.github/workflows/ui.yml`：檢查 `tokens.css` 與 `palette.h` 和 `tokens.json` 一致、頁面邏輯測試，並在 Chrome 裡用模擬的程式回應操作浮窗與設定頁。改了介面的文字、按鈕或顯示規則，要一起更新 `app/tests/ui/`。
-- `.github/workflows/macos.yml`：在 Mac 上 `cargo test --locked` 與 `bash macos/build.sh`，產物是 `Tingzi.app` 的 ZIP。
+- `.github/workflows/macos.yml`：在 Mac 上 `cargo test --locked` 與 `bash macos/build.sh`，檢查磁碟映像檔，產物是 `Tingzi-<版本>-macos.dmg` 與 `.sha256`。
 - `.github/workflows/windows.yml`：在 Windows 上 `cargo test --locked`、`windows\test_engine.cmd`（引擎測試與選字基準）、`windows\build.cmd`、打包 ZIP 再做成單一安裝程式，並實際安裝、升級、移除一次。
-- `.github/workflows/release.yml`：推送 `v*` 標籤時觸發，建置並檢查安裝程式，只把 `Tingzi-Setup-<版本>-x64.exe` 與 `.sha256` 附到該標籤的**草稿** release。見下方「發行」。
+- `.github/workflows/release.yml`：推送 `v*` 標籤時觸發，建置並檢查安裝程式，把 Windows 的 `Tingzi-Setup-<版本>-x64.exe`、macOS 的 `Tingzi-<版本>-macos.dmg` 與各自的 `.sha256` 附到該標籤的**草稿** release。見下方「發行」。
 
 在 Windows 電腦上（需要 Rust stable 與 Visual Studio C++ x86／x64 工具；不需要 .NET）：
 
@@ -66,7 +66,7 @@ C++ 引擎與學習的測試（`windows/engine_test.cpp`、`learning_test.cpp`�
 bash macos/build.sh
 ```
 
-輸出 `.build/macos/Tingzi.app` 與 ZIP，只做本機簽章，沒有 Developer ID，也沒有公證。在 Windows 上無法編譯 macOS 版；改了 `sys/mac.rs` 要靠 macOS 工作流程確認。
+輸出 `.build/macos/Tingzi.app`、`Tingzi-<版本>-macos.dmg` 與它的 `.sha256`，只做本機簽章，沒有 Developer ID，也沒有公證。在 Windows 上無法編譯 macOS 版；改了 `sys/mac.rs` 要靠 macOS 工作流程確認。
 
 `cargo test` 只驗證邏輯（貼入規則、簡繁轉換、設定、潤稿請求等）。真實的麥克風、線上辨識、Windows 焦點、TSF 註冊與 macOS 權限都要在實機上驗收；回報時分清楚哪些是 CI 驗證過的、哪些還沒有實機驗收。不要用執行安裝腳本來驗證一般的文件變更。
 
