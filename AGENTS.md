@@ -108,6 +108,7 @@ bash macos/build.sh
 
 - commit 訊息用英文，第一行是一句描述使用者看得到的改變的祈使句，例如 `Learn words from the user's fixes to dictations`，不加 `feat:` 之類的前綴。
 - PR 說明依 `.github/pull_request_template.md` 填寫：使用者可觀察的影響、怎麼驗證的（哪些是 CI、哪些是實機）、還沒驗證的項目，以及對升級、移除或回復的影響。有對應 issue 就連結。流程見 `CONTRIBUTING.md`。
+- commit 與 PR 不加 AI 工具的署名：不寫 `Co-Authored-By`、`Claude-Session`、`Generated with Claude Code`、對話連結或 `Requested by`。`.claude/settings.json` 已關閉 Claude Code 的自動署名，但部分雲端工作階段不會讀那個檔，所以這條規則同樣適用。
 - 提交前執行 `git diff --check` 與 `git status --short`。
 
 ## 不能提交的東西
